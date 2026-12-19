@@ -23,7 +23,7 @@ fs::path module_path(HMODULE m)
 
 bool writable(const fs::path& dir)
 {
-    fs::path probe = dir / L".loathe_write_test";
+    fs::path probe = dir / L".seer_write_test";
     HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     CloseHandle(h);
@@ -38,10 +38,10 @@ void init(void* self_module, const std::string& game_id)
     g_dll_dir = module_path(g_self).parent_path();
     g_data = g_dll_dir;
     if (!writable(g_data)) {
-        // Program Files and similar. Fall back to %AppData%\Loathe\<game>.
+        // Program Files and similar. Fall back to %AppData%\Seer\<game>.
         PWSTR appdata = nullptr;
         if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdata))) {
-            fs::path p = fs::path(appdata) / L"Loathe" / util::widen(game_id.empty() ? "unknown" : game_id);
+            fs::path p = fs::path(appdata) / L"Seer" / util::widen(game_id.empty() ? "unknown" : game_id);
             CoTaskMemFree(appdata);
             std::error_code ec;
             fs::create_directories(p, ec);

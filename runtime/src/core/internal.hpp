@@ -17,6 +17,8 @@ struct ModConfig
     bool managed = false;
     std::vector<GameInfo> games;
     int game = -1;  // index into games
+    bool universal = false;      // built with ANY_GAME
+    bool detected = false;       // this game was not listed: its profile was made at startup
 };
 
 ModConfig& mod();

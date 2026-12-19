@@ -58,10 +58,10 @@ function TargetsCard() {
       toast("info", name ? `Rescanned ${name}` : "Rescanned every target");
     } catch (e) { toast("error", "Rescan failed", errText(e)); }
   };
-  const approve = async (name: string, rva: string) => {
+  const approve = async (name: string, rva: string, index: number, what: string) => {
     try {
-      await t.request("targets.approve", { name, rva });
-      toast("success", `${name} set to ${rva}`, "Live now. Press Save to keep it.");
+      await t.request("targets.approve", { name, rva, index });
+      toast("success", `${name}: using ${what}`, "Live now. Press Save to keep it.");
       setOpen(null);
     } catch (e) { toast("error", "Could not approve", errText(e)); }
   };
@@ -107,13 +107,13 @@ function TargetsCard() {
                       <tr>
                         <td colSpan={5} style={{ background: "var(--panel-2)" }}>
                           <div className="col" style={{ gap: 6 }}>
-                            {x.candidates.map((c) => (
-                              <div key={c.rva} className="row" style={{ gap: 10 }}>
-                                <span className="mono" style={{ minWidth: 90 }}>{c.rva}</span>
+                            {x.candidates.map((c, i) => (
+                              <div key={i} className="row" style={{ gap: 10 }}>
+                                {!c.named && <span className="mono" style={{ minWidth: 90 }}>{c.rva}</span>}
                                 <span className={`badge ${c.strong ? "ok" : ""}`}>{c.votes} {c.votes === 1 ? "vote" : "votes"}</span>
                                 {c.verified && <Tip content="The bytes at this spot match site.verify"><span className="badge healed" tabIndex={0}><Icon name="check" size={11} /> verified</span></Tip>}
-                                <span className="muted grow" style={{ fontSize: 12 }}>{c.sources.join(", ")}{c.note ? ` - ${c.note}` : ""}</span>
-                                <button className="btn sm" onClick={() => approve(x.name, c.rva)}>Use this</button>
+                                <span className="muted grow" style={{ fontSize: 12 }}>{c.named ? c.note : `${c.sources.join(", ")}${c.note ? ` - ${c.note}` : ""}`}</span>
+                                <button className="btn sm" onClick={() => approve(x.name, c.rva, i, c.named ? c.note : c.rva)}>Use this</button>
                               </div>
                             ))}
                           </div>

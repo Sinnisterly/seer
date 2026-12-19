@@ -5,3 +5,11 @@ target_link_libraries(loathe_test_host PRIVATE version)
 if(NOT MSVC)
   target_link_options(loathe_test_host PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
+
+# RenderGame.exe: draws with DirectX 11 or OpenGL, to test the in-game overlay.
+add_executable(loathe_test_render render.cpp)
+set_target_properties(loathe_test_render PROPERTIES OUTPUT_NAME RenderGame RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/out)
+target_link_libraries(loathe_test_render PRIVATE version d3d11 opengl32 gdi32)
+if(NOT MSVC)
+  target_link_options(loathe_test_render PRIVATE -static -static-libgcc -static-libstdc++)
+endif()

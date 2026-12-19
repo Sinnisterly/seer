@@ -31,6 +31,7 @@ API = [
     "Loathe_FeaturesRevision", "Loathe_FeatureCount", "Loathe_GetFeature", "Loathe_ToggleFeature",
     "Loathe_SetFeatureValue", "Loathe_SetFeatureHotkey", "Loathe_SetFeatureEnabled", "Loathe_TriggerFeature",
     "Loathe_GetTarget", "Loathe_TargetStatus",
+    "Loathe_MenuRevision", "Loathe_MenuClaim", "Loathe_MenuJson", "Loathe_MenuAct",
 ]
 
 

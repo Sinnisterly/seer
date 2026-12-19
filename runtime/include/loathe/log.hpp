@@ -1,6 +1,6 @@
 #pragma once
-// Structured logger. Writes to loathe.log next to the DLL (the previous run is kept
-// as loathe.prev.log), keeps the last lines in memory for the dashboard, and can
+// Structured logger. Writes to seer.log next to the DLL (the previous run is kept
+// as seer.prev.log), keeps the last lines in memory for the dashboard, and can
 // mirror to a console window.
 #include <cstdint>
 #include <format>

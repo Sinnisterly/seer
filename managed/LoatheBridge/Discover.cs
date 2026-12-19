@@ -1,0 +1,341 @@
+// Self-finding: search the whole game, and suggest things worth changing
+// (health, speed, gold, god mode...) without the user knowing any names.
+// Reflection over the game's own assemblies runs on the caller's thread. Only
+// the parts that touch Unity objects go through Pump to the main thread.
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Text;
+
+namespace Loathe.Bridge
+{
+    public static class Discover
+    {
+        // ---- which code belongs to the game ---------------------------------
+
+        static readonly string[] NotGame = {
+            "mscorlib", "System", "Mono.", "Unity", "netstandard", "0Harmony", "LoatheBridge", "Microsoft.", "Newtonsoft",
+            "DOTween", "I18N", "mcs", "Boo.", "nunit", "HarmonyX", "BepInEx", "MonoMod", "Mono.Cecil"
+        };
+
+        public static bool IsGameAssembly(Assembly a)
+        {
+            string n = a.GetName().Name;
+            foreach (var p in NotGame) if (n.StartsWith(p, StringComparison.OrdinalIgnoreCase)) return false;
+            return n.IndexOf("steamworks", StringComparison.OrdinalIgnoreCase) < 0;
+        }
+
+        static List<Type> gameTypes;
+        static int gameAsmCount = -1;
+
+        public static List<Type> GameTypes()
+        {
+            var asms = AppDomain.CurrentDomain.GetAssemblies();
+            if (gameTypes != null && asms.Length == gameAsmCount) return gameTypes;
+            var list = new List<Type>();
+            foreach (var asm in asms)
+            {
+                if (!IsGameAssembly(asm)) continue;
+                Type[] types;
+                try { types = asm.GetTypes(); }
+                catch (ReflectionTypeLoadException e) { types = e.Types; }
+                catch { continue; }
+                foreach (var t in types)
+                    if (t != null && !t.Name.Contains("<") && !t.Name.StartsWith("__")) list.Add(t);
+            }
+            gameTypes = list;
+            gameAsmCount = asms.Length;
+            return list;
+        }
+
+        // ---- search ---------------------------------------------------------
+
+        public static object Search(Dictionary<string, object> a)
+        {
+            string q = J.Str(a, "query").Trim();
+            if (q.Length < 2) throw new ArgumentException("type at least 2 letters");
+            string ql = q.ToLowerInvariant();
+            var results = new List<object>();
+
+            // Objects in the scenes (main thread).
+            var objects = Pump.Run(() => SearchObjects(ql)) as List<object>;
+            if (objects != null) results.AddRange(objects);
+
+            // Classes and members (any thread).
+            int classes = 0, members = 0;
+            foreach (var t in GameTypes())
+            {
+                if (classes < 60 && t.Name.ToLowerInvariant().Contains(ql))
+                {
+                    classes++;
+                    results.Add(J.Obj("group", "class", "id", "t:" + t.AssemblyQualifiedName, "title", t.Name,
+                                      "subtitle", Where(t), "kind", Kind(t)));
+                }
+                if (members >= 150) continue;
+                foreach (var m in t.GetMembers(Unity.All))
+                {
+                    if (members >= 150) break;
+                    if (m.Name.Contains("<") || m.Name.StartsWith("get_") || m.Name.StartsWith("set_") || m.Name.StartsWith("add_") || m.Name.StartsWith("remove_")) continue;
+                    if (!(m is FieldInfo || m is PropertyInfo || m is MethodInfo)) continue;
+                    if (!m.Name.ToLowerInvariant().Contains(ql)) continue;
+                    members++;
+                    results.Add(J.Obj("group", "member", "id", "t:" + t.AssemblyQualifiedName, "member", m.Name, "title", t.Name + "." + m.Name,
+                                      "subtitle", MemberText(m), "kind", m is MethodInfo ? "method" : m is PropertyInfo ? "property" : "field"));
+                }
+            }
+            return J.Obj("results", results, "query", q);
+        }
+
+        static List<object> SearchObjects(string ql)
+        {
+            var found = new List<object>();
+            int visited = 0;
+            var stack = new Stack<KeyValuePair<object, string>>();
+            foreach (var s in Unity.Scenes())
+                foreach (var go in Unity.SceneRoots(s)) stack.Push(new KeyValuePair<object, string>(go, Unity.SceneName(s)));
+            foreach (var go in Unity.DontDestroyRoots()) stack.Push(new KeyValuePair<object, string>(go, "DontDestroyOnLoad"));
+            while (stack.Count > 0 && visited < 50000 && found.Count < 100)
+            {
+                var kv = stack.Pop();
+                visited++;
+                if (!Unity.Alive(kv.Key)) continue;
+                string name = Unity.Name(kv.Key);
+                string path = kv.Value + "/" + name;
+                if (name.ToLowerInvariant().Contains(ql))
+                    found.Add(J.Obj("group", "object", "id", Explorer.Id(kv.Key), "title", name, "subtitle", path, "kind", "GameObject"));
+                foreach (var c in Unity.Children(kv.Key)) stack.Push(new KeyValuePair<object, string>(c, path));
+            }
+            return found;
+        }
+
+        static string Where(Type t)
+        {
+            return (string.IsNullOrEmpty(t.Namespace) ? "" : t.Namespace + " / ") + t.Assembly.GetName().Name;
+        }
+
+        static string Kind(Type t)
+        {
+            if (Unity.Component != null && Unity.Component.IsAssignableFrom(t)) return "Component";
+            if (t.IsEnum) return "enum";
+            if (t.IsValueType) return "struct";
+            return "class";
+        }
+
+        static string MemberText(MemberInfo m)
+        {
+            var f = m as FieldInfo;
+            if (f != null) return (f.IsStatic ? "static " : "") + Unity.Friendly(f.FieldType);
+            var p = m as PropertyInfo;
+            if (p != null) return Unity.Friendly(p.PropertyType) + " property";
+            var mi = (MethodInfo)m;
+            var ps = new List<string>();
+            foreach (var x in mi.GetParameters()) ps.Add(Unity.Friendly(x.ParameterType));
+            return (mi.IsStatic ? "static " : "") + Unity.Friendly(mi.ReturnType) + " (" + string.Join(", ", ps.ToArray()) + ")";
+        }
+
+        // ---- discover -------------------------------------------------------
+
+        class Cat
+        {
+            public string Id, Label, Hint;
+            public string[] Words;
+            public bool Actions;  // also look for methods like SetGodMode
+        }
+
+        static readonly Cat[] Cats = {
+            new Cat { Id = "health", Label = "Health", Hint = "Freeze it to stop taking damage", Words = new[] { "health", "hp", "hitpoints", "life" } },
+            new Cat { Id = "stamina", Label = "Stamina and energy", Hint = "Freeze it to never get tired", Words = new[] { "stamina", "energy", "fatigue" } },
+            new Cat { Id = "mana", Label = "Mana and magic", Hint = "Freeze it for unlimited spells", Words = new[] { "mana", "eitr", "magic" } },
+            new Cat { Id = "speed", Label = "Movement speed", Hint = "Raise it to move faster", Words = new[] { "speed", "sprint", "walk", "run", "swim", "acceleration" } },
+            new Cat { Id = "jump", Label = "Jumping", Hint = "Raise it to jump higher", Words = new[] { "jump" } },
+            new Cat { Id = "carry", Label = "Carry weight", Hint = "Raise it to carry more", Words = new[] { "carry", "weight", "encumbrance", "capacity" } },
+            new Cat { Id = "money", Label = "Money", Hint = "Set it to what you want", Words = new[] { "gold", "money", "coins", "coin", "cash", "currency", "credits" } },
+            new Cat { Id = "damage", Label = "Damage", Hint = "Scale it to hit harder", Words = new[] { "damage", "attack" } },
+            new Cat { Id = "defense", Label = "Armor and defense", Hint = "Raise it to take less damage", Words = new[] { "armor", "armour", "defense", "defence", "resist" } },
+            new Cat { Id = "xp", Label = "Experience and skills", Hint = "Raise it to level up", Words = new[] { "xp", "experience", "exp", "skill", "level" } },
+            new Cat { Id = "ammo", Label = "Ammo", Hint = "Freeze it for unlimited ammo", Words = new[] { "ammo", "bullets", "magazine", "clip" } },
+            new Cat { Id = "cooldown", Label = "Cooldowns", Hint = "Set to 0 for no waiting", Words = new[] { "cooldown", "recharge" } },
+            new Cat { Id = "cheats", Label = "Built-in cheats and debug", Hint = "Developers often leave these in", Words = new[] { "god", "invincible", "invulnerable", "immortal", "noclip", "fly", "debug", "cheat", "nocost", "ghost" }, Actions = true },
+            new Cat { Id = "time", Label = "Time of day", Hint = "Change the time or stop it", Words = new[] { "timeofday", "daytime", "daylength", "dayfraction" } },
+            new Cat { Id = "gravity", Label = "Gravity", Hint = "Lower it to float", Words = new[] { "gravity" } },
+        };
+
+        static readonly string[] PlayerWords = { "player", "hero", "character", "localplayer", "avatar", "pawn" };
+
+        // m_runSpeed -> run speed; splits camelCase and snake_case into lower words.
+        static List<string> Words(string name)
+        {
+            var list = new List<string>();
+            var sb = new StringBuilder();
+            string n = name.StartsWith("m_") || name.StartsWith("s_") ? name.Substring(2) : name.TrimStart('_');
+            for (int i = 0; i < n.Length; i++)
+            {
+                char c = n[i];
+                if (c == '_' || c == ' ')
+                {
+                    if (sb.Length > 0) { list.Add(sb.ToString()); sb.Length = 0; }
+                    continue;
+                }
+                if (char.IsUpper(c) && sb.Length > 0 && (i + 1 < n.Length && char.IsLower(n[i + 1]) || !char.IsUpper(n[i - 1])))
+                {
+                    list.Add(sb.ToString());
+                    sb.Length = 0;
+                }
+                sb.Append(char.ToLowerInvariant(c));
+            }
+            if (sb.Length > 0) list.Add(sb.ToString());
+            return list;
+        }
+
+        static bool Getter(string n)
+        {
+            foreach (var pre in new[] { "Is", "Has", "Get", "In", "Can", "Should" })
+                if (n.Length > pre.Length && n.StartsWith(pre) && char.IsUpper(n[pre.Length])) return true;
+            return false;
+        }
+
+        public static string Plain(string name)
+        {
+            return string.Join(" ", Words(name).ToArray());
+        }
+
+        static Cat Match(string name)
+        {
+            var words = Words(name);
+            string joined = string.Join("", words.ToArray());
+            foreach (var c in Cats)
+                foreach (var w in c.Words)
+                    if (words.Contains(w) || w.Length >= 7 && joined.Contains(w)) return c;
+            return null;
+        }
+
+        static bool Numeric(Type t)
+        {
+            return t == typeof(float) || t == typeof(double) || t == typeof(int) || t == typeof(long) || t == typeof(short) ||
+                   t == typeof(uint) || t == typeof(ulong) || t == typeof(ushort) || t == typeof(byte) || t == typeof(bool);
+        }
+
+        // How to reach a live object of type t: a static "instance" style member, or the first one in the scene.
+        static string InstanceHow(Type t)
+        {
+            for (var b = t; b != null && b != typeof(object); b = b.BaseType)
+            {
+                foreach (var f in b.GetFields(Unity.All))
+                    if (f.IsStatic && t.IsAssignableFrom(f.FieldType) && LooksSingleton(f.Name)) return "static:" + f.Name;
+                foreach (var p in b.GetProperties(Unity.All))
+                {
+                    var g = p.GetGetMethod(true);
+                    if (g != null && g.IsStatic && t.IsAssignableFrom(p.PropertyType) && LooksSingleton(p.Name)) return "static:" + p.Name;
+                }
+            }
+            return Unity.UObject != null && Unity.UObject.IsAssignableFrom(t) ? "first" : null;
+        }
+
+        static bool LooksSingleton(string n)
+        {
+            string l = n.ToLowerInvariant();
+            return l.Contains("instance") || l.Contains("local") || l.Contains("singleton") || l == "current" || l == "m_current" || l == "main";
+        }
+
+        public static object Run(Dictionary<string, object> a)
+        {
+            var hits = new List<Dictionary<string, object>>();
+            var how = new Dictionary<Type, string>();
+            foreach (var t in GameTypes())
+            {
+                if (t.IsEnum || t.IsInterface || t.ContainsGenericParameters) continue;
+                bool playerish = false;
+                foreach (var w in PlayerWords) if (t.Name.ToLowerInvariant().Contains(w)) playerish = true;
+                foreach (var m in t.GetMembers(Unity.All))
+                {
+                    if (m.Name.Contains("<")) continue;
+                    var cat = Match(m.Name);
+                    if (cat == null) continue;
+                    Type vt = null;
+                    bool isStatic = false, writable = true, action = false;
+                    var f = m as FieldInfo;
+                    var p = m as PropertyInfo;
+                    var mi = m as MethodInfo;
+                    if (f != null) { vt = f.FieldType; isStatic = f.IsStatic; writable = !f.IsLiteral && !f.IsInitOnly; }
+                    else if (p != null)
+                    {
+                        var g = p.GetGetMethod(true);
+                        if (g == null || p.GetIndexParameters().Length > 0) continue;
+                        vt = p.PropertyType; isStatic = g.IsStatic; writable = p.GetSetMethod(true) != null;
+                    }
+                    else if (mi != null && cat.Actions && !mi.IsSpecialName && !mi.IsGenericMethod)
+                    {
+                        var ps = mi.GetParameters();
+                        if (ps.Length > 1 || ps.Length == 1 && ps[0].ParameterType != typeof(bool)) continue;
+                        // IsDebugFlying() and friends only report a state. Calling them does nothing.
+                        if (ps.Length == 0 && mi.ReturnType != typeof(void) && Getter(mi.Name)) continue;
+                        action = true;
+                        isStatic = mi.IsStatic;
+                    }
+                    else continue;
+                    if (!action && (vt == null || !Numeric(vt) || !writable)) continue;
+
+                    string inst = "static";
+                    if (!isStatic)
+                    {
+                        if (!how.TryGetValue(t, out inst)) { inst = InstanceHow(t); how[t] = inst; }
+                        if (inst == null) continue;  // nothing to reach a live one with
+                    }
+                    int score = (playerish ? 40 : 0) + (inst != null && inst.StartsWith("static:") ? 25 : 0) + (isStatic ? 5 : 0) +
+                                (vt == typeof(float) || vt == typeof(int) ? 10 : 0) + (action ? 15 : 0) - Words(m.Name).Count;
+                    string kind = f != null ? "field" : p != null ? "property" : "method";
+                    var r = new Dictionary<string, object>
+                    {
+                        { "assembly", t.Assembly.GetName().Name }, { "ns", t.Namespace ?? "" }, { "class", t.Name }, { kind, m.Name },
+                    };
+                    if (vt != null) r["type"] = vt.Name;
+                    if (mi != null) r["params"] = (long)mi.GetParameters().Length;
+                    if (!isStatic) r["instance"] = inst;
+                    else r["instance"] = "static";
+                    hits.Add(J.Obj("category", cat.Id, "label", Plain(m.Name), "owner", t.Name, "member", m.Name, "kind", kind,
+                                   "type", vt != null ? Unity.Friendly(vt) : "action", "action", action, "score", (long)score, "ref", r,
+                                   "_t", t));
+                }
+            }
+            hits.Sort((x, y) => ((long)y["score"]).CompareTo((long)x["score"]));
+
+            // Keep the best few per category, then read their current values on the main thread.
+            var per = new Dictionary<string, int>();
+            var keep = new List<Dictionary<string, object>>();
+            foreach (var h in hits)
+            {
+                string c = (string)h["category"];
+                int n;
+                per.TryGetValue(c, out n);
+                if (n >= 10) continue;
+                per[c] = n + 1;
+                keep.Add(h);
+            }
+            Pump.Run(() =>
+            {
+                foreach (var h in keep)
+                {
+                    h.Remove("_t");
+                    if ((bool)h["action"]) { h["live"] = true; continue; }
+                    try
+                    {
+                        var v = Refs.Read((Dictionary<string, object>)h["ref"]);
+                        h["value"] = v;
+                        h["live"] = v != null;
+                    }
+                    catch { h["live"] = false; }
+                }
+                return null;
+            });
+
+            var cats = new List<object>();
+            foreach (var c in Cats)
+            {
+                var items = new List<object>();
+                foreach (var h in keep) if ((string)h["category"] == c.Id) items.Add(h);
+                if (items.Count > 0) cats.Add(J.Obj("id", c.Id, "label", c.Label, "hint", c.Hint, "items", items));
+            }
+            return J.Obj("categories", cats, "scanned", (long)GameTypes().Count);
+        }
+    }
+}

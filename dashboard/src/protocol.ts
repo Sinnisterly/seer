@@ -38,7 +38,7 @@ export interface Hello {
   dataDir: string;
 }
 
-export interface Candidate { rva: string; address: string; votes: number; sources: string[]; verified: boolean; strong: boolean; note: string }
+export interface Candidate { rva: string; address: string; votes: number; sources: string[]; verified: boolean; strong: boolean; note: string; named?: boolean }
 
 export interface Target {
   name: string;

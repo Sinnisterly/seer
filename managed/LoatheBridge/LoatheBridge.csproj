@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Used only when mcs is not installed. CMake passes HarmonyPath and OutDir. -->
+  <!-- Used only when mcs is not installed. CMake passes HarmonyPath, UnityStubPath and OutDir. -->
   <PropertyGroup>
     <TargetFramework>net472</TargetFramework>
     <AssemblyName>LoatheBridge</AssemblyName>
@@ -11,6 +11,10 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(UnityStubPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="0Harmony">
       <HintPath>$(HarmonyPath)</HintPath>
       <Private>false</Private>

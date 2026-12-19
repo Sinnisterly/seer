@@ -8,6 +8,7 @@
 #include "loathe/guard.hpp"
 #include "loathe/image.hpp"
 #include "loathe/log.hpp"
+#include "loathe/files.hpp"
 #include "loathe/scan.hpp"
 #include "loathe/targets.hpp"
 
@@ -17,6 +18,9 @@
 #include <chrono>
 #include <mutex>
 #include <stdexcept>
+#include <filesystem>
+#include <format>
+#include <map>
 #include <unordered_map>
 
 namespace loathe::engines {
@@ -283,6 +287,84 @@ public:
         json supers = json::array();
         for (uintptr_t s = super_of(c); s; s = super_of(s)) supers.push_back(name_of(s));
         return { { "name", name_of(c) }, { "base", supers }, { "fields", fields }, { "methods", methods } };
+    }
+
+    // ---- dumper ---------------------------------------------------------------
+    // Dumper-7 style output: one header per package with every class and struct,
+    // their own properties with offsets and sizes, and functions as comments.
+    json dump(const std::filesystem::path& dir) override
+    {
+        std::lock_guard lock(m_mutex);
+        if (!ready()) return { { "files", json::array() }, { "notes", { "Unreal is not ready: GObjects or GNames were not found, so there is nothing to dump" } } };
+        namespace fs = std::filesystem;
+        fs::path root = dir / L"unreal";
+        std::error_code ec;
+        fs::create_directories(root / L"sdk", ec);
+        std::string objects;
+        std::map<std::string, std::string> packages;
+        std::string enums;
+        size_t n_obj = 0, n_cls = 0;
+        auto prefix = [&](uintptr_t c, bool is_struct) {
+            if (is_struct) return std::string("F");
+            for (uintptr_t s = c; s; s = super_of(s))
+                if (name_of(s) == "Actor") return std::string("A");
+            return std::string("U");
+        };
+        for (uintptr_t o : all_objects()) {
+            std::string cname = name_of(class_of(o));
+            objects += std::format("{} {} {}\n", util::hex(o), cname, path_of(o));
+            n_obj++;
+            if (cname == "Enum" || cname == "UserDefinedEnum") enums += path_of(o) + "\n";
+            bool is_class = cname == "Class" || cname == "BlueprintGeneratedClass";
+            bool is_struct = cname == "ScriptStruct" || cname == "UserDefinedStruct";
+            if (!is_class && !is_struct) continue;
+            uintptr_t pkg = o;
+            for (int i = 0; i < 16 && outer_of(pkg); i++) pkg = outer_of(pkg);
+            std::string pname = name_of(pkg);
+            if (auto sl = pname.rfind('/'); sl != std::string::npos) pname = pname.substr(sl + 1);
+            if (pname.empty()) pname = "Unknown";
+            uintptr_t sup = super_of(o);
+            int32_t size = val_at<int32_t>(o + m_l.props_size);
+            int32_t sup_size = sup ? val_at<int32_t>(sup + m_l.props_size) : 0;
+            std::string line = std::format("// {} {}\n// Size: 0x{:04X}", is_class ? "Class" : "Struct", path_of(o), size);
+            if (sup) line += std::format(" (0x{:04X} from {})", sup_size, name_of(sup));
+            line += std::format("\n{} {}{}", is_class ? "class" : "struct", prefix(o, is_struct), name_of(o));
+            if (sup) line += std::format(" : public {}{}", prefix(sup, is_struct), name_of(sup));
+            line += "\n{\n";
+            for (auto& p : own_props(o))
+                line += std::format("    {} {}{}; // 0x{:04X}(0x{:04X})\n", p.type, p.name, p.dim > 1 ? std::format("[{}]", p.dim) : "", p.offset, p.size * std::max(1, p.dim));
+            for (uintptr_t f = ptr_at(o + m_l.children); f; f = ptr_at(f + m_l.field_next))
+                if (name_of(class_of(f)) == "Function") line += "    // function " + name_of(f) + "\n";
+            line += "};\n\n";
+            packages[pname] += line;
+            n_cls++;
+        }
+        json files = json::array();
+        auto put = [&](const fs::path& p, const std::string& text) {
+            if (files::write_atomic(p, text)) files.push_back(util::narrow(fs::relative(p, dir, ec).wstring()));
+        };
+        put(root / L"objects.txt", objects);
+        put(root / L"enums.txt", enums);
+        for (auto& [pkg, text] : packages) {
+            std::string safe = pkg;
+            for (char& c : safe)
+                if (!isalnum((unsigned char)c) && c != '_' && c != '-') c = '_';
+            put(root / L"sdk" / util::widen(safe + ".hpp"), "// Dumped by Seer (loathe-boilerplate). Offsets are for this game build only.\n#pragma once\n\n" + text);
+        }
+        return { { "files", files },
+                 { "notes", { std::format("{} objects, {} classes and structs in {} packages ({} layout)", n_obj, n_cls, packages.size(), m_l.name) } } };
+    }
+
+    std::vector<Prop> own_props(uintptr_t cls)
+    {
+        auto all = props_of(cls);
+        uintptr_t sup = super_of(cls);
+        if (!sup) return all;
+        size_t inherited = props_of(sup).size();
+        // props_of lists the class's own properties first, then each super's.
+        size_t own = all.size() >= inherited ? all.size() - inherited : all.size();
+        all.resize(own);
+        return all;
     }
 
     // ---- user features ------------------------------------------------------

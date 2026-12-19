@@ -38,7 +38,7 @@ function initialTargets(): Target[] {
     }),
     t("Player.Health", "rvas", "ok", 0xc030, "rva", "", { extra: { module: exe, from: "World.Instance", rva: "0x0", chain: ["0x8", "0x10"], type: "float" } }),
     t("Player.Speed", "rvas", "ok", 0xc030, "rva", "", { extra: { module: exe, from: "World.Instance", rva: "0x0", chain: ["0x8", "0x14"], type: "float" } }),
-    t("Player.Gold", "unity", "healed", null, "closest name", "renamed: Coins -> Gold", { extra: { kind: "property", type: "Int32", class: "Game.Economy.Wallet", entry: { assembly: "Assembly-CSharp", ns: "Game.Economy", class: "Wallet", property: "Gold", type: "Int32" } } }),
+    t("Player.Gold", "unity", "healed", null, "closest name", "renamed: Coins -> Gold", { candidates: [{ rva: "0x0", address: "0x0", votes: 1, sources: ["closest name"], verified: false, strong: true, note: "renamed: Coins -> Gold", named: true }], extra: { kind: "property", type: "Int32", class: "Game.Economy.Wallet", entry: { assembly: "Assembly-CSharp", ns: "Game.Economy", class: "Wallet", property: "Gold", type: "Int32" } } }),
     t("Player.UnityHealth", "unity", "ok", null, "reflection", "", { extra: { kind: "field", type: "Single", class: "PlayerHealth", entry: { assembly: "Assembly-CSharp", ns: "", class: "PlayerHealth", field: "currentHealth", type: "Single" } } }),
     t("GObjects", "unreal", "ok", 0x7e1c2a0, "aob#0"),
     t("GNames", "unreal", "ok", 0x7d9f480, "data scan"),
@@ -361,9 +361,11 @@ export class MockBackend {
       }
       case "targets.approve": {
         const t = this.targets.find((x) => x.name === a.name);
-        const c = t?.candidates.find((x) => x.rva.toLowerCase() === String(a.rva).toLowerCase());
+        const idx = typeof a.index === "number" ? a.index : -1;
+        const c = idx >= 0 ? t?.candidates[idx] : t?.candidates.find((x) => !x.named && x.rva.toLowerCase() === String(a.rva).toLowerCase());
         if (!t || !c) throw new Error("that candidate is not on the list");
-        Object.assign(t, { status: "healed", address: c.address, rva: c.rva, via: c.sources.join(", "), reason: `you picked ${c.rva}` });
+        if (c.named) Object.assign(t, { status: "healed", via: "approved by you", reason: c.note });
+        else Object.assign(t, { status: "healed", address: c.address, rva: c.rva, via: c.sources.join(", "), reason: `you picked ${c.rva}` });
         this.unsaved = true;
         this.log("info", "Targets", `${t.name} approved at ${c.rva}`);
         for (const f of this.features) this.check(f);

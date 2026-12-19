@@ -29,6 +29,16 @@ namespace Loathe.Bridge
             return t;
         }
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern short GetAsyncKeyState(int key);
+
+        // Left mouse button, read from Windows so it works with either Unity input system.
+        public static bool MouseHeld()
+        {
+            try { return (GetAsyncKeyState(0x01) & 0x8000) != 0; }
+            catch { return false; }
+        }
+
         public static Type UObject { get { return T("UnityEngine.Object"); } }
         public static Type GameObject { get { return T("UnityEngine.GameObject"); } }
         public static Type Component { get { return T("UnityEngine.Component"); } }

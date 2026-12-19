@@ -12,6 +12,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <map>
 #include <mutex>
 #include <set>
 #include <stdexcept>
@@ -85,6 +86,20 @@ public:
     json invoke(const json& a) override { return call("invoke", a); }
     json classes(const json& a) override { return call("classes", a); }
     json class_info(const json& a) override { return call("class", a); }
+    json search(const json& a) override { return call("search", a); }
+    json discover(const json& a) override { return call("discover", a); }
+    json menu(const json& a) override
+    {
+        if (!ready()) return json{ { "installed", false }, { "error", "the Unity bridge is still starting" } };
+        std::string op = a.value("op", "update");
+        return call(op == "poll" ? "menu.poll" : "menu.update", a);
+    }
+    json dump(const std::filesystem::path& dir) override
+    {
+        if (!ready()) return json{ { "files", json::array() }, { "notes", { "the Unity bridge did not start, so only the native dump ran" } } };
+        // The bridge writes the C# side itself (it knows every type), into dir/mono.
+        return call("dump", { { "dir", util::narrow((dir / L"mono").wstring()) } });
+    }
 
     void resolve_bindings() override
     {
@@ -218,6 +233,7 @@ private:
             log::error("Unity", "binding check failed: {}", e.what());
             return;
         }
+        std::map<std::string, int> counts;
         for (auto& r : res.value("targets", json::array())) {
             targets::Target t;
             t.name = r.value("name", "");
@@ -233,10 +249,14 @@ private:
                 cand.note = c.value("note", "");
                 cand.votes = 1;
                 cand.strong = true;
+                if (r.contains("entry")) cand.entry = r["entry"];
                 t.candidates.push_back(cand);
             }
+            counts[st]++;
             targets::report(t);
         }
+        log::info("Unity", "Bindings: {} ok, {} healed, {} need you, {} broken", counts["ok"], counts["healed"], counts["pending"],
+                  counts["broken"]);
     }
 
     std::string describe(void* exc)

@@ -33,7 +33,7 @@ function SettingsDialog({ open, onClose }: { open: boolean; onClose: () => void 
   const [hex, setHex] = useState(settings?.accent ?? BRAND);
   useEffect(() => { if (open) setHex(settings?.accent ?? BRAND); }, [open, settings?.accent]);
   const valid = /^#[0-9a-f]{6}$/i.test(hex);
-  // Show the color at once, save it once the user stops dragging (each save writes loathe.ini).
+  // Show the color at once, save it once the user stops dragging (each save writes seer.ini).
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const apply = (v: string) => {
     if (!/^#[0-9a-f]{6}$/i.test(v)) return;
@@ -56,7 +56,7 @@ function SettingsDialog({ open, onClose }: { open: boolean; onClose: () => void 
             <button className="btn" onClick={() => { setHex(BRAND); apply(BRAND); }} disabled={settings?.accent?.toUpperCase() === BRAND}>Reset</button>
           </Tip>
         </div>
-        <small>{valid ? "Saved to loathe.ini. Light mode uses a darker shade of it so text stays readable." : "Use a hex code like #FE0F24."}</small>
+        <small>{valid ? "Saved to seer.ini. Light mode uses a darker shade of it so text stays readable." : "Use a hex code like #FE0F24."}</small>
       </div>
       <div className="row" style={{ gap: 8 }}>
         <button className="btn primary sm">Primary</button>
@@ -138,7 +138,7 @@ export function App() {
   if (conn === "denied") {
     return (
       <Screen icon="lock" title="This link is out of date">
-        The dashboard was restarted with a new key. Open it again from the game with <Kbd>{settings?.keyDashboard ?? "Ctrl+F8"}</Kbd>, or copy the new link from loathe.log.
+        The dashboard was restarted with a new key. Open it again from the game with <Kbd>{settings?.keyDashboard ?? "Ctrl+F8"}</Kbd>, or copy the new link from seer.log.
       </Screen>
     );
   }

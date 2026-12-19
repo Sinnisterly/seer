@@ -2,7 +2,7 @@
 
 ## Opening the dashboard
 
-Start the game with `version.dll` next to the exe. Press **Ctrl+F8**, or open the address from `loathe.log`. It looks like `http://127.0.0.1:7777/?t=<key>`. The key changes every run, so an old link will not work.
+Start the game with `version.dll` next to the exe. Press **Ctrl+F8**, or open the address from `seer.log`. It looks like `http://127.0.0.1:7777/?t=<key>`. The key changes every run, so an old link will not work.
 
 The server stops on its own when the game closes or crashes, or after 10 minutes with nothing happening. Ctrl+F8 starts it again.
 
@@ -78,9 +78,9 @@ The same features show up in your in-game menu's Self-found tab. See [menu-integ
 
 ## Settings
 
-The gear button sets the accent color. The sun/moon button switches light and dark. Both are saved in `loathe.ini`.
+The gear button sets the accent color. The sun/moon button switches light and dark. Both are saved in `seer.ini`.
 
-## loathe.ini
+## seer.ini
 
 ```ini
 [dashboard]

@@ -6,14 +6,16 @@
 #     GAMES     my-game other-game  # folders under GAMES_DIR with game.json
 #     SOURCES   src/menu.cpp ...    # your own code (optional)
 #     MANAGED                       # embed the C# bridge + Harmony (Unity Mono)
-#     NO_DASHBOARD)                 # leave the web dashboard out
+#     NO_DASHBOARD                  # leave the web dashboard out
+#     NO_OVERLAY                    # leave the built-in ImGui menu out (your menu has its own ImGui)
+#     ANY_GAME)                     # universal: attach to any exe, detect the engine at runtime
 #
 # Each game folder holds game.json (id, display, engine, exes), an optional
 # offsets.json with the default targets, and optional .cpp files.
 # The DLL is named after PROXY, so it drops straight into the game folder.
 
 function(loathe_add_mod target)
-  cmake_parse_arguments(A "MANAGED;NO_DASHBOARD" "PROXY;GAMES_DIR;OUTPUT_DIR" "GAMES;SOURCES" ${ARGN})
+  cmake_parse_arguments(A "MANAGED;NO_DASHBOARD;NO_OVERLAY;ANY_GAME" "PROXY;GAMES_DIR;OUTPUT_DIR" "GAMES;SOURCES" ${ARGN})
   if(NOT A_PROXY)
     set(A_PROXY version)
   endif()
@@ -166,8 +168,12 @@ END
     ${_srcs} ${A_SOURCES})
   target_include_directories(${target} PRIVATE ${_gen} ${LOATHE_SDK_DIR}/runtime/src)
   target_link_libraries(${target} PRIVATE loathe::runtime)
+  if(NOT A_NO_OVERLAY)
+    target_link_libraries(${target} PRIVATE loathe_overlay)
+  endif()
   target_compile_definitions(${target} PRIVATE
-    LOATHE_MOD_NAME="${target}" LOATHE_HAS_DASHBOARD=$<BOOL:${_dash}> LOATHE_HAS_MANAGED=$<BOOL:${A_MANAGED}>)
+    LOATHE_MOD_NAME="${target}" LOATHE_HAS_DASHBOARD=$<BOOL:${_dash}> LOATHE_HAS_MANAGED=$<BOOL:${A_MANAGED}>
+    LOATHE_ANY_GAME=$<BOOL:${A_ANY_GAME}>)
   set_target_properties(${target} PROPERTIES OUTPUT_NAME ${A_PROXY} PREFIX "")
   if(A_OUTPUT_DIR)
     set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${A_OUTPUT_DIR} LIBRARY_OUTPUT_DIRECTORY ${A_OUTPUT_DIR})

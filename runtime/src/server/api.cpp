@@ -9,14 +9,17 @@
 #include "loathe/image.hpp"
 #include "loathe/log.hpp"
 #include "loathe/memory.hpp"
+#include "loathe/menu.hpp"
 #include "loathe/paths.hpp"
 #include "loathe/scan.hpp"
 #include "loathe/settings.hpp"
 #include "loathe/symbols.hpp"
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
+#include "self/self.hpp"
 
 #include <windows.h>
+#include <shellapi.h>
 
 #include <atomic>
 #include <format>
@@ -130,7 +133,7 @@ json target_json(const targets::Target& t)
     json cs = json::array();
     for (auto& c : t.candidates)
         cs.push_back({ { "rva", util::hex(c.rva) }, { "address", util::hex(c.address) }, { "votes", c.votes }, { "sources", c.sources },
-                       { "verified", c.verified }, { "strong", c.strong }, { "note", c.note } });
+                       { "verified", c.verified }, { "strong", c.strong }, { "note", c.note }, { "named", !c.entry.is_null() } });
     j["candidates"] = cs;
     if (!t.extra.is_null()) j["extra"] = t.extra;
     return j;
@@ -151,7 +154,8 @@ json settings_json()
 {
     auto s = settings::get();
     return { { "accent", s.accent }, { "theme", s.theme }, { "repairPolicy", s.repair_policy }, { "idleMinutes", s.idle_minutes },
-             { "keyDashboard", s.key_dashboard }, { "keyRepair", s.key_repair }, { "port", s.port } };
+             { "keyDashboard", s.key_dashboard }, { "keyRepair", s.key_repair }, { "port", s.port }, { "hint", s.hint },
+             { "keyHint", s.key_hint } };
 }
 
 Engine* engine_arg(const json& a)
@@ -264,6 +268,7 @@ std::map<std::string, Handler>& table()
                 if (t != "dark" && t != "light") throw Fail("theme must be dark or light");
                 s.theme = t;
             }
+            if (a.contains("hint")) s.hint = a["hint"].get<bool>();
             settings::update(s);
             if (a.contains("repairPolicy")) targets::set_policy(a["repairPolicy"] == "ask" ? targets::Policy::Ask : targets::Policy::Auto);
             return settings_json();
@@ -290,8 +295,10 @@ std::map<std::string, Handler>& table()
         };
         h["targets.rescan"] = [](const json& a) { targets::rescan(a.value("name", "")); return json{ { "ok", true } }; };
         h["targets.approve"] = [](const json& a) {
+            int index = a.contains("index") && a["index"].is_number_integer() ? a["index"].get<int>() : -1;
             auto rva = util::parse_hex(arg_str(a, "rva"));
-            if (!rva || !targets::approve(arg_str(a, "name"), (uint32_t)*rva)) throw Fail("that candidate is not on the list");
+            if ((index < 0 && !rva) || !targets::approve(arg_str(a, "name"), rva ? (uint32_t)*rva : 0, index))
+                throw Fail("that candidate is not on the list");
             return json{ { "ok", true } };
         };
         h["targets.save"] = [](const json&) {
@@ -327,6 +334,57 @@ std::map<std::string, Handler>& table()
         h["explorer.invoke"] = [](const json& a) { return engine_arg(a)->invoke(a); };
         h["explorer.classes"] = [](const json& a) { return engine_arg(a)->classes(a); };
         h["explorer.class"] = [](const json& a) { return engine_arg(a)->class_info(a); };
+        h["explorer.search"] = [](const json& a) {
+            Engine* e = engine_arg(a);
+            json r = e->search(a);
+            return r.is_null() ? self::search_generic(*e, a) : r;
+        };
+
+        // ---- self-finding ----
+        h["game.info"] = [](const json&) { return self::game_info(); };
+        h["discover"] = [](const json& a) {
+            Engine* e = a.contains("engine") ? engine_arg(a) : engines::primary();
+            if (!e || e->id() == "native")
+                return json{ { "categories", json::array() }, { "scanned", 0 },
+                             { "note", "This game has no class names to go on. Use Find a value instead." } };
+            json r = e->discover(a);
+            if (r.is_null()) r = self::discover_generic(*e, a);
+            r["engine"] = e->id();
+            return r;
+        };
+        h["scan.first"] = [](const json& a) { return self::scan_first(a); };
+        h["scan.next"] = [](const json& a) { return self::scan_next(a); };
+        h["scan.status"] = [](const json&) { return self::scan_status(); };
+        h["scan.results"] = [](const json& a) { return self::scan_results(a); };
+        h["scan.reset"] = [](const json&) {
+            self::scan_reset();
+            return self::scan_status();
+        };
+
+        // ---- in-game menu ----
+        h["menu.get"] = [](const json&) { return json{ { "layout", menu::layout() }, { "status", menu::status() }, { "hint", menu::hint() } }; };
+        h["menu.set"] = [](const json& a) { return self::menu_set(a.value("layout", json::object()), a.value("send", false)); };
+        h["menu.status"] = [](const json&) { return json{ { "status", menu::status() }, { "hint", menu::hint() } }; };
+        h["menu.resolved"] = [](const json&) { return json{ { "menu", menu::resolved() }, { "revision", menu::revision() } }; };
+        h["menu.act"] = [](const json& a) {
+            menu::act(a);
+            return json{ { "ok", true } };
+        };
+        h["menu.visible"] = [](const json& a) {
+            menu::set_visible(a.value("visible", true));
+            return menu::status();
+        };
+
+        // ---- dumper ----
+        h["dump.run"] = [](const json& a) { return self::dump_start(a); };
+        h["dump.status"] = [](const json&) { return self::dump_status(); };
+        h["dump.open"] = [](const json&) {
+            auto dir = self::dump_dir();
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            return json{ { "ok", true } };
+        };
 
         h["mem.resolve"] = [](const json& a) { return json{ { "address", util::hex(addr_arg(a)) } }; };
         h["mem.read"] = [](const json& a) {

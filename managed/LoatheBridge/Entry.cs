@@ -22,7 +22,8 @@ namespace Loathe.Bridge
                 if (req == null) return Error("request must be a JSON object");
                 string op = J.Str(req, "op");
                 var args = J.Sub(req, "args");
-                object result = Pump.Run(() => Dispatch(op, args));
+                // These do their own threading: reflection stays off the game's main thread.
+                object result = OffThread.Contains(op) ? Dispatch(op, args) : Pump.Run(() => Dispatch(op, args));
                 return Json.Write(J.Obj("result", result));
             }
             catch (Exception e)
@@ -31,6 +32,8 @@ namespace Loathe.Bridge
                 return Error(inner.Message);
             }
         }
+
+        static readonly HashSet<string> OffThread = new HashSet<string> { "search", "discover", "menu.update", "menu.poll", "dump" };
 
         static string Error(string message)
         {
@@ -54,6 +57,11 @@ namespace Loathe.Bridge
                 case "ref.write": return J.Obj("ok", Refs.Write(J.Sub(a, "ref"), a.ContainsKey("value") ? a["value"] : null));
                 case "ref.call": return Refs.Call(J.Sub(a, "ref"));
                 case "ref.skip": return J.Obj("ok", Skips.Set(J.Sub(a, "ref"), J.Bool(a, "on")));
+                case "search": return Discover.Search(a);
+                case "discover": return Discover.Run(a);
+                case "menu.update": return Overlay.Update(a);
+                case "menu.poll": return Overlay.Poll();
+                case "dump": return Dumper.Run(a);
                 default: throw new ArgumentException("unknown op " + op);
             }
         }

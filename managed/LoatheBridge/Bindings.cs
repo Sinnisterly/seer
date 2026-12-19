@@ -131,6 +131,20 @@ namespace Loathe.Bridge
         {
             string how = J.Str(r, "instance", "first");
             if (how == "static") return null;
+            // "static:m_localPlayer": a static member that holds the object to use (local player, singleton).
+            if (how.StartsWith("static:"))
+            {
+                string n = how.Substring(7);
+                for (var b = t; b != null; b = b.BaseType)
+                {
+                    var f = b.GetField(n, Unity.All);
+                    if (f != null && f.IsStatic) { var v = f.GetValue(null); return Unity.IsUnityObject(v) && !Unity.Alive(v) ? null : v; }
+                    var p = b.GetProperty(n, Unity.All);
+                    var g = p != null ? p.GetGetMethod(true) : null;
+                    if (g != null && g.IsStatic) { var v = p.GetValue(null, null); return Unity.IsUnityObject(v) && !Unity.Alive(v) ? null : v; }
+                }
+                return null;
+            }
             if (how.StartsWith("path:"))
             {
                 var go = Unity.CallStatic(Unity.GameObject, "Find", how.Substring(5));

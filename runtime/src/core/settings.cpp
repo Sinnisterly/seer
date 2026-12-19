@@ -4,6 +4,7 @@
 #include "loathe/paths.hpp"
 #include "loathe/util.hpp"
 
+#include <filesystem>
 #include <format>
 #include <map>
 #include <mutex>
@@ -14,7 +15,7 @@ namespace loathe::settings {
 namespace {
 std::mutex g_mutex;
 Data g_data;
-const char* kFile = "loathe.ini";
+const char* kFile = "seer.ini";
 
 bool is_hex_color(const std::string& s)
 {
@@ -33,7 +34,7 @@ bool parse_bool(const std::string& v, bool& out)
 std::string render(const Data& d)
 {
     return std::format(
-        "; loathe-boilerplate settings. Delete this file to get the defaults back.\r\n"
+        "; Seer settings (loathe-boilerplate). Delete this file to get the defaults back.\r\n"
         "[dashboard]\r\n"
         "; Accent color for the web dashboard, as #RRGGBB.\r\n"
         "accent={}\r\n"
@@ -50,18 +51,27 @@ std::string render(const Data& d)
         "\r\n[keys]\r\n"
         "open_dashboard={}\r\n"
         "repair_dump={}\r\n"
+        "; shows or hides the status text in the game's top left corner\r\n"
+        "toggle_hint={}\r\n"
+        "\r\n[overlay]\r\n"
+        "; on shows \"<key> opens the web dashboard\" and its status in the top left of the game\r\n"
+        "hint={}\r\n"
         "\r\n[log]\r\n"
         "; debug, info, warn or error\r\n"
         "level={}\r\n"
         "console={}\r\n",
         d.accent, d.theme, d.dashboard ? "on" : "off", d.port, d.idle_minutes, d.repair_policy, d.key_dashboard,
-        d.key_repair, d.log_level, d.console ? "on" : "off");
+        d.key_repair, d.key_hint, d.hint ? "on" : "off", d.log_level, d.console ? "on" : "off");
 }
 }
 
 void load()
 {
     auto path = paths::file(kFile);
+    // Older builds called it loathe.ini. Carry those settings over once.
+    std::error_code ec;
+    auto old = paths::file("loathe.ini");
+    if (!std::filesystem::exists(path, ec) && std::filesystem::exists(old, ec)) std::filesystem::rename(old, path, ec);
     Data d;
     auto text = files::read(path);
     if (!text) {
@@ -97,6 +107,10 @@ void load()
             d.key_dashboard = v;
         } else if (k == "repair_dump") {
             d.key_repair = v;
+        } else if (k == "toggle_hint") {
+            d.key_hint = v;
+        } else if (k == "hint") {
+            if (parse_bool(v, b)) d.hint = b; else problems.push_back("hint must be on or off");
         } else if (k == "level") {
             d.log_level = util::lower(v);
         } else if (k == "console") {
@@ -110,10 +124,10 @@ void load()
         g_data = d;
     }
     if (!problems.empty()) {
-        for (auto& p : problems) log::warn("Settings", "loathe.ini: {}. Using the default.", p);
+        for (auto& p : problems) log::warn("Settings", "seer.ini: {}. Using the default.", p);
         auto moved = files::move_broken(path);
         files::write_atomic(path, render(d));
-        log::info("Settings", "Rewrote loathe.ini clean. Your old copy is {}", util::narrow(moved.filename().wstring()));
+        log::info("Settings", "Rewrote seer.ini clean. Your old copy is {}", util::narrow(moved.filename().wstring()));
     }
 }
 

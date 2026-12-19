@@ -1,4 +1,6 @@
 #include "engines/factories.hpp"
+#include "core/internal.hpp"
+#include "self/self.hpp"
 #include "loathe/game.hpp"
 #include "loathe/log.hpp"
 #include "loathe/util.hpp"
@@ -35,6 +37,13 @@ void start()
     }
     const GameInfo* g = current_game();
     std::string kind = g ? util::lower(g->engine) : "native";
+    if (kind == "detect" || kind.empty()) {
+        // Universal build on a game it was not told about: work it out from the files.
+        kind = self::detect_engine();
+        auto& m = detail::mod();
+        if (m.game >= 0 && m.game < (int)m.games.size()) m.games[m.game].engine = kind;
+        log::info("Engines", "Detected engine: {}", kind);
+    }
 
     // Waiting for the engine's DLL can take seconds, so do it without the lock.
     std::vector<std::unique_ptr<Engine>> found;
@@ -69,6 +78,14 @@ Engine* get(const std::string& id)
     for (auto& e : g_engines)
         if (e->id() == id) return e.get();
     return nullptr;
+}
+
+Engine* primary()
+{
+    std::lock_guard lock(g_mutex);
+    for (auto& e : g_engines)
+        if (e->id() != "native") return e.get();
+    return g_engines.empty() ? nullptr : g_engines.front().get();
 }
 
 std::vector<Engine*> all()

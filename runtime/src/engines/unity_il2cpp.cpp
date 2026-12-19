@@ -6,10 +6,15 @@
 #include "engines/factories.hpp"
 #include "loathe/guard.hpp"
 #include "loathe/log.hpp"
+#include "loathe/files.hpp"
 #include "loathe/scan.hpp"
 #include "loathe/targets.hpp"
 
 #include <windows.h>
+
+#include <format>
+
+#include <filesystem>
 
 #include <map>
 #include <mutex>
@@ -278,6 +283,55 @@ public:
         for (void* m : methods_of(k)) methods.push_back(method_row(m));
         for (void* p = m_api.class_get_parent(k); p; p = m_api.class_get_parent(p)) base.push_back(full_name(p));
         return { { "name", full_name(k) }, { "base", base }, { "fields", fields }, { "methods", methods } };
+    }
+
+    // ---- dumper ---------------------------------------------------------------
+    // dump.cs in the usual Il2CppDumper shape: namespaces, classes, fields with
+    // offsets, methods with RVAs. methods.csv is the same list for scripts.
+    json dump(const std::filesystem::path& dir) override
+    {
+        std::lock_guard lock(m_mutex);
+        if (!m_ok || !attach()) return { { "files", json::array() }, { "notes", { "IL2CPP is not ready, so only the metadata file and native dump ran" } } };
+        load_images();
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        fs::path root = dir / L"il2cpp";
+        fs::create_directories(root, ec);
+        HMODULE ga = GetModuleHandleW(L"GameAssembly.dll");
+        uintptr_t gbase = reinterpret_cast<uintptr_t>(ga);
+        std::string cs = "// Dumped by Seer (loathe-boilerplate). Offsets and RVAs are for this game build only.\n"
+                         "// RVA is from GameAssembly.dll.\n\n";
+        std::string csv = "assembly,namespace,class,method,rva,params,static\n";
+        size_t n_cls = 0, n_m = 0;
+        for (void* img : m_images) {
+            std::string aname = safe(m_api.image_get_name(img));
+            cs += "// Assembly: " + aname + "\n";
+            for (void* k : classes_of(img)) {
+                std::string ns = safe(m_api.class_get_namespace(k)), cn = safe(m_api.class_get_name(k));
+                void* parent = m_api.class_get_parent(k);
+                cs += "// Namespace: " + ns + "\nclass " + cn;
+                if (parent) cs += " : " + safe(m_api.class_get_name(parent));
+                cs += "\n{\n";
+                for (auto& f : fields_of(k))
+                    cs += std::format("    {}{} {}; // 0x{:X}\n", f.is_static ? "static " : "", f.type, f.name, f.offset);
+                for (void* m : methods_of(k)) {
+                    uintptr_t code = ptr_at((uintptr_t)m);
+                    std::string mn = safe(m_api.method_get_name(m));
+                    uint32_t pc = m_api.method_get_param_count(m);
+                    std::string rva = code && gbase && code > gbase ? util::hex(code - gbase) : "";
+                    cs += std::format("    // RVA: {} \n    {}{} {}({} params);\n", rva.empty() ? "none" : rva, is_static(m) ? "static " : "",
+                                      type_name(m_api.method_get_return_type(m)), mn, pc);
+                    csv += std::format("{},{},{},{},{},{},{}\n", aname, ns, cn, mn, rva, pc, is_static(m) ? 1 : 0);
+                    n_m++;
+                }
+                cs += "}\n\n";
+                n_cls++;
+            }
+        }
+        json out_files = json::array();
+        if (files::write_atomic(root / L"dump.cs", cs)) out_files.push_back("il2cpp/dump.cs");
+        if (files::write_atomic(root / L"methods.csv", csv)) out_files.push_back("il2cpp/methods.csv");
+        return { { "files", out_files }, { "notes", { std::format("{} assemblies, {} classes, {} methods", m_images.size(), n_cls, n_m) } } };
     }
 
     // ---- user features ------------------------------------------------------

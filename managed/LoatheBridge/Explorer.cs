@@ -98,6 +98,7 @@ namespace Loathe.Bridge
             string id = J.Str(a, "id");
             var st = TypeOf(id);
             if (st != null) return Statics(st);
+            if (id.StartsWith("scene:")) return Scene(id);
             object o = Resolve(id);
             var sections = new List<object>();
             if (Unity.GameObject != null && Unity.GameObject.IsInstanceOfType(o))
@@ -143,6 +144,37 @@ namespace Loathe.Bridge
             }
             return J.Obj("title", Unity.IsUnityObject(o) ? Unity.Name(o) + " (" + o.GetType().Name + ")" : Unity.Friendly(o.GetType()),
                          "type", o.GetType().FullName, "address", id, "sections", sections);
+        }
+
+        // A scene is a folder of objects, not an object itself. Show what is in it.
+        static object Scene(string id)
+        {
+            object[] roots;
+            string name;
+            if (id == "scene:ddol")
+            {
+                roots = Unity.DontDestroyRoots().ToArray();
+                name = "DontDestroyOnLoad";
+            }
+            else
+            {
+                int i;
+                var scenes = Unity.Scenes();
+                if (!int.TryParse(id.Substring(6), out i) || i < 0 || i >= scenes.Count) throw new ArgumentException("that scene is no longer loaded");
+                roots = Unity.SceneRoots(scenes[i]);
+                name = Unity.SceneName(scenes[i]);
+            }
+            var rows = new List<object>();
+            foreach (var go in roots)
+            {
+                if (!Unity.Alive(go)) continue;
+                var r = Row(Unity.Name(go), "GameObject", Id(go), false);
+                r["kind"] = "link";
+                r["link"] = Id(go);
+                rows.Add(r);
+            }
+            return J.Obj("title", name, "type", "Scene", "address", id, "hint", "A scene holds the objects of one level or screen. Pick one below, or open the scene in the tree.",
+                         "sections", new List<object> { Section("Objects in this scene", rows) });
         }
 
         static object Statics(Type t)

@@ -1,0 +1,31 @@
+#pragma once
+// The in-game menu built in the dashboard's Menu Builder, saved as mod_menu.json.
+//
+// Who draws it:
+//   - Your own menu, if you call claim(). Draw resolved() in a tab (see imgui_self_found.hpp).
+//   - Otherwise the runtime picks: Unity IMGUI in Unity Mono games, its own ImGui window
+//     in DirectX 11 and OpenGL games, or nothing (Vulkan, DirectX 12) with the browser
+//     pop-out as the fallback. status() says which and why.
+#include <cstdint>
+#include <string>
+
+#include "json.hpp"
+
+namespace loathe::menu {
+
+json layout();                  // the saved layout
+json resolved();                // layout with live feature state filled in: what renderers draw
+uint64_t revision();            // changes whenever resolved() would change
+bool visible();
+void set_visible(bool on);
+// Your mod draws the menu itself, inside its own window. Stops the standalone window.
+void claim(const std::string& menu_name);
+// A click from any renderer: {op:"trigger"|"enabled"|"value", id, on?, value?}
+void act(const json& action);
+json status();
+
+// The small status text in the game's top left ("Ctrl+F8 opens the web dashboard - Ready").
+// {visible, text, state, color}
+json hint();
+
+}

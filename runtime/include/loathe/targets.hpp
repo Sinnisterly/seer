@@ -28,6 +28,7 @@ struct Candidate
     bool verified = false;             // site.verify matched
     bool strong = false;
     std::string note;                  // e.g. "renamed field: hp -> health"
+    json entry;                        // engine bindings: the corrected entry to use if picked
 };
 
 struct Target
@@ -54,7 +55,7 @@ const Target* get(const std::string& name);
 uintptr_t address(const std::string& name);  // 0 when broken
 std::vector<Target> list();
 
-bool approve(const std::string& name, uint32_t rva);  // accept a candidate
+bool approve(const std::string& name, uint32_t rva, int index = -1);  // accept a candidate (by rva, or by list position)
 bool pin(const std::string& section, const std::string& name, const json& entry);
 
 Policy policy();

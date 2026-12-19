@@ -11,6 +11,7 @@
 #include "loathe/settings.hpp"
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
+#include "self/self.hpp"
 
 #include <windows.h>
 
@@ -49,7 +50,7 @@ DWORD WINAPI worker(LPVOID)
     settings::load();
     auto s = settings::get();
     log::set_level(log::level_from(s.log_level));
-    log::init(paths::file("loathe.log").wstring(), s.console);
+    log::init(paths::file("seer.log").wstring(), s.console);
     log::info("Runtime", "{} on loathe-boilerplate {} ({})", m.mod_name, LOATHE_SDK_VERSION_STR, LOATHE_ARCH_NAME);
     log::info("Runtime", "Game: {} ({}), exe {}, build {}", g ? g->display : "unknown", g ? g->engine : "?", paths::exe_name(), game_build());
     log::info("Runtime", "Files go in {}", util::narrow(paths::data_dir().wstring()));
@@ -59,17 +60,25 @@ DWORD WINAPI worker(LPVOID)
     atexit(on_exit);
 
     try {
+        // The status hint and menu come up first, so the hint can say "Not ready" while Unity loads.
+        self::set_runtime_state("starting");
         engines::start();
+        self::menu_start();
         targets::load();
         targets::resolve_all();
         features::load();
         features::start();
         if (g) run_ready(g->id);
         if (s.dashboard) dashboard::start();
+        self::set_runtime_state("running");
     } catch (const std::exception& e) {
         log::error("Runtime", "Start up failed: {}", e.what());
+        self::set_runtime_state("failed", e.what());
+        self::menu_start();
     } catch (...) {
         log::error("Runtime", "Start up failed. The game keeps running without the mod's extras.");
+        self::set_runtime_state("failed", "start up failed, see seer.log");
+        self::menu_start();
     }
 
     hotkey::Watch open_key, repair_key;
@@ -133,6 +142,7 @@ void detach(bool process_exit)
     g_stop = true;
     dashboard::stop();
     if (!process_exit) {
+        self::menu_stop();
         features::stop();
         hooks::remove_all();
         engines::stop();

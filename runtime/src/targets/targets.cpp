@@ -582,21 +582,29 @@ std::vector<Target> list()
     return out;
 }
 
-bool approve(const std::string& name, uint32_t rva)
+bool approve(const std::string& name, uint32_t rva, int index)
 {
     std::lock_guard lock(g_mutex);
     auto it = g_targets.find(name);
     if (it == g_targets.end()) return false;
     auto& t = it->second;
-    for (auto& c : t.candidates) {
-        if (c.rva != rva) continue;
+    for (size_t i = 0; i < t.candidates.size(); i++) {
+        auto& c = t.candidates[i];
+        bool named = !c.entry.is_null();  // engine bindings have no address, only a corrected entry
+        if (index >= 0 ? (int)i != index : (named || c.rva != rva)) continue;
         t.status = Status::Healed;
-        t.address = c.address;
-        t.rva = c.rva;
         t.via = "approved by you";
-        t.reason = std::format("you picked {}", util::hex(rva));
+        if (named) {
+            t.extra["entry"] = c.entry;
+            t.reason = c.note.empty() ? "you picked this match" : c.note;
+            log::info("Targets", "{}: you approved {}", name, c.note.empty() ? "the match" : c.note);
+        } else {
+            t.address = c.address;
+            t.rva = c.rva;
+            t.reason = std::format("you picked {}", util::hex(c.rva));
+            log::info("Targets", "{} set to {} by the user", name, util::hex(c.rva));
+        }
         g_unsaved = true;
-        log::info("Targets", "{} set to {} by the user", name, util::hex(rva));
         bump();
         return true;
     }

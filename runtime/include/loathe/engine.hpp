@@ -1,6 +1,7 @@
 #pragma once
 // Every game engine adapter (Unity, Unreal, Godot, native) exposes the same
 // explorer API so the dashboard does not care which one it is talking to.
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -35,10 +36,20 @@ public:
     virtual bool write_ref(const json& ref, const json& value) { return false; }
     virtual json call_ref(const json& ref, const json& args) { return nullptr; }
     virtual bool skip_method(const json& ref, bool on) { return false; }
+
+    // Self-finding. Returning null means "use the generic version", which works from classes().
+    virtual json search(const json& args) { return nullptr; }    // {query} -> {results:[{group,id,title,subtitle,kind,member?}]}
+    virtual json discover(const json& args) { return nullptr; }  // -> {categories:[{id,label,hint,items:[...]}]}
+    // Writes everything this engine knows into dir. Returns {files:[...], notes:[...]}, or null when it has nothing.
+    virtual json dump(const std::filesystem::path& dir) { return nullptr; }
+    // In-game menu drawn by the engine itself (Unity IMGUI). {op:"update", menu} or {op:"poll"}.
+    // Returns null when this engine cannot draw one.
+    virtual json menu(const json& args) { return nullptr; }
 };
 
 namespace engines {
 void start();  // detects engines for this game and starts them
+Engine* primary();  // the game engine if there is one, else native
 Engine* get(const std::string& id);
 std::vector<Engine*> all();
 void stop();

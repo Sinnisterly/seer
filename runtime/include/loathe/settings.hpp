@@ -1,6 +1,6 @@
 #pragma once
-// loathe.ini next to the DLL. Missing keys use defaults; bad values are fixed and
-// the file is rewritten clean (the bad copy is kept as loathe.broken.<date>.ini).
+// seer.ini next to the DLL. Missing keys use defaults; bad values are fixed and
+// the file is rewritten clean (the bad copy is kept as seer.broken.<date>.ini).
 #include <string>
 
 namespace loathe::settings {
@@ -17,6 +17,8 @@ struct Data
     std::string log_level = "info";
     std::string key_dashboard = "Ctrl+F8";
     std::string key_repair = "Ctrl+F9";
+    bool hint = true;                 // small "Ctrl+F8 opens the web dashboard" text in the game's top left
+    std::string key_hint = "Ctrl+F7"; // shows or hides that text
 };
 
 void load();

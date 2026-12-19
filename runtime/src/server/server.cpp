@@ -33,6 +33,7 @@ struct Client
 
 std::mutex g_mutex;
 std::atomic<bool> g_running{ false };
+std::string g_error;  // why the last start failed, guarded by g_mutex
 SOCKET g_listen = INVALID_SOCKET;
 int g_port = 0;
 std::string g_token;
@@ -230,7 +231,7 @@ void serve_one(const std::shared_ptr<Client>& c)
             if (!token_ok) {
                 http_reply(c->s, "403 Forbidden", "text/html; charset=utf-8",
                            "<!doctype html><meta charset=utf-8><title>Dashboard</title><body style=\"font:15px system-ui;background:#0f1218;color:#e6e9ef;padding:40px\">"
-                           "<h2>This link needs its key</h2><p>Open the dashboard from the game (default Ctrl+F8) or copy the full link from loathe.log.</p>");
+                           "<h2>This link needs its key</h2><p>Open the dashboard from the game (default Ctrl+F8) or copy the full link from seer.log.</p>");
             } else if (g_page.empty()) {
                 http_reply(c->s, "404 Not Found", "text/plain", "This build has no dashboard.");
             } else {
@@ -329,7 +330,10 @@ bool start()
     if (g_page.empty())
         if (auto p = detail::resource("DASHBOARD")) g_page = std::move(*p);
     WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+        g_error = "Windows networking did not start";
+        return false;
+    }
     int want = settings::get().port;
     for (int port = want; port < want + 10; port++) {
         SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -348,6 +352,7 @@ bool start()
         closesocket(s);
     }
     if (g_listen == INVALID_SOCKET) {
+        g_error = std::format("ports {} to {} are all taken", want, want + 9);
         lock.unlock();
         log::error("Dashboard", "Ports {} to {} are all taken, dashboard is off", want, want + 9);
         return false;
@@ -356,11 +361,13 @@ bool start()
     if (g_token.empty()) {
         closesocket(g_listen);
         g_listen = INVALID_SOCKET;
+        g_error = "could not make a random key";
         lock.unlock();
         log::error("Dashboard", "Could not make a random key, dashboard is off");
         return false;
     }
     g_running = true;
+    g_error.clear();
     g_last_activity = GetTickCount64();
     detail::set_emitter(broadcast);
     g_accept = std::thread(accept_loop);
@@ -397,6 +404,21 @@ void stop()
 }
 
 bool running() { return g_running; }
+
+std::string status(std::string* why)
+{
+    if (!detail::mod().dashboard) {
+        if (why) *why = "turned off in seer.ini";
+        return "off";
+    }
+    if (g_running) return "ready";
+    std::lock_guard lock(g_mutex);
+    if (!g_error.empty()) {
+        if (why) *why = g_error;
+        return "error";
+    }
+    return "stopped";
+}
 
 bool open()
 {

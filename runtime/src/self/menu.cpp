@@ -1,0 +1,410 @@
+// The in-game menu (mod_menu.json) and the status hint in the game's top left.
+// Picks who draws them and keeps that renderer fed:
+//   unity  - Unity IMGUI through the C# bridge (Unity Mono games)
+//   imgui  - the runtime's own ImGui overlay (DirectX 11 and OpenGL games)
+//   in-tab - the mod's own menu, after menu::claim()
+//   none   - nothing can draw in this game (Vulkan, DirectX 12, IL2CPP without the overlay)
+#include "self/self.hpp"
+#include "core/internal.hpp"
+#include "features/hotkey.hpp"
+#include "loathe/dashboard.hpp"
+#include "loathe/engine.hpp"
+#include "loathe/features.hpp"
+#include "loathe/files.hpp"
+#include "loathe/log.hpp"
+#include "loathe/menu.hpp"
+#include "loathe/paths.hpp"
+#include "loathe/settings.hpp"
+#include "loathe/util.hpp"
+
+#include <windows.h>
+
+#include <atomic>
+#include <format>
+#include <mutex>
+#include <regex>
+#include <thread>
+
+namespace loathe {
+
+namespace self {
+namespace {
+std::mutex g_mutex;
+json g_layout;                  // saved layout, cleaned
+std::string g_claimed;          // name of the mod's own menu that draws the tab
+std::atomic<uint64_t> g_rev{ 1 };
+std::atomic<bool> g_visible{ false };
+std::atomic<bool> g_run{ false };
+std::thread* g_thread = nullptr;
+const OverlayApi* g_overlay = nullptr;
+std::string g_renderer = "none";     // what is drawing right now
+std::string g_reason;                // why nothing (or something limited) is drawing
+std::string g_state = "starting", g_state_why;
+bool g_overlay_installed = false;
+const char* kFile = "mod_menu.json";
+
+json default_layout()
+{
+    return { { "version", 1 }, { "title", "Mod menu" }, { "hotkey", "Insert" }, { "accent", "" }, { "width", 380 },
+             { "renderer", "auto" }, { "enabled", false },
+             { "tabs", json::array({ { { "name", "Self-found" }, { "items", json::array({ { { "type", "all-features" } } }) } } }) } };
+}
+
+// Keeps only what renderers understand, so a hand-edited file never breaks a renderer.
+json clean(const json& in, std::vector<std::string>* problems)
+{
+    json d = default_layout();
+    if (!in.is_object()) {
+        if (problems) problems->push_back("the file is not a JSON object");
+        return d;
+    }
+    auto str = [&](const char* k, size_t max) {
+        if (in.contains(k) && in[k].is_string()) d[k] = in[k].get<std::string>().substr(0, max);
+    };
+    str("title", 60);
+    str("hotkey", 32);
+    str("accent", 7);
+    if (!d["accent"].get<std::string>().empty() && !std::regex_match(d["accent"].get<std::string>(), std::regex("^#[0-9A-Fa-f]{6}$")))
+        d["accent"] = "";
+    if (!hotkey::parse(d["hotkey"].get<std::string>()).valid()) {
+        if (problems) problems->push_back("hotkey " + d["hotkey"].get<std::string>() + " is not a key, using Insert");
+        d["hotkey"] = "Insert";
+    }
+    if (in.contains("width") && in["width"].is_number()) d["width"] = std::clamp(in["width"].get<int>(), 240, 900);
+    if (in.contains("enabled") && in["enabled"].is_boolean()) d["enabled"] = in["enabled"];
+    if (in.contains("renderer") && in["renderer"].is_string()) {
+        std::string r = in["renderer"];
+        if (r == "auto" || r == "imgui" || r == "unity" || r == "off") d["renderer"] = r;
+    }
+    if (in.contains("tabs") && in["tabs"].is_array()) {
+        json tabs = json::array();
+        for (auto& t : in["tabs"]) {
+            if (!t.is_object() || tabs.size() >= 12) continue;
+            json tab = { { "name", t.value("name", "Tab").substr(0, 40) }, { "items", json::array() } };
+            if (t.contains("items") && t["items"].is_array())
+                for (auto& it : t["items"]) {
+                    if (!it.is_object() || tab["items"].size() >= 200) continue;
+                    std::string type = it.value("type", "");
+                    if (type != "feature" && type != "text" && type != "header" && type != "separator" && type != "all-features") continue;
+                    json item = { { "type", type } };
+                    if (it.contains("id") && it["id"].is_string()) item["id"] = it["id"];
+                    if (it.contains("text") && it["text"].is_string()) item["text"] = it["text"].get<std::string>().substr(0, 200);
+                    if (it.contains("style") && it["style"].is_string()) item["style"] = it["style"];
+                    tab["items"].push_back(item);
+                }
+            tabs.push_back(tab);
+        }
+        d["tabs"] = tabs;
+    }
+    return d;
+}
+
+void load()
+{
+    auto path = paths::file(kFile);
+    auto text = files::read(path);
+    json d = default_layout();
+    if (text) {
+        json raw = json::parse(*text, nullptr, false);
+        std::vector<std::string> problems;
+        if (raw.is_discarded()) problems.push_back("it is not valid JSON");
+        d = clean(raw.is_discarded() ? json() : raw, &problems);
+        if (!problems.empty()) {
+            for (auto& p : problems) log::warn("Menu", "mod_menu.json: {}", p);
+            if (raw.is_discarded()) files::move_broken(path);
+            files::write_atomic(path, d.dump(2));
+        }
+    }
+    std::lock_guard lock(g_mutex);
+    g_layout = d;
+}
+
+json feature_item(const features::View& v, const json& item)
+{
+    std::string text = item.value("text", "");
+    return { { "type", "feature" }, { "id", v.id }, { "text", text.empty() ? v.name : text }, { "style", item.value("style", "") },
+             { "tip", v.description }, { "enabled", v.enabled }, { "available", v.available }, { "reason", v.reason },
+             { "hasValue", v.has_value }, { "value", v.value }, { "min", v.min }, { "max", v.max }, { "step", v.step },
+             { "hotkey", v.hotkey }, { "isAction", v.is_action }, { "group", v.group } };
+}
+
+json resolve(const json& layout)
+{
+    auto list = features::snapshot();
+    json out = { { "title", layout.value("title", "Mod menu") }, { "hotkey", layout.value("hotkey", "Insert") },
+                 { "accent", layout.value("accent", "") }, { "width", layout.value("width", 380) }, { "tabs", json::array() } };
+    if (out["accent"].get<std::string>().empty()) out["accent"] = settings::get().accent;
+    for (auto& t : layout["tabs"]) {
+        json tab = { { "name", t["name"] }, { "items", json::array() } };
+        for (auto& it : t["items"]) {
+            std::string type = it["type"];
+            if (type == "all-features") {
+                std::string group = "\x01";
+                for (auto& v : list) {
+                    if (v.group != group && !v.group.empty()) tab["items"].push_back({ { "type", "header" }, { "text", v.group } });
+                    group = v.group;
+                    tab["items"].push_back(feature_item(v, json::object()));
+                }
+                if (list.empty())
+                    tab["items"].push_back({ { "type", "text" }, { "text", "No features yet. Make some in the web dashboard." } });
+            } else if (type == "feature") {
+                std::string id = it.value("id", "");
+                auto f = std::find_if(list.begin(), list.end(), [&](auto& v) { return v.id == id; });
+                if (f != list.end()) tab["items"].push_back(feature_item(*f, it));
+                else
+                    tab["items"].push_back({ { "type", "feature" }, { "id", id }, { "text", it.value("text", id) }, { "available", false },
+                                             { "reason", "this feature was deleted" } });
+            } else {
+                tab["items"].push_back(it);
+            }
+        }
+        out["tabs"].push_back(tab);
+    }
+    return out;
+}
+
+bool is_unity_mono()
+{
+    Engine* e = engines::get("unity");
+    return e && e->label().find("Mono") != std::string::npos;
+}
+
+// Decides who draws. Called when the layout or the game's state changes.
+void pick_renderer()
+{
+    json l = menu::layout();
+    std::string want = l.value("renderer", "auto");
+    std::string api = graphics();
+    std::string r = "none", why;
+    bool hint_on = settings::get().hint;
+    std::lock_guard lock(g_mutex);
+    if (!g_claimed.empty()) {
+        r = "in-tab";
+        why = "drawn inside " + g_claimed;
+    } else if (want == "off") {
+        why = "turned off in the Menu Builder";
+    } else if ((want == "auto" || want == "unity") && is_unity_mono()) {
+        r = "unity";
+    } else if (want == "unity") {
+        why = "Unity IMGUI needs a Unity Mono game";
+    } else if (!g_overlay) {
+        why = "this build has no in-game overlay (NO_OVERLAY)";
+    } else if (api == "vulkan" || api == "dx12") {
+        why = std::format("{} games are not supported by the built-in overlay yet", api == "vulkan" ? "Vulkan" : "DirectX 12");
+    } else if (api == "dx9") {
+        why = "DirectX 9 games are not supported by the built-in overlay";
+    } else {
+        r = "imgui";
+    }
+    // The overlay hooks the game's drawing, so only install it when something will be shown.
+    bool need = r == "imgui" && (l.value("enabled", false) || hint_on);
+    if (need && !g_overlay_installed) {
+        std::string err;
+        if (g_overlay->install(&err)) {
+            g_overlay_installed = true;
+        } else {
+            r = "none";
+            why = err.empty() ? "the overlay could not hook this game's drawing" : err;
+        }
+    }
+    if (r != g_renderer || why != g_reason) {
+        if (r == "none" && !why.empty()) log::info("Menu", "No in-game menu: {}. The browser pop-out still works.", why);
+        else if (r != "none") log::info("Menu", "In-game menu and status text drawn by {}", r == "unity" ? "Unity IMGUI" : r == "imgui" ? "the ImGui overlay" : g_claimed);
+        g_renderer = r;
+        g_reason = why;
+        g_rev++;
+    }
+}
+
+json state_hint()
+{
+    auto s = settings::get();
+    std::string state, why, color;
+    std::string ds = dashboard::status(&why);
+    std::string text;
+    {
+        std::lock_guard lock(g_mutex);
+        if (g_state == "failed") { state = "error"; why = g_state_why; }
+        else if (g_state == "starting") state = "not-ready";
+    }
+    if (state.empty()) state = ds == "error" ? "error" : ds == "off" ? "off" : "ready";
+    if (state == "ready") { text = "Ready"; color = "#3FB950"; }
+    else if (state == "not-ready") { text = "Not ready, the game is still loading"; color = "#D29922"; }
+    else if (state == "off") { text = "No web dashboard in this build"; color = "#8B949E"; }
+    else { text = "Error: " + (why.empty() ? std::string("see seer.log") : why); color = "#F85149"; }
+    return { { "visible", s.hint && state != "off" }, { "key", s.key_dashboard }, { "hideKey", s.key_hint },
+             { "text", std::format("{} opens the web dashboard - {}", s.key_dashboard, text) },
+             { "tip", std::format("{} hides this", s.key_hint) }, { "state", state }, { "color", color } };
+}
+
+void loop()
+{
+    hotkey::Watch menu_key, hint_key;
+    std::string last_sent;
+    int tick = 0;
+    bool unity_failed = false;
+    while (g_run) {
+        try {
+            auto s = settings::get();
+            json l = menu::layout();
+            if (hint_key.pressed(hotkey::parse(s.key_hint))) {
+                s.hint = !s.hint;
+                settings::update(s);
+                log::info("Menu", "Status text {}. {} brings it back.", s.hint ? "shown" : "hidden", s.key_hint);
+                g_rev++;
+                pick_renderer();
+            }
+            if (l.value("enabled", false) && menu_key.pressed(hotkey::parse(l.value("hotkey", "Insert")))) {
+                g_visible = !g_visible;
+                g_rev++;
+            }
+            if (tick++ % 20 == 0) pick_renderer();  // the graphics API and the bridge can show up late
+
+            std::string r;
+            {
+                std::lock_guard lock(g_mutex);
+                r = g_renderer;
+            }
+            Engine* unity = engines::get("unity");
+            if (r == "unity" && unity && unity->ready() && !unity_failed) {
+                json m = menu::resolved();
+                m["enabled"] = l.value("enabled", false);
+                m["visible"] = g_visible.load();
+                json msg = { { "op", "update" }, { "menu", m }, { "hint", menu::hint() } };
+                std::string body = msg.dump();
+                if (body != last_sent) {
+                    json res = unity->menu(msg);
+                    last_sent = body;
+                    if (res.is_object() && res.contains("error") && res["error"].is_string()) {
+                        std::lock_guard lock(g_mutex);
+                        g_renderer = "none";
+                        g_reason = "Unity IMGUI failed: " + res["error"].get<std::string>();
+                        unity_failed = true;
+                        log::warn("Menu", "{}", g_reason);
+                    }
+                }
+                if (g_visible) {
+                    json res = unity->menu({ { "op", "poll" } });
+                    if (res.is_object() && res.contains("actions"))
+                        for (auto& a : res["actions"]) menu::act(a);
+                }
+            }
+        } catch (const std::exception& e) {
+            log::debug("Menu", "{}", e.what());
+        } catch (...) {
+        }
+        Sleep(g_visible ? 50 : 250);
+    }
+}
+}
+
+void register_overlay(const OverlayApi* api) { g_overlay = api; }
+
+void set_runtime_state(const std::string& state, const std::string& why)
+{
+    {
+        std::lock_guard lock(g_mutex);
+        g_state = state;
+        g_state_why = why;
+    }
+    g_rev++;
+}
+
+void menu_start()
+{
+    if (g_run.exchange(true)) return;
+    load();
+    g_thread = new std::thread(loop);  // never destroyed, see features.cpp
+}
+
+void menu_stop()
+{
+    if (!g_run.exchange(false)) return;
+    if (g_thread && g_thread->joinable() && !detail::shutting_down()) g_thread->join();
+    if (g_overlay && g_overlay_installed && !detail::shutting_down()) g_overlay->uninstall();
+}
+}
+
+namespace menu {
+
+json layout()
+{
+    std::lock_guard lock(self::g_mutex);
+    return self::g_layout.is_null() ? self::default_layout() : self::g_layout;
+}
+
+json resolved() { return self::resolve(layout()); }
+
+uint64_t revision() { return self::g_rev.load() + features::revision(); }
+
+bool visible() { return self::g_visible; }
+void set_visible(bool on)
+{
+    self::g_visible = on;
+    self::g_rev++;
+}
+
+void claim(const std::string& menu_name)
+{
+    {
+        std::lock_guard lock(self::g_mutex);
+        self::g_claimed = menu_name.empty() ? "your menu" : menu_name;
+    }
+    log::info("Menu", "{} draws the menu itself", menu_name);
+    self::g_rev++;
+}
+
+void act(const json& a)
+{
+    if (!a.is_object()) return;
+    std::string op = a.value("op", ""), id = a.value("id", "");
+    if (op == "trigger") features::trigger(id);
+    else if (op == "enabled") features::set_enabled(id, a.value("on", false));
+    else if (op == "value" && a.contains("value") && a["value"].is_number()) features::set_value(id, a["value"].get<double>());
+    else if (op == "close") set_visible(false);
+}
+
+json status()
+{
+    json l = layout();
+    std::string api = self::graphics();
+    std::lock_guard lock(self::g_mutex);
+    std::string active = self::g_overlay && self::g_overlay_installed ? self::g_overlay->active_api() : "";
+    bool can = self::g_renderer != "none";
+    return { { "renderer", self::g_renderer },
+             { "rendererName", self::g_renderer == "unity" ? "Unity IMGUI (drawn by the game)" :
+                               self::g_renderer == "imgui" ? std::string("ImGui overlay") + (active.empty() ? "" : " on " + active) :
+                               self::g_renderer == "in-tab" ? "Inside " + self::g_claimed : "None" },
+             { "available", can }, { "reason", self::g_reason }, { "graphics", api }, { "overlayBuilt", self::g_overlay != nullptr },
+             { "enabled", l.value("enabled", false) }, { "visible", self::g_visible.load() }, { "hotkey", l.value("hotkey", "Insert") },
+             { "claimed", self::g_claimed },
+             { "alternative", can ? "" : "Use the pop-out menu window from the dashboard, and give features hotkeys so they work in game." } };
+}
+
+json hint() { return self::state_hint(); }
+
+}
+
+// Saving and sending a layout from the dashboard (api.cpp calls this).
+namespace self {
+json menu_set(const json& layout_in, bool send)
+{
+    std::vector<std::string> problems;
+    json d = clean(layout_in, &problems);
+    if (send) d["enabled"] = true;
+    {
+        std::lock_guard lock(g_mutex);
+        g_layout = d;
+    }
+    files::write_atomic(paths::file(kFile), d.dump(2));
+    g_rev++;
+    pick_renderer();
+    if (send) {
+        g_visible = true;
+        log::info("Menu", "Menu sent to the game. {} shows or hides it.", d.value("hotkey", "Insert"));
+    }
+    return { { "layout", d }, { "status", menu::status() }, { "problems", problems } };
+}
+}
+
+}

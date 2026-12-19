@@ -52,6 +52,7 @@ void register_games()
     m.mod_name = LOATHE_MOD_NAME;
     m.dashboard = LOATHE_HAS_DASHBOARD;
     m.managed = LOATHE_HAS_MANAGED;
+    m.universal = LOATHE_ANY_GAME;
 #define LOATHE_GAME(idx, id, display, engine, exes) \
     m.games.push_back({ id, display, engine, loathe::util::split(exes, '|') });
 #include "games_registry.inc"
@@ -76,7 +77,24 @@ int pick_game()
     for (size_t i = 0; i < games.size(); i++)
         for (auto& e : games[i].exes)
             if (loathe::util::iequals(e, file)) return (int)i;
+#if LOATHE_ANY_GAME
+    // Universal build: any other exe gets a profile made from its name. The engine
+    // is detected later on the worker thread. Helper processes only forward.
+    static const char* const kSkip[] = { "unitycrashhandler", "crashreportclient", "crashpad_handler", "unrealcefsubprocess",
+                                         "epicwebhelper", "steamerrorreporter", "easyanticheat", "battleye", "beservice",
+                                         "launcher", "setup", "unins", "vc_redist", "dxsetup", "cefsharp" };
+    std::string lower = loathe::util::lower(file);
+    for (auto* s : kSkip)
+        if (lower.find(s) != std::string::npos) return -1;
+    std::string stem = file.size() > 4 && loathe::util::iequals(file.substr(file.size() - 4), ".exe") ? file.substr(0, file.size() - 4) : file;
+    std::string id;
+    for (char c : loathe::util::lower(stem)) id += isalnum((unsigned char)c) ? c : '-';
+    games.push_back({ id.empty() ? "game" : id, stem, "detect", { file } });
+    loathe::detail::mod().detected = true;
+    return (int)games.size() - 1;
+#else
     return -1;
+#endif
 }
 
 }

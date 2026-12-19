@@ -14,7 +14,7 @@ The dashboard can read and write game memory and call functions, so the server i
 
 Known limits:
 
-- The key is written to `loathe.log` so you can open the dashboard by hand. Anyone who can read your game folder can read it while the game runs.
+- The key is written to `seer.log` so you can open the dashboard by hand. Anyone who can read your game folder can read it while the game runs.
 - Any program already running as you on the same PC could read the log or game memory anyway. The key protects against websites and other users, not against local malware.
 
 Found a problem? Open an issue on GitHub. For something serious, contact the author privately first.

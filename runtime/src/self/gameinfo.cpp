@@ -1,0 +1,213 @@
+// Works out what game this is without being told: engine, engine version,
+// scripting backend, graphics API and the exe's own product details.
+#include "self/self.hpp"
+#include "core/internal.hpp"
+#include "loathe/game.hpp"
+#include "loathe/image.hpp"
+#include "loathe/paths.hpp"
+#include "loathe/scan.hpp"
+#include "loathe/util.hpp"
+
+#include <windows.h>
+
+#include <format>
+#include <mutex>
+#include <vector>
+
+namespace loathe::self {
+
+namespace fs = std::filesystem;
+
+namespace {
+std::mutex g_mutex;
+std::string g_engine;       // cached detect_engine()
+std::string g_api;          // graphics API
+bool g_api_confirmed = false;
+
+bool file_exists(const fs::path& p)
+{
+    std::error_code ec;
+    return fs::exists(p, ec);
+}
+
+fs::path exe_dir() { return paths::exe_path().parent_path(); }
+std::wstring exe_stem() { return paths::exe_path().stem().wstring(); }
+
+// True when the main exe holds this ASCII text anywhere in its data.
+bool exe_has_string(const std::string& s)
+{
+    for (auto& m : scan::modules()) {
+        if (!util::iequals(m.name, paths::exe_name())) continue;
+        auto img = Image::open(m);
+        return img && !img->find_string(s, false).empty();
+    }
+    return false;
+}
+
+std::string exe_find_prefixed(const std::string& prefix, size_t max_len = 48)
+{
+    for (auto& m : scan::modules()) {
+        if (!util::iequals(m.name, paths::exe_name())) continue;
+        auto img = Image::open(m);
+        if (!img) return "";
+        for (uintptr_t at : img->find_string(prefix, false)) {
+            std::string out;
+            for (size_t i = 0; i < max_len; i++) {
+                char c = *reinterpret_cast<const char*>(at + i);
+                if (c < 0x20 || c > 0x7E) break;
+                out += c;
+            }
+            return out;
+        }
+    }
+    return "";
+}
+}
+
+std::string version_string(const fs::path& file, const wchar_t* key)
+{
+    wchar_t sys[MAX_PATH];
+    UINT sl = GetSystemDirectoryW(sys, MAX_PATH);
+    HMODULE vdll = sl ? LoadLibraryW((std::wstring(sys, sl) + L"\\version.dll").c_str()) : nullptr;
+    if (!vdll) return "";
+    using SizeFn = DWORD(WINAPI*)(LPCWSTR, LPDWORD);
+    using InfoFn = BOOL(WINAPI*)(LPCWSTR, DWORD, DWORD, LPVOID);
+    using QueryFn = BOOL(WINAPI*)(LPCVOID, LPCWSTR, LPVOID*, PUINT);
+    auto size = reinterpret_cast<SizeFn>(GetProcAddress(vdll, "GetFileVersionInfoSizeW"));
+    auto info = reinterpret_cast<InfoFn>(GetProcAddress(vdll, "GetFileVersionInfoW"));
+    auto query = reinterpret_cast<QueryFn>(GetProcAddress(vdll, "VerQueryValueW"));
+    if (!size || !info || !query) return "";
+    DWORD h = 0, n = size(file.c_str(), &h);
+    if (!n) return "";
+    std::vector<uint8_t> buf(n);
+    if (!info(file.c_str(), 0, n, buf.data())) return "";
+    if (!key) {
+        VS_FIXEDFILEINFO* fi = nullptr;
+        UINT len = 0;
+        if (!query(buf.data(), L"\\", (void**)&fi, &len) || !fi) return "";
+        return std::format("{}.{}.{}.{}", HIWORD(fi->dwFileVersionMS), LOWORD(fi->dwFileVersionMS), HIWORD(fi->dwFileVersionLS),
+                           LOWORD(fi->dwFileVersionLS));
+    }
+    struct Lang { WORD lang, cp; }* langs = nullptr;
+    UINT ln = 0;
+    std::vector<std::wstring> blocks;
+    if (query(buf.data(), L"\\VarFileInfo\\Translation", (void**)&langs, &ln) && langs)
+        for (UINT i = 0; i < ln / sizeof(Lang); i++) blocks.push_back(std::format(L"{:04x}{:04x}", langs[i].lang, langs[i].cp));
+    blocks.push_back(L"040904b0");
+    blocks.push_back(L"040904e4");
+    for (auto& b : blocks) {
+        wchar_t* v = nullptr;
+        UINT vl = 0;
+        if (query(buf.data(), (L"\\StringFileInfo\\" + b + L"\\" + key).c_str(), (void**)&v, &vl) && v && vl)
+            return util::trim(util::narrow(std::wstring_view(v, wcsnlen(v, vl))));
+    }
+    return "";
+}
+
+std::string detect_engine()
+{
+    {
+        std::lock_guard lock(g_mutex);
+        if (!g_engine.empty()) return g_engine;
+    }
+    std::string e = "native";
+    fs::path dir = exe_dir();
+    fs::path data = dir / (exe_stem() + L"_Data");
+    std::string exe = util::lower(paths::exe_name());
+    std::string path = util::lower(util::narrow(paths::exe_path().wstring()));
+    if (file_exists(dir / L"GameAssembly.dll")) e = "unity-il2cpp";
+    else if (file_exists(dir / L"UnityPlayer.dll") || file_exists(data / L"Managed") || file_exists(dir / L"MonoBleedingEdge")) e = "unity-mono";
+    else if (path.find("\\binaries\\win64\\") != std::string::npos || path.find("\\binaries\\win32\\") != std::string::npos ||
+             exe.find("-shipping.exe") != std::string::npos || exe.find("-win64-") != std::string::npos) {
+        std::string pv = version_string(paths::exe_path(), L"ProductVersion");  // "++UE5+Release-5.3-CL-..."
+        if (pv.find("UE4") != std::string::npos || pv.find("Release-4.") != std::string::npos) e = "ue4";
+        else if (pv.find("UE3") != std::string::npos || path.find("\\binaries\\win32\\") != std::string::npos && pv.empty()) e = "ue3";
+        else e = "ue5";
+    } else if (file_exists(dir / (exe_stem() + L".pck")) || exe_has_string("Godot Engine")) {
+        e = "godot";
+    }
+    std::lock_guard lock(g_mutex);
+    g_engine = e;
+    return e;
+}
+
+std::string graphics()
+{
+    std::lock_guard lock(g_mutex);
+    if (g_api_confirmed) return g_api;
+    // Not confirmed by the overlay yet: guess from what is loaded. Order matters,
+    // since D3D12 and Vulkan games often also load d3d11 or opengl32 for other reasons.
+    if (GetModuleHandleW(L"d3d12.dll")) return "dx12";
+    if (GetModuleHandleW(L"vulkan-1.dll")) return "vulkan";
+    if (GetModuleHandleW(L"d3d11.dll")) return "dx11";
+    if (GetModuleHandleW(L"d3d9.dll")) return "dx9";
+    if (GetModuleHandleW(L"opengl32.dll")) return "opengl";
+    return "";
+}
+
+void set_graphics(const std::string& api, bool confirmed)
+{
+    std::lock_guard lock(g_mutex);
+    if (g_api_confirmed && !confirmed) return;
+    g_api = api;
+    g_api_confirmed = confirmed;
+}
+
+json game_info()
+{
+    auto& m = detail::mod();
+    const GameInfo* g = current_game();
+    std::string engine = detect_engine();
+    std::string engine_version;
+    fs::path dir = exe_dir();
+    if (engine.rfind("unity", 0) == 0) {
+        engine_version = version_string(dir / L"UnityPlayer.dll", L"ProductVersion");
+        if (engine_version.empty()) engine_version = version_string(dir / L"UnityPlayer.dll", nullptr);
+    } else if (engine.rfind("ue", 0) == 0) {
+        std::string pv = version_string(paths::exe_path(), L"ProductVersion");
+        auto r = pv.find("Release-");
+        engine_version = r != std::string::npos ? pv.substr(r + 8, pv.find('-', r + 8) - r - 8) : pv;
+    } else if (engine == "godot") {
+        engine_version = exe_find_prefixed("Godot Engine v");
+        if (engine_version.rfind("Godot Engine v", 0) == 0) engine_version = engine_version.substr(14);
+    }
+    static const std::map<std::string, std::string> kEngineNames = {
+        { "unity-mono", "Unity (Mono)" }, { "unity-il2cpp", "Unity (IL2CPP)" }, { "ue3", "Unreal Engine 3" }, { "ue4", "Unreal Engine 4" },
+        { "ue5", "Unreal Engine 5" }, { "godot", "Godot" }, { "native", "Custom or unknown engine" } };
+    static const std::map<std::string, std::string> kApiNames = {
+        { "dx11", "DirectX 11" }, { "dx12", "DirectX 12" }, { "vulkan", "Vulkan" }, { "opengl", "OpenGL" }, { "dx9", "DirectX 9" } };
+    std::string api = graphics();
+    bool confirmed;
+    {
+        std::lock_guard lock(g_mutex);
+        confirmed = g_api_confirmed;
+    }
+    auto name_of = [](const auto& map, const std::string& k) { auto it = map.find(k); return it != map.end() ? it->second : k; };
+    return {
+        { "display", g ? g->display : paths::exe_name() },
+        { "id", g ? g->id : "" },
+        { "listed", !m.detected },
+        { "universal", m.universal },
+        { "exe", paths::exe_name() },
+        { "folder", util::narrow(dir.wstring()) },
+        { "product", version_string(paths::exe_path(), L"ProductName") },
+        { "company", version_string(paths::exe_path(), L"CompanyName") },
+        { "version", version_string(paths::exe_path(), L"ProductVersion") },
+        { "build", detail::game_build() },
+        { "engine", engine },
+        { "engineName", name_of(kEngineNames, engine) },
+        { "engineVersion", engine_version },
+        { "scripting", engine == "unity-mono" ? "Mono (C#)" : engine == "unity-il2cpp" ? "IL2CPP (C# compiled to C++)" :
+                       engine.rfind("ue", 0) == 0 ? "C++ and Blueprints" : engine == "godot" ? "GDScript / C#" : "" },
+        { "graphics", api },
+        { "graphicsName", api.empty() ? "Not detected yet" : name_of(kApiNames, api) },
+        { "graphicsConfirmed", confirmed },
+#if defined(_WIN64)
+        { "arch", "x64" },
+#else
+        { "arch", "x86" },
+#endif
+    };
+}
+
+}

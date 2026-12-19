@@ -2,6 +2,7 @@
 #include "loathe/dashboard.hpp"
 #include "loathe/features.hpp"
 #include "loathe/log.hpp"
+#include "loathe/menu.hpp"
 #include "loathe/targets.hpp"
 
 #include <algorithm>
@@ -77,3 +78,24 @@ LOATHE_C_API int Loathe_SetFeatureEnabled(const char* id, int on) { return id &&
 LOATHE_C_API int Loathe_SetFeatureValue(const char* id, double value) { return id && features::set_value(id, value); }
 LOATHE_C_API int Loathe_SetFeatureHotkey(const char* id, const char* hotkey) { return id && features::set_hotkey(id, hotkey ? hotkey : ""); }
 LOATHE_C_API int Loathe_TriggerFeature(const char* id) { return id && features::trigger(id); }
+
+LOATHE_C_API uint64_t Loathe_MenuRevision(void) { return menu::revision(); }
+LOATHE_C_API void Loathe_MenuClaim(const char* name) { menu::claim(name ? name : ""); }
+LOATHE_C_API size_t Loathe_MenuJson(char* out, size_t cap)
+{
+    std::string s = menu::resolved().dump();
+    if (out && cap) {
+        size_t n = std::min(cap - 1, s.size());
+        memcpy(out, s.data(), n);
+        out[n] = 0;
+    }
+    return s.size();
+}
+LOATHE_C_API int Loathe_MenuAct(const char* action)
+{
+    if (!action) return 0;
+    json a = json::parse(action, nullptr, false);
+    if (a.is_discarded() || !a.is_object()) return 0;
+    menu::act(a);
+    return 1;
+}

@@ -22,7 +22,7 @@ cmake --preset win64-native
 cmake --build build/win64-native
 ```
 
-Copy `build/win64-native/out/version.dll` next to the game exe and start the game. Press **Ctrl+F8** to open the dashboard. The address is also in `loathe.log`.
+Copy `build/win64-native/out/version.dll` next to the game exe and start the game. Press **Ctrl+F8** to open the dashboard. The address is also in `seer.log`.
 
 | Preset | What it builds |
 | --- | --- |
@@ -37,8 +37,8 @@ Copy `build/win64-native/out/version.dll` next to the game exe and start the gam
 
 | File | What it is |
 | --- | --- |
-| `loathe.ini` | Settings: accent color, port, idle timeout, repair policy, hotkeys, log level |
-| `loathe.log` | This run's log. The last run is kept as `loathe.prev.log` |
+| `seer.ini` | Settings: accent color, port, idle timeout, repair policy, hotkeys, log level |
+| `seer.log` | This run's log. The last run is kept as `seer.prev.log` |
 | `mod_offsets.json` | Your offsets. Overrides the defaults built into the DLL |
 | `mod_offsets(YYYY-MM-DD_HH-MM-SS).json` | A dump written after a repair. Not loaded until you press Save |
 | `mod_features.json` | Features you made in the dashboard |

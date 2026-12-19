@@ -21,7 +21,7 @@ cd build/win64-native/out
 WINEDLLOVERRIDES=version=n,b wine ExampleGame.exe 5
 ```
 
-`loathe.log` should show the targets resolving and the damage hook firing.
+`seer.log` should show the targets resolving and the damage hook firing.
 
 Dashboard work without a game:
 

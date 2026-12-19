@@ -1,0 +1,59 @@
+#pragma once
+// Self-finding: what game this is, what it runs on, and tools that find things
+// in it without names (value scanner) or write everything out (dumper).
+#include <filesystem>
+#include <string>
+
+#include "loathe/engine.hpp"
+#include "loathe/json.hpp"
+
+namespace loathe::self {
+
+// ---- game info (gameinfo.cpp) ----
+// Engine guess from files and strings: unity-mono, unity-il2cpp, ue3, ue4, ue5, godot or native.
+std::string detect_engine();
+json game_info();                 // everything the Home page shows
+std::string graphics();           // dx11, dx12, vulkan, opengl, dx9 or ""
+void set_graphics(const std::string& api, bool confirmed);  // the overlay confirms what actually draws
+std::string version_string(const std::filesystem::path& file, const wchar_t* key);  // StringFileInfo value
+
+// ---- value scanner (value_scan.cpp) ----
+json scan_first(const json& args);   // {type, value}
+json scan_next(const json& args);    // {mode, value}
+json scan_status();
+json scan_results(const json& args); // {offset, limit}
+void scan_reset();
+
+// ---- dumper (dump.cpp) ----
+json dump_start(const json& args);   // {parts:[...]}
+json dump_status();
+std::filesystem::path dump_dir();
+// Writes text to dump/<rel>, creating folders. Returns false on failure.
+bool dump_write(const std::string& rel, const std::string& text);
+// IL2CPP global-metadata.dat: checks the file next to the game, tries simple verified fixes,
+// then looks for a clean copy in memory. Writes what it finds to dump/il2cpp/.
+json dump_il2cpp_metadata();
+
+// ---- in-game menu and status hint (menu.cpp) ----
+void menu_start();   // after engines::start: picks a renderer and keeps it fed
+void menu_stop();
+// "starting", "running" or "failed" (with why). The hint shows it until the dashboard is up.
+void set_runtime_state(const std::string& state, const std::string& why = "");
+
+// The native ImGui overlay (runtime/overlay) registers itself here at static init.
+// It is a separate object library so mods that ship their own ImGui can leave it out.
+struct OverlayApi
+{
+    bool (*install)(std::string* why);   // hooks the game's present call; false with why when it cannot
+    void (*uninstall)();
+    const char* (*active_api)();         // "dx11", "opengl" once it has drawn a frame, else ""
+};
+void register_overlay(const OverlayApi* api);
+// Saves a layout from the Menu Builder. send turns it on and shows it in game.
+json menu_set(const json& layout, bool send);
+
+// ---- search and discover for engines without their own (discover.cpp) ----
+json search_generic(Engine& e, const json& args);
+json discover_generic(Engine& e, const json& args);
+
+}

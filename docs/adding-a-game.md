@@ -70,7 +70,7 @@ Useful calls:
 | `mem::read<T> / write<T>` | Guarded reads and writes, page protection handled |
 | `mem::chain(base, offsets)` | Pointer chains |
 | `scan::Pattern::parse / scan::find` | Pattern scanning |
-| `log::info / warn / error` | `std::format` style logging to `loathe.log` |
+| `log::info / warn / error` | `std::format` style logging to `seer.log` |
 
 ## Finding offsets
 

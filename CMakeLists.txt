@@ -16,6 +16,7 @@ option(LOATHE_WITH_DASHBOARD "Embed the web dashboard (needs Node.js the first t
 # Only used when this repo is the top-level project (the example builds).
 set(LOATHE_PROXY "version" CACHE STRING "Example builds: version, dinput8, winmm, dxgi or d3d9")
 set(LOATHE_GAMES "example-native" CACHE STRING "Example builds: game folders from games/, separated by ;")
+option(LOATHE_ANY_GAME "Example builds: universal mode, attach to any exe and detect the engine" OFF)
 option(LOATHE_BUILD_TESTS "Build the test host exe" ${PROJECT_IS_TOP_LEVEL})
 
 if(LOATHE_HOOK_BACKEND STREQUAL "safetyhook")
@@ -46,13 +47,17 @@ if(PROJECT_IS_TOP_LEVEL)
   if(LOATHE_WITH_MANAGED)
     set(_managed MANAGED)
   endif()
+  set(_any "")
+  if(LOATHE_ANY_GAME)
+    set(_any ANY_GAME)
+  endif()
   loathe_add_mod(loathe_example
     PROXY ${LOATHE_PROXY}
     GAMES ${LOATHE_GAMES}
-    ${_managed}
+    ${_managed} ${_any}
     OUTPUT_DIR ${CMAKE_BINARY_DIR}/out)
   if(LOATHE_BUILD_TESTS)
     add_subdirectory(tests/host)
   endif()
-  message(STATUS "loathe: ${LOATHE_PROXY}.dll, games: ${LOATHE_GAMES}, hooks: ${LOATHE_HOOK_BACKEND}, managed: ${LOATHE_WITH_MANAGED}")
+  message(STATUS "loathe: ${LOATHE_PROXY}.dll, games: ${LOATHE_GAMES}, hooks: ${LOATHE_HOOK_BACKEND}, managed: ${LOATHE_WITH_MANAGED}, any game: ${LOATHE_ANY_GAME}")
 endif()
