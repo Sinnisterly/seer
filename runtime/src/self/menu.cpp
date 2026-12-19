@@ -21,6 +21,8 @@
 #include <windows.h>
 
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <format>
 #include <mutex>
 #include <regex>
@@ -404,14 +406,49 @@ void claim(const std::string& menu_name)
     self::g_rev++;
 }
 
-void act(const json& a)
+namespace {
+void do_act(const json& a)
 {
-    if (!a.is_object()) return;
     std::string op = a.value("op", ""), id = a.value("id", "");
     if (op == "trigger") features::trigger(id);
     else if (op == "enabled") features::set_enabled(id, a.value("on", false));
     else if (op == "value" && a.contains("value") && a["value"].is_number()) features::set_value(id, a["value"].get<double>());
     else if (op == "close") set_visible(false);
+}
+}
+
+// Clicks come from the game's render thread. They run on a worker, in order, so a
+// feature that needs the game's main thread can never stall a frame.
+void act(const json& a)
+{
+    if (!a.is_object()) return;
+    static std::mutex m;
+    static std::condition_variable cv;
+    static std::deque<json>& q = *new std::deque<json>;
+    static bool started = false;
+    {
+        std::lock_guard lock(m);
+        if (q.size() < 256) q.push_back(a);
+        if (!started) {
+            started = true;
+            std::thread([] {
+                for (;;) {
+                    json next;
+                    {
+                        std::unique_lock lock(m);
+                        cv.wait(lock, [] { return !q.empty(); });
+                        next = std::move(q.front());
+                        q.pop_front();
+                    }
+                    try {
+                        do_act(next);
+                    } catch (...) {
+                    }
+                }
+            }).detach();
+        }
+    }
+    cv.notify_one();
 }
 
 json status()

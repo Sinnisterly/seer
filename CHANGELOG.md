@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0 (2026-12-19)
+
+- **One DLL for every engine.** The universal `version.dll` now also works renamed to `winmm.dll`, `dinput8.dll`, `dxgi.dll` or `d3d9.dll`. It forwards to the real System32 DLL of whatever name it has. Use the name the game loads (Godot games load `winmm.dll` and `dinput8.dll`, not `version.dll`).
+- **32-bit build** (`win32-universal`) for old 32-bit games such as Unreal Engine 3 titles. Windows can not load a 64-bit DLL into a 32-bit game, so this is the only case that needs a second file.
+- **Overlay:** DirectX 9 and DirectX 12, next to DirectX 11 and OpenGL. Vulkan is not supported.
+- **.NET bridge** for Godot C# games and other .NET (CoreCLR) games. The Explorer shows the Godot scene tree, or the game's classes with static values for plain .NET games. Search, Discover, features, Locate and the dumper all work.
+- **Full IL2CPP support.** Seer reads the metadata from the running game, which the runtime has already decrypted, so an encrypted `global-metadata.dat` does not matter:
+  - Explorer: objects in the scene, GameObjects with Transform and components, properties, structs (`1, 2, 3`), enums by name, arrays, and calls with arguments.
+  - Search finds scene objects too. Discover rows show live values and can be saved as features.
+  - Locate finds the live object through singletons, Unity's object list, or a static field in another class.
+  - Start here shows the game's own name, version and graphics API.
+  - Dumper: `dump.cs` with C# types, parameters, properties, modifiers and enum values, plus `script.json` for Il2CppDumper's IDA and Ghidra scripts.
+- Calls into the game (Unity's API, getters, methods) now run on the game's main thread, where Unity allows them. In-game menu clicks no longer wait on it.
+- Fixed: under Wine and Proton, Seer could freeze a game at start up by loading `dxgi.dll` while the game loaded its own DLLs.
+- Tests: `FakeUnity.exe` with a fake `GameAssembly.dll` checks the IL2CPP engine without a real game. `DotnetHost.exe` checks the .NET bridge.
+
 ## 0.3.1 (2026-12-19)
 
 - Fixed: the ImGui overlay crashed on its first frame when the menu was already turned on at game start. It applied the menu color before ImGui was set up.

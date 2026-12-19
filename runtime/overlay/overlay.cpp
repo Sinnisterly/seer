@@ -1038,7 +1038,10 @@ void early()
     std::lock_guard lock(g_install_mutex);
     g_early_at = GetTickCount64();
     if (g_installed.factory) return;
-    if (!GetModuleHandleW(L"dxgi.dll")) LoadLibraryW(L"dxgi.dll");
+    // Only when the game has DXGI already. Loading it from this thread can deadlock on the
+    // loader lock while the game loads its own DLLs (seen under Wine and Proton). install()
+    // hooks it later when the game loads it, and the probe covers a swap chain made before that.
+    if (!GetModuleHandleW(L"dxgi.dll")) return;
     void *mk = nullptr, *mkh = nullptr;
     if (find_factory(&mk, &mkh) && hook_now("overlay.makeswapchain", mk, &make_sc, &o_make_sc)) {
         g_installed.factory = true;

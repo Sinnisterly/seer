@@ -1,0 +1,575 @@
+// A fake GameAssembly.dll for testing Seer's IL2CPP engine without a real IL2CPP
+// game. It exports the il2cpp_* functions Seer uses, with a tiny object model laid
+// out like the real runtime (object header, strings, arrays, boxed values, struct
+// field offsets that include the header). Like Unity, calls into the Unity API
+// throw unless they come from the main thread.
+//
+// Game content: a Player GameObject with Transform and Player components, a World
+// object with a child, a plain GameManager kept in a static field of Globals.
+#include <windows.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace {
+
+constexpr size_t P = sizeof(void*);
+constexpr size_t H = 2 * P;  // object header: klass, monitor
+
+struct Class;
+struct Type
+{
+    int te = 0;
+    Class* klass = nullptr;
+};
+
+struct Field
+{
+    const char* name;
+    Type* type;
+    size_t offset;
+    int flags;
+    alignas(16) uint8_t sdata[32] = {};
+};
+
+struct Method
+{
+    void* code;  // must be first: MethodInfo::methodPointer
+    const char* name;
+    Class* klass;
+    std::vector<Type*> params;
+    std::vector<const char*> pnames;
+    Type* ret;
+    uint32_t flags;
+    bool unity;  // Unity API: main thread only
+    std::function<void*(void* self, void** args)> impl;
+};
+
+struct Prop
+{
+    const char* name;
+    Method* get;
+    Method* set;
+};
+
+struct Image;
+struct Class
+{
+    const char* name;
+    const char* ns;
+    Class* parent = nullptr;
+    Image* image = nullptr;
+    Type byval;
+    std::vector<Field*> fields;
+    std::vector<Method*> methods;
+    std::vector<Prop*> props;
+    bool valuetype = false, enumt = false;
+    Type* enum_base = nullptr;
+    int flags = 1;  // public
+    size_t size = H;  // instance size (header included)
+    Class* element = nullptr;
+    Class* declaring = nullptr;
+};
+
+struct Image
+{
+    const char* name;
+    std::vector<Class*> classes;
+};
+
+struct Assembly
+{
+    Image* image;
+};
+
+DWORD g_main = 0;
+std::vector<Assembly*> g_asms;
+std::vector<void*> g_objects;  // every Unity object, for FindObjectsOfType
+int g_domain = 1;
+
+extern "C" void fake_code() {}
+
+Image* image(const char* name)
+{
+    auto* i = new Image{ name, {} };
+    g_asms.push_back(new Assembly{ i });
+    return i;
+}
+
+Class* cls(Image* img, const char* ns, const char* name, Class* parent, int te = 0x12)
+{
+    auto* c = new Class{};
+    c->name = name;
+    c->ns = ns;
+    c->parent = parent;
+    c->image = img;
+    c->byval.te = te;
+    c->byval.klass = c;
+    c->size = parent ? parent->size : H;
+    img->classes.push_back(c);
+    return c;
+}
+
+Type* T(Class* c) { return &c->byval; }
+
+Field* field(Class* c, const char* name, Class* type, size_t size, int flags = 6)
+{
+    auto* f = new Field{ name, T(type), 0, flags };
+    if (!(flags & 0x10)) {
+        size_t align = size >= P ? P : size;
+        c->size = (c->size + align - 1) / align * align;
+        f->offset = c->size;
+        c->size += size;
+    }
+    c->fields.push_back(f);
+    return f;
+}
+
+Method* method(Class* c, const char* name, Class* ret, std::vector<std::pair<Class*, const char*>> ps, std::function<void*(void*, void**)> impl,
+               bool is_static = false, bool unity = false, uint32_t extra = 0)
+{
+    auto* m = new Method{ (void*)&fake_code, name, c, {}, {}, T(ret), (uint32_t)(6 | (is_static ? 0x10 : 0) | extra), unity, std::move(impl) };
+    for (auto& [t, n] : ps) {
+        m->params.push_back(T(t));
+        m->pnames.push_back(n);
+    }
+    c->methods.push_back(m);
+    return m;
+}
+
+void* alloc(Class* c)
+{
+    auto* o = (uint8_t*)calloc(1, c->size + 16);
+    *(Class**)o = c;
+    return o;
+}
+
+template <class V> V& at(void* o, size_t off) { return *(V*)((uint8_t*)o + off); }
+
+void* box(Class* c, const void* data, size_t n)
+{
+    void* o = alloc(c);
+    memcpy((uint8_t*)o + H, data, n);
+    return o;
+}
+
+Class *g_object, *g_string, *g_int, *g_float, *g_bool, *g_void, *g_type, *g_exception, *g_intptr;
+Class *u_object, *u_component, *u_transform, *u_go, *u_behaviour, *u_mono, *u_vec3, *u_app, *u_sysinfo, *u_gdt;
+Class *p_player, *p_team, *p_stats, *p_manager, *p_globals, *p_nested;
+Field* f_cached;
+
+void* str(const std::string& s)
+{
+    void* o = calloc(1, H + 4 + (s.size() + 1) * 2);
+    *(Class**)o = g_string;
+    at<int32_t>(o, H) = (int32_t)s.size();
+    for (size_t i = 0; i < s.size(); i++) at<uint16_t>(o, H + 4 + i * 2) = (uint8_t)s[i];
+    return o;
+}
+
+std::string text(void* s)
+{
+    if (!s) return "";
+    std::string out;
+    int32_t n = at<int32_t>(s, H);
+    for (int32_t i = 0; i < n; i++) out += (char)at<uint16_t>(s, H + 4 + i * 2);
+    return out;
+}
+
+void* array(Class* elem, const std::vector<void*>& items)
+{
+    static std::vector<Class*> kinds;
+    Class* ac = nullptr;
+    for (auto* k : kinds)
+        if (k->element == elem) ac = k;
+    if (!ac) {
+        std::string* n = new std::string(std::string(elem->name) + "[]");
+        ac = new Class{};
+        ac->name = n->c_str();
+        ac->ns = elem->ns;
+        ac->parent = g_object;
+        ac->element = elem;
+        ac->byval.te = 0x1D;
+        ac->byval.klass = ac;
+        kinds.push_back(ac);
+    }
+    void* o = calloc(1, 4 * P + items.size() * P);
+    *(Class**)o = ac;
+    at<uintptr_t>(o, 3 * P) = items.size();
+    for (size_t i = 0; i < items.size(); i++) at<void*>(o, 4 * P + i * P) = items[i];
+    return o;
+}
+
+bool is_a(Class* k, Class* base)
+{
+    for (; k; k = k->parent)
+        if (k == base) return true;
+    return false;
+}
+
+// ---- the scene ----
+
+struct Go
+{
+    void* go;
+    void* tr;
+};
+
+size_t o_go_name, o_go_active, o_go_layer, o_go_tr, o_go_comps, o_comp_go, o_tr_parent, o_tr_kids, o_tr_pos, o_tr_scale;
+size_t o_obj_name;
+size_t o_tr_v[4];
+
+Go make_go(const char* name, void* parent_tr)
+{
+    void* go = alloc(u_go);
+    at<void*>(go, f_cached->offset) = go;  // non-null native pointer: alive
+    at<void*>(go, o_obj_name) = str(name);
+    at<uint8_t>(go, o_go_active) = 1;
+    void* tr = alloc(u_transform);
+    at<void*>(tr, f_cached->offset) = tr;
+    at<void*>(tr, o_comp_go) = go;
+    at<void*>(tr, o_tr_parent) = parent_tr;
+    at<std::vector<void*>*>(tr, o_tr_kids) = new std::vector<void*>();
+    float one[3] = { 1, 1, 1 };
+    memcpy((uint8_t*)tr + o_tr_scale, one, 12);
+    if (parent_tr) at<std::vector<void*>*>(parent_tr, o_tr_kids)->push_back(tr);
+    at<void*>(go, o_go_tr) = tr;
+    at<std::vector<void*>*>(go, o_go_comps) = new std::vector<void*>{ tr };
+    g_objects.push_back(go);
+    g_objects.push_back(tr);
+    return { go, tr };
+}
+
+void* add_comp(Go g, Class* c)
+{
+    void* o = alloc(c);
+    at<void*>(o, f_cached->offset) = o;
+    at<void*>(o, o_comp_go) = g.go;
+    at<std::vector<void*>*>(g.go, o_go_comps)->push_back(o);
+    g_objects.push_back(o);
+    return o;
+}
+
+void* g_player = nullptr;
+void* g_manager = nullptr;
+Field *pf_health, *pf_gold, *pf_god, *pf_name, *pf_team, *pf_spawn, *pf_speed, *pf_stats, *pf_instance, *mf_day, *gf_manager, *sf_stamina;
+
+void* unbox_arg(void** args, int i) { return args[i]; }
+
+void build()
+{
+    Image* core = image("mscorlib.dll");
+    g_object = cls(core, "System", "Object", nullptr, 0x1C);
+    g_string = cls(core, "System", "String", g_object, 0x0E);
+    g_int = cls(core, "System", "Int32", g_object, 0x08);
+    g_float = cls(core, "System", "Single", g_object, 0x0C);
+    g_bool = cls(core, "System", "Boolean", g_object, 0x02);
+    g_void = cls(core, "System", "Void", g_object, 0x01);
+    g_intptr = cls(core, "System", "IntPtr", g_object, 0x18);
+    g_type = cls(core, "System", "Type", g_object);
+    g_exception = cls(core, "System", "Exception", g_object);
+    for (auto* c : { g_int, g_float, g_bool, g_void, g_intptr }) c->valuetype = true;
+    g_int->size = H + 4;
+    g_float->size = H + 4;
+    g_bool->size = H + 1;
+    g_intptr->size = H + P;
+    field(g_type, "_impl", g_intptr, P, 1);
+    field(g_exception, "_message", g_string, P, 1);
+
+    Image* ue = image("UnityEngine.CoreModule.dll");
+    u_object = cls(ue, "UnityEngine", "Object", g_object);
+    f_cached = field(u_object, "m_CachedPtr", g_intptr, P, 1);
+    o_obj_name = field(u_object, "_fakeName", g_string, P, 1)->offset;
+    u_component = cls(ue, "UnityEngine", "Component", u_object);
+    o_comp_go = field(u_component, "_fakeGo", g_object, P, 1)->offset;
+    u_vec3 = cls(ue, "UnityEngine", "Vector3", g_object, 0x11);
+    u_vec3->valuetype = true;
+    field(u_vec3, "x", g_float, 4);
+    field(u_vec3, "y", g_float, 4);
+    field(u_vec3, "z", g_float, 4);
+    field(u_vec3, "kEpsilon", g_float, 4, 0x10 | 0x40 | 6);
+    u_transform = cls(ue, "UnityEngine", "Transform", u_component);
+    o_tr_parent = field(u_transform, "_fakeParent", g_object, P, 1)->offset;
+    o_tr_kids = field(u_transform, "_fakeKids", g_intptr, P, 1)->offset;
+    o_tr_v[0] = o_tr_pos = field(u_transform, "_fakePos", u_vec3, 12, 1)->offset;
+    o_tr_v[1] = field(u_transform, "_fakeLocal", u_vec3, 12, 1)->offset;
+    o_tr_v[2] = field(u_transform, "_fakeEuler", u_vec3, 12, 1)->offset;
+    o_tr_v[3] = o_tr_scale = field(u_transform, "_fakeScale", u_vec3, 12, 1)->offset;
+    u_behaviour = cls(ue, "UnityEngine", "Behaviour", u_component);
+    u_mono = cls(ue, "UnityEngine", "MonoBehaviour", u_behaviour);
+    u_go = cls(ue, "UnityEngine", "GameObject", u_object);
+    o_go_active = field(u_go, "_fakeActive", g_bool, 1, 1)->offset;
+    o_go_layer = field(u_go, "_fakeLayer", g_int, 4, 1)->offset;
+    o_go_tr = field(u_go, "_fakeTr", g_object, P, 1)->offset;
+    o_go_comps = field(u_go, "_fakeComps", g_intptr, P, 1)->offset;
+    u_app = cls(ue, "UnityEngine", "Application", g_object);
+    u_sysinfo = cls(ue, "UnityEngine", "SystemInfo", g_object);
+    u_gdt = cls(ue, "UnityEngine.Rendering", "GraphicsDeviceType", g_object, 0x11);
+    u_gdt->valuetype = u_gdt->enumt = true;
+    u_gdt->enum_base = T(g_int);
+    field(u_gdt, "value__", g_int, 4);
+
+    auto I = [](int v) { return box(g_int, &v, 4); };
+    auto B = [](bool v) { uint8_t b = v; return box(g_bool, &b, 1); };
+
+    // UnityEngine.Object
+    method(u_object, "get_name", g_string, {}, [](void* s, void**) { return at<void*>(s, o_obj_name); }, false, true, 0x800);
+    method(u_object, "set_name", g_void, { { g_string, "value" } }, [](void* s, void** a) { at<void*>(s, o_obj_name) = a[0]; return (void*)nullptr; }, false, true, 0x800);
+    auto find = [](Class* k, bool inactive) {
+        std::vector<void*> hits;
+        for (void* o : g_objects) {
+            Class* c = *(Class**)o;
+            if (!is_a(c, k)) continue;
+            void* go = is_a(c, u_go) ? o : at<void*>(o, o_comp_go);
+            if (!inactive && !at<uint8_t>(go, o_go_active)) continue;
+            hits.push_back(o);
+        }
+        return array(k, hits);
+    };
+    method(u_object, "FindObjectsOfType", u_object, { { g_type, "type" } }, [find](void*, void** a) { return find(at<Type*>(a[0], H)->klass, false); }, true, true);
+    method(u_object, "FindObjectsOfType", u_object, { { g_type, "type" }, { g_bool, "includeInactive" } },
+           [find](void*, void** a) { return find(at<Type*>(a[0], H)->klass, *(uint8_t*)a[1] != 0); }, true, true);
+    // Component
+    method(u_component, "get_gameObject", u_go, {}, [](void* s, void**) { return at<void*>(s, o_comp_go); }, false, true, 0x800);
+    method(u_component, "get_transform", u_transform, {}, [](void* s, void**) { return at<void*>(at<void*>(s, o_comp_go), o_go_tr); }, false, true, 0x800);
+    u_component->props.push_back(new Prop{ "gameObject", u_component->methods[0], nullptr });
+    u_component->props.push_back(new Prop{ "transform", u_component->methods[1], nullptr });
+    // Transform
+    auto vget = [](size_t off) { return [off](void* s, void**) { return box(u_vec3, (uint8_t*)s + off, 12); }; };
+    auto vset = [](size_t off) { return [off](void* s, void** a) { memcpy((uint8_t*)s + off, a[0], 12); return (void*)nullptr; }; };
+    method(u_transform, "get_parent", u_transform, {}, [](void* s, void**) { return at<void*>(s, o_tr_parent); }, false, true, 0x800);
+    method(u_transform, "get_childCount", g_int, {}, [I](void* s, void**) { return I((int)at<std::vector<void*>*>(s, o_tr_kids)->size()); }, false, true, 0x800);
+    method(u_transform, "GetChild", u_transform, { { g_int, "index" } }, [](void* s, void** a) { return at<std::vector<void*>*>(s, o_tr_kids)->at(*(int*)a[0]); }, false, true);
+    const char* names[4] = { "position", "localPosition", "localEulerAngles", "localScale" };
+    for (int i = 0; i < 4; i++) {
+        size_t off = o_tr_v[i];
+        std::string* g = new std::string(std::string("get_") + names[i]);
+        std::string* st = new std::string(std::string("set_") + names[i]);
+        Method* gm = method(u_transform, g->c_str(), u_vec3, {}, vget(off), false, true, 0x800);
+        Method* sm = method(u_transform, st->c_str(), g_void, { { u_vec3, "value" } }, vset(off), false, true, 0x800);
+        u_transform->props.push_back(new Prop{ names[i], gm, sm });
+    }
+    // GameObject
+    method(u_go, "get_transform", u_transform, {}, [](void* s, void**) { return at<void*>(s, o_go_tr); }, false, true, 0x800);
+    method(u_go, "get_activeSelf", g_bool, {}, [B](void* s, void**) { return B(at<uint8_t>(s, o_go_active)); }, false, true, 0x800);
+    method(u_go, "SetActive", g_void, { { g_bool, "value" } }, [](void* s, void** a) { at<uint8_t>(s, o_go_active) = *(uint8_t*)a[0]; return (void*)nullptr; }, false, true);
+    method(u_go, "get_layer", g_int, {}, [I](void* s, void**) { return I(at<int>(s, o_go_layer)); }, false, true, 0x800);
+    method(u_go, "set_layer", g_void, { { g_int, "value" } }, [](void* s, void** a) { at<int>(s, o_go_layer) = *(int*)a[0]; return (void*)nullptr; }, false, true, 0x800);
+    method(u_go, "get_tag", g_string, {}, [](void*, void**) { return str("Untagged"); }, false, true, 0x800);
+    method(u_go, "GetComponents", u_component, { { g_type, "type" } }, [](void* s, void** a) {
+        Class* k = at<Type*>(a[0], H)->klass;
+        std::vector<void*> hits;
+        for (void* c : *at<std::vector<void*>*>(s, o_go_comps))
+            if (is_a(*(Class**)c, k)) hits.push_back(c);
+        return array(k, hits);
+    }, false, true);
+    // Application, SystemInfo
+    method(u_app, "get_version", g_string, {}, [](void*, void**) { return str("2.4.1"); }, true, true, 0x800);
+    method(u_app, "get_productName", g_string, {}, [](void*, void**) { return str("Fake IL2CPP Game"); }, true, true, 0x800);
+    method(u_app, "get_companyName", g_string, {}, [](void*, void**) { return str("Seer Tests"); }, true, true, 0x800);
+    method(u_sysinfo, "get_graphicsDeviceType", u_gdt, {}, [](void*, void**) { int v = 2; return box(u_gdt, &v, 4); }, true, true, 0x800);
+
+    // ---- the game ----
+    Image* game = image("Assembly-CSharp.dll");
+    p_team = cls(game, "", "Team", g_object, 0x11);
+    p_team->valuetype = p_team->enumt = true;
+    p_team->enum_base = T(g_int);
+    field(p_team, "value__", g_int, 4);
+    int red = 0, blue = 1;
+    memcpy(field(p_team, "Red", p_team, 4, 0x10 | 0x40 | 6)->sdata, &red, 4);
+    memcpy(field(p_team, "Blue", p_team, 4, 0x10 | 0x40 | 6)->sdata, &blue, 4);
+    p_stats = cls(game, "Game", "PlayerStats", g_object);
+    sf_stamina = field(p_stats, "stamina", g_float, 4);
+    p_player = cls(game, "Game", "Player", u_mono);
+    pf_instance = field(p_player, "Instance", p_player, P, 0x10 | 6);
+    pf_health = field(p_player, "health", g_float, 4);
+    field(p_player, "maxHealth", g_float, 4);
+    pf_gold = field(p_player, "gold", g_int, 4);
+    pf_god = field(p_player, "godMode", g_bool, 1);
+    pf_name = field(p_player, "playerName", g_string, P);
+    pf_team = field(p_player, "team", p_team, 4);
+    pf_spawn = field(p_player, "spawn", u_vec3, 12);
+    pf_stats = field(p_player, "stats", p_stats, P);
+    pf_speed = field(p_player, "<Speed>k__BackingField", g_float, 4, 1);
+    Method* gs = method(p_player, "get_Speed", g_float, {}, [](void* s, void**) { return box(g_float, (uint8_t*)s + pf_speed->offset, 4); }, false, false, 0x800);
+    Method* ss = method(p_player, "set_Speed", g_void, { { g_float, "value" } }, [](void* s, void** a) { at<float>(s, pf_speed->offset) = *(float*)a[0]; return (void*)nullptr; }, false, false, 0x800);
+    p_player->props.push_back(new Prop{ "Speed", gs, ss });
+    method(p_player, "Heal", g_void, { { g_float, "amount" } }, [](void* s, void** a) { at<float>(s, pf_health->offset) += *(float*)a[0]; return (void*)nullptr; });
+    method(p_player, "SetGodMode", g_void, { { g_bool, "on" } }, [](void* s, void** a) { at<uint8_t>(s, pf_god->offset) = *(uint8_t*)a[0]; return (void*)nullptr; });
+    method(p_player, "AddGold", g_int, { { g_int, "amount" } }, [I](void* s, void** a) { at<int>(s, pf_gold->offset) += *(int*)a[0]; return I(at<int>(s, pf_gold->offset)); });
+    method(p_player, "Teleport", g_void, { { u_vec3, "to" } }, [](void* s, void** a) {
+        void* tr = at<void*>(at<void*>(s, o_comp_go), o_go_tr);
+        memcpy((uint8_t*)tr + o_tr_pos, a[0], 12);
+        return (void*)nullptr;
+    });
+    method(p_player, "Rename", g_void, { { g_string, "name" } }, [](void* s, void** a) { at<void*>(s, pf_name->offset) = a[0]; return (void*)nullptr; });
+    method(p_player, "SetTeam", g_void, { { p_team, "team" } }, [](void* s, void** a) { at<int>(s, pf_team->offset) = *(int*)a[0]; return (void*)nullptr; });
+    method(p_player, "ResetAll", g_void, {}, [](void*, void**) { return (void*)nullptr; }, true);
+    method(p_player, "Update", g_void, {}, [](void*, void**) { return (void*)nullptr; }, false, false, 0);
+    p_manager = cls(game, "Game", "GameManager", g_object);
+    mf_day = field(p_manager, "day", g_int, 4);
+    p_globals = cls(game, "Game", "Globals", g_object);
+    gf_manager = field(p_globals, "manager", p_manager, P, 0x10 | 6);
+    p_nested = cls(game, "Game", "Settings", g_object);
+    p_nested->declaring = p_manager;
+    field(p_nested, "volume", g_float, 4);
+
+    // ---- the scene ----
+    Go player = make_go("Player", nullptr);
+    make_go("Camera", player.tr);
+    Go world = make_go("World", nullptr);
+    make_go("Sun", world.tr);
+    g_player = add_comp(player, p_player);
+    at<float>(g_player, pf_health->offset) = 100;
+    at<float>(g_player, pf_health->offset + 4) = 100;
+    at<int>(g_player, pf_gold->offset) = 50;
+    at<void*>(g_player, pf_name->offset) = str("Hero");
+    at<float>(g_player, pf_speed->offset) = 5;
+    float sp[3] = { 1, 2, 3 };
+    memcpy((uint8_t*)g_player + pf_spawn->offset, sp, 12);
+    void* stats = alloc(p_stats);
+    at<float>(stats, sf_stamina->offset) = 80;
+    at<void*>(g_player, pf_stats->offset) = stats;
+    memcpy(pf_instance->sdata, &g_player, P);
+    g_manager = alloc(p_manager);
+    at<int>(g_manager, mf_day->offset) = 3;
+    memcpy(gf_manager->sdata, &g_manager, P);
+}
+
+size_t value_size(Type* t)
+{
+    switch (t->te) {
+    case 0x02: return 1;
+    case 0x08: case 0x0C: return 4;
+    case 0x11: return t->klass->size - H;
+    default: return P;
+    }
+}
+
+}  // namespace
+
+#define API extern "C" __declspec(dllexport)
+
+// Called by the test host on its main thread.
+API void fake_setup()
+{
+    g_main = GetCurrentThreadId();
+    build();
+}
+
+API void fake_status(char* out, int n)
+{
+    void* tr = at<void*>(at<void*>(g_player, o_comp_go), o_go_tr);
+    float* pos = (float*)((uint8_t*)tr + o_tr_pos);
+    snprintf(out, n, "health %g gold %d god %d speed %g team %d name %s pos (%g, %g, %g) day %d active %d", at<float>(g_player, pf_health->offset),
+             at<int>(g_player, pf_gold->offset), at<uint8_t>(g_player, pf_god->offset), at<float>(g_player, pf_speed->offset),
+             at<int>(g_player, pf_team->offset), text(at<void*>(g_player, pf_name->offset)).c_str(), pos[0], pos[1], pos[2],
+             at<int>(g_manager, mf_day->offset), at<uint8_t>(at<void*>(g_player, o_comp_go), o_go_active));
+}
+
+API void* il2cpp_domain_get() { return g_main ? &g_domain : nullptr; }
+API void* il2cpp_thread_attach(void*) { return &g_domain; }
+API void** il2cpp_domain_get_assemblies(void*, size_t* n)
+{
+    *n = g_asms.size();
+    return (void**)g_asms.data();
+}
+API void* il2cpp_assembly_get_image(void* a) { return ((Assembly*)a)->image; }
+API const char* il2cpp_image_get_name(void* i) { return ((Image*)i)->name; }
+API size_t il2cpp_image_get_class_count(void* i) { return ((Image*)i)->classes.size(); }
+API void* il2cpp_image_get_class(void* i, size_t n) { return n < ((Image*)i)->classes.size() ? ((Image*)i)->classes[n] : nullptr; }
+API const char* il2cpp_class_get_name(void* k) { return ((Class*)k)->name; }
+API const char* il2cpp_class_get_namespace(void* k) { return ((Class*)k)->ns; }
+API void* il2cpp_class_get_parent(void* k) { return ((Class*)k)->parent; }
+API void* il2cpp_class_get_declaring_type(void* k) { return ((Class*)k)->declaring; }
+
+template <class V> void* iterate(std::vector<V*>& list, void** it)
+{
+    size_t i = (size_t)*it;
+    if (i >= list.size()) return nullptr;
+    *it = (void*)(i + 1);
+    return list[i];
+}
+API void* il2cpp_class_get_fields(void* k, void** it) { return iterate(((Class*)k)->fields, it); }
+API void* il2cpp_class_get_methods(void* k, void** it) { return iterate(((Class*)k)->methods, it); }
+API void* il2cpp_class_get_properties(void* k, void** it) { return iterate(((Class*)k)->props, it); }
+API void* il2cpp_class_from_name(void* i, const char* ns, const char* name)
+{
+    for (auto* c : ((Image*)i)->classes)
+        if (!strcmp(c->ns, ns) && !strcmp(c->name, name) && !c->declaring) return c;
+    return nullptr;
+}
+API void* il2cpp_class_get_type(void* k) { return &((Class*)k)->byval; }
+API void* il2cpp_class_from_type(void* t) { return ((Type*)t)->klass; }
+API bool il2cpp_class_is_enum(void* k) { return ((Class*)k)->enumt; }
+API void* il2cpp_class_enum_basetype(void* k) { return ((Class*)k)->enum_base; }
+API bool il2cpp_class_is_valuetype(void* k) { return ((Class*)k)->valuetype; }
+API int32_t il2cpp_class_value_size(void* k, uint32_t* align)
+{
+    if (align) *align = 4;
+    return (int32_t)(((Class*)k)->size - H);
+}
+API int il2cpp_class_get_flags(void* k) { return ((Class*)k)->flags; }
+API bool il2cpp_class_is_interface(void*) { return false; }
+API void* il2cpp_class_get_element_class(void* k) { return ((Class*)k)->element; }
+API int il2cpp_class_array_element_size(void* k) { return ((Class*)k)->element ? (int)value_size(&((Class*)k)->element->byval) : 0; }
+API const char* il2cpp_field_get_name(void* f) { return ((Field*)f)->name; }
+API size_t il2cpp_field_get_offset(void* f) { return ((Field*)f)->offset; }
+API void* il2cpp_field_get_type(void* f) { return ((Field*)f)->type; }
+API int il2cpp_field_get_flags(void* f) { return ((Field*)f)->flags; }
+API void il2cpp_field_static_get_value(void* f, void* out) { memcpy(out, ((Field*)f)->sdata, value_size(((Field*)f)->type)); }
+API void il2cpp_field_static_set_value(void* f, void* in) { memcpy(((Field*)f)->sdata, in, value_size(((Field*)f)->type)); }
+API const char* il2cpp_property_get_name(void* p) { return ((Prop*)p)->name; }
+API void* il2cpp_property_get_get_method(void* p) { return ((Prop*)p)->get; }
+API void* il2cpp_property_get_set_method(void* p) { return ((Prop*)p)->set; }
+API char* il2cpp_type_get_name(void* t)
+{
+    Class* k = ((Type*)t)->klass;
+    std::string n = std::string(k->ns) + (*k->ns ? "." : "");
+    if (k->declaring) n += std::string(k->declaring->name) + ".";
+    n += k->name;
+    return _strdup(n.c_str());
+}
+API int il2cpp_type_get_type(void* t) { return ((Type*)t)->te; }
+API void* il2cpp_type_get_object(void* t)
+{
+    void* o = alloc(g_type);
+    at<void*>(o, H) = t;
+    return o;
+}
+API bool il2cpp_type_is_byref(void*) { return false; }
+API const char* il2cpp_method_get_name(void* m) { return ((Method*)m)->name; }
+API uint32_t il2cpp_method_get_param_count(void* m) { return (uint32_t)((Method*)m)->params.size(); }
+API void* il2cpp_method_get_param(void* m, uint32_t i) { return i < ((Method*)m)->params.size() ? ((Method*)m)->params[i] : nullptr; }
+API const char* il2cpp_method_get_param_name(void* m, uint32_t i) { return i < ((Method*)m)->pnames.size() ? ((Method*)m)->pnames[i] : nullptr; }
+API void* il2cpp_method_get_return_type(void* m) { return ((Method*)m)->ret; }
+API uint32_t il2cpp_method_get_flags(void* m, uint32_t* iflags)
+{
+    if (iflags) *iflags = 0;
+    return ((Method*)m)->flags;
+}
+API bool il2cpp_method_is_generic(void*) { return false; }
+API void* il2cpp_runtime_invoke(void* m, void* obj, void** args, void** exc)
+{
+    auto* mi = (Method*)m;
+    *exc = nullptr;
+    if (mi->unity && GetCurrentThreadId() != g_main) {
+        void* e = alloc(g_exception);
+        at<void*>(e, H) = str(std::string("UnityException: ") + mi->name + " can only be called from the main thread.");
+        *exc = e;
+        return nullptr;
+    }
+    return mi->impl(obj, args);
+}
+API void* il2cpp_object_get_class(void* o) { return *(Class**)o; }
+API void* il2cpp_object_unbox(void* o) { return (uint8_t*)o + H; }
+API void* il2cpp_string_new(const char* s) { return str(s); }
+API uint32_t il2cpp_array_length(void* a) { return (uint32_t)at<uintptr_t>(a, 3 * P); }
+API void il2cpp_gc_wbarrier_set_field(void*, void** at_, void* v) { *at_ = v; }
+API void il2cpp_format_exception(void* e, char* out, int n) { snprintf(out, n, "%s", text(at<void*>(e, H)).c_str()); }
+API void il2cpp_free(void* p) { free(p); }

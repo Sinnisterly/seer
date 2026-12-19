@@ -246,7 +246,7 @@ std::map<std::string, Handler>& table()
         h["hello"] = [](const json&) {
             auto* g = current_game();
             json engines_list = json::array();
-            for (auto* e : engines::all()) engines_list.push_back({ { "id", e->id() }, { "label", e->label() }, { "ready", e->ready() }, { "info", e->info() } });
+            for (auto* e : engines::all()) engines_list.push_back({ { "id", e->id() }, { "label", e->label() }, { "ready", e->ready() }, { "info", static_cast<const Engine*>(e)->info() } });
             return json{ { "sdk", LOATHE_SDK_VERSION_STR }, { "mod", detail::mod().mod_name },
                          { "game", g ? json{ { "id", g->id }, { "display", g->display }, { "engine", g->engine } } : json(nullptr) },
                          { "exe", paths::exe_name() }, { "build", detail::game_build() }, { "arch", LOATHE_ARCH_NAME },
@@ -325,7 +325,7 @@ std::map<std::string, Handler>& table()
 
         h["engines"] = [](const json&) {
             json out = json::array();
-            for (auto* e : engines::all()) out.push_back({ { "id", e->id() }, { "label", e->label() }, { "ready", e->ready() }, { "info", e->info() } });
+            for (auto* e : engines::all()) out.push_back({ { "id", e->id() }, { "label", e->label() }, { "ready", e->ready() }, { "info", static_cast<const Engine*>(e)->info() } });
             return out;
         };
         h["explorer.tree"] = [](const json& a) { return engine_arg(a)->tree(a); };

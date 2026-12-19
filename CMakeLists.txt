@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LoatheBoilerplate VERSION 0.3.1 LANGUAGES C CXX)
+project(LoatheBoilerplate VERSION 0.4.0 LANGUAGES C CXX)
 
 # The SDK can be built on its own (examples, tests) or pulled into a mod menu
 # repo with FetchContent / add_subdirectory. Mods then call loathe_add_mod().

@@ -10,6 +10,28 @@ Shortcuts: **Alt+1** to **Alt+9** switch pages. Every button has a tooltip on ho
 
 In game, the top left shows "Ctrl+F8 opens the web dashboard - Ready". It says *Not ready* while the game is still loading and *Error* with a reason if the server could not start. **Ctrl+F7** hides it, or turn it off in Settings.
 
+## Which file to use
+
+There is one file for every engine: Unity (Mono and IL2CPP), Unreal, Godot (GDScript and C#), .NET and custom engines. Seer works out the engine itself.
+
+- **64-bit games** (almost all games since 2015): `version.dll`.
+- **32-bit games** (older games, many Unreal Engine 3 titles): the file in the `32-bit` folder. Windows can not load a 64-bit DLL into a 32-bit game. A wrong one stops the game from starting (error 0xc000007b), so try the other one if that happens.
+- **The name matters.** The game has to load the file by that name. Most games load `version.dll`. If Seer never shows up (no `seer.log`), rename the file to one the game does load: `winmm.dll` or `dinput8.dll` (Godot games, including Slay the Spire 2), `dxgi.dll` or `d3d9.dll`. It works the same under any of these names.
+
+### Godot C# games (example: Slay the Spire 2)
+
+1. Copy `version.dll` into the game folder (next to the exe) and rename it to `winmm.dll`.
+2. Start the game with `launch_d3d12.bat` or `launch_opengl.bat`. The in-game overlay does not draw on Vulkan, but the dashboard works either way.
+3. Press Ctrl+F8. The Explorer's C# tab shows the scene tree.
+
+### IL2CPP games
+
+Seer reads the game's classes from the running game. The game has already decrypted them, so an encrypted `global-metadata.dat` does not get in the way. Some limits stay:
+
+- Names the developer obfuscated stay obfuscated.
+- A few games hide or rename the `il2cpp_` functions. Seer then says so in `seer.log` and the Explorer stays off. The native tools and the value scanner still work.
+- Games with anti-cheat may block or ban any injected DLL. Only use Seer in single player games.
+
 ## Start here
 
 Shows the game Seer found (name, engine, version, graphics API, exe) and the next steps. Start with **Find common cheats** if the game has class names (Unity, Unreal, Godot), or **Find a value** if it does not.
@@ -64,7 +86,8 @@ Writes to the `dump` folder next to the DLL. **Open the dump folder** opens it.
 | Part | Output |
 | --- | --- |
 | Unity Mono | `mono/dump.cs`, `mono/assemblies.txt` |
-| Unity IL2CPP | `il2cpp/dump.cs`, `il2cpp/methods.csv` with RVAs |
+| Unity IL2CPP | `il2cpp/dump.cs` (fields with offsets, properties, methods with RVAs and parameters, enum values), `methods.csv`, `script.json` for Il2CppDumper's IDA and Ghidra scripts. Read from the running game, so it works even when the metadata file is encrypted |
+| .NET and Godot C# | `dotnet/dump.cs`, `dotnet/assemblies.txt` |
 | IL2CPP metadata | `il2cpp/global-metadata.dat`, fixed only when the fix is simple and checks out: bad magic, a 4 byte XOR, or a copy from memory. `metadata.txt` says what was done |
 | Unreal | `unreal/objects.txt`, `enums.txt`, `sdk/<Package>.hpp` with sizes and offsets |
 | Native (any game) | `native/modules.txt`, `exports/`, `rtti_classes.txt`, `classes.hpp`, `strings.txt`, `offsets_scaffold.json` |
@@ -75,7 +98,9 @@ Writes to the `dump` folder next to the DLL. **Open the dump folder** opens it.
 
 ## Explorer
 
-Pick the engine at the top: Unity, Unreal, Godot or Native (always there).
+Pick the engine at the top: Unity, C# (.NET and Godot C#), Unreal, Godot or Native (always there).
+
+In Unity games the tree starts with **Objects in the scene** (GameObjects and their children), then the assemblies and their classes. A class page lists its live instances.
 
 - **Search** (the search bar, the Search button at the top, Ctrl+K or /) finds fields, methods, classes and objects by name across the whole game. Values come first, then methods. Clicking a field or method opens the live object (the local player when there is one) and highlights that row.
 - **Tree** on the left. Click a node to open it and show its children. Type to filter, arrow keys to move.

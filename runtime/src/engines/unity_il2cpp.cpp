@@ -1,9 +1,16 @@
-// Unity IL2CPP explorer. Uses the il2cpp_* exports of GameAssembly.dll for
-// metadata (assemblies, classes, fields, methods) and reads values straight from
-// memory. Calls into Unity's own API (finding live objects) are allowed by Unity
-// only on the main thread, so those may be refused; metadata always works.
+// Unity IL2CPP explorer. IL2CPP compiles the game's C# to native code, but the
+// runtime keeps the full metadata (assemblies, classes, fields, properties, methods)
+// in memory, already decrypted, and offers it through the il2cpp_* exports of
+// GameAssembly.dll. Everything here reads that live metadata, so an encrypted
+// global-metadata.dat on disk does not matter.
+//
+// Unity allows most of its API only on the game's main thread, so anything that
+// runs game code (property getters, method calls, finding objects) is sent there
+// through core/main_thread. Plain field reads and writes go straight to memory.
+#include "core/main_thread.hpp"
 #include "engines/common.hpp"
 #include "engines/factories.hpp"
+#include "self/self.hpp"
 #include "loathe/guard.hpp"
 #include "loathe/log.hpp"
 #include "loathe/files.hpp"
@@ -12,12 +19,14 @@
 
 #include <windows.h>
 
-#include <format>
-
+#include <algorithm>
+#include <chrono>
+#include <cstring>
 #include <filesystem>
-
+#include <format>
 #include <map>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -27,14 +36,33 @@ namespace loathe::engines {
 namespace {
 
 constexpr size_t P = sizeof(void*);
-constexpr int FIELD_STATIC = 0x10, METHOD_STATIC = 0x10;
+constexpr int FIELD_STATIC = 0x10, FIELD_INITONLY = 0x20, FIELD_LITERAL = 0x40;
+constexpr int METHOD_STATIC = 0x10, METHOD_FINAL = 0x20, METHOD_VIRTUAL = 0x40, METHOD_ABSTRACT = 0x400, METHOD_SPECIAL = 0x800;
+constexpr int CLASS_INTERFACE = 0x20, CLASS_ABSTRACT = 0x80, CLASS_SEALED = 0x100;
 
-// Il2CppTypeEnum values we care about.
+// Il2CppTypeEnum values.
 const std::map<int, std::string> kPrim = {
     { 0x02, "bool" }, { 0x03, "char" }, { 0x04, "int8" }, { 0x05, "uint8" }, { 0x06, "int16" }, { 0x07, "uint16" },
     { 0x08, "int32" }, { 0x09, "uint32" }, { 0x0A, "int64" }, { 0x0B, "uint64" }, { 0x0C, "float" }, { 0x0D, "double" },
+    { 0x18, P == 8 ? "int64" : "int32" }, { 0x19, P == 8 ? "uint64" : "uint32" },  // IntPtr, UIntPtr
 };
-constexpr int T_STRING = 0x0E, T_CLASS = 0x12, T_OBJECT = 0x1C, T_SZARRAY = 0x1D, T_GENERICINST = 0x15, T_VALUETYPE = 0x11;
+constexpr int T_VOID = 0x01, T_STRING = 0x0E, T_PTR = 0x0F, T_VALUETYPE = 0x11, T_CLASS = 0x12, T_ARRAY = 0x14, T_GENERICINST = 0x15,
+              T_OBJECT = 0x1C, T_SZARRAY = 0x1D;
+
+constexpr size_t kPrimSize(int t)
+{
+    switch (t) {
+    case 0x02: case 0x04: case 0x05: return 1;
+    case 0x03: case 0x06: case 0x07: return 2;
+    case 0x08: case 0x09: case 0x0C: return 4;
+    case 0x0A: case 0x0B: case 0x0D: return 8;
+    case 0x18: case 0x19: return P;
+    default: return 0;
+    }
+}
+
+// Getters that make copies or allocate when read. Reading them every second leaks.
+const std::set<std::string> kSkipProps = { "material", "materials", "mesh", "mainTexture", "sharedMesh" };
 
 struct Api
 {
@@ -51,36 +79,76 @@ struct Api
     F(void*, class_get_parent, void*)
     F(void*, class_get_fields, void*, void**)
     F(void*, class_get_methods, void*, void**)
+    F(void*, class_get_properties, void*, void**)
     F(void*, class_from_name, void*, const char*, const char*)
     F(void*, class_get_type, void*)
     F(void*, class_from_type, void*)
+    F(bool, class_is_enum, void*)
+    F(void*, class_enum_basetype, void*)
+    F(bool, class_is_valuetype, void*)
+    F(int32_t, class_value_size, void*, uint32_t*)
+    F(int, class_get_flags, void*)
+    F(bool, class_is_interface, void*)
+    F(void*, class_get_declaring_type, void*)
+    F(void*, class_get_element_class, void*)
+    F(int, class_array_element_size, void*)
     F(const char*, field_get_name, void*)
     F(size_t, field_get_offset, void*)
     F(void*, field_get_type, void*)
     F(int, field_get_flags, void*)
     F(void, field_static_get_value, void*, void*)
     F(void, field_static_set_value, void*, void*)
+    F(const char*, property_get_name, void*)
+    F(void*, property_get_get_method, void*)
+    F(void*, property_get_set_method, void*)
     F(char*, type_get_name, void*)
     F(int, type_get_type, void*)
     F(void*, type_get_object, void*)
+    F(bool, type_is_byref, void*)
     F(const char*, method_get_name, void*)
     F(uint32_t, method_get_param_count, void*)
+    F(void*, method_get_param, void*, uint32_t)
+    F(const char*, method_get_param_name, void*, uint32_t)
     F(void*, method_get_return_type, void*)
     F(uint32_t, method_get_flags, void*, uint32_t*)
+    F(bool, method_is_generic, void*)
     F(void*, runtime_invoke, void*, void*, void**, void**)
     F(void*, object_get_class, void*)
     F(void*, object_unbox, void*)
+    F(void*, string_new, const char*)
+    F(uint32_t, array_length, void*)
+    F(void, gc_wbarrier_set_field, void*, void**, void*)
+    F(void, format_exception, void*, char*, int)
     F(void, free, void*)
 #undef F
 };
 
+// A field, property or method of a class, found by name.
 struct Field
 {
     void* f = nullptr;
-    std::string name, type;
-    int tenum = 0;
+    void* type = nullptr;
+    std::string name, type_name;
+    int tenum = 0, flags = 0;
     size_t offset = 0;
     bool is_static = false;
+};
+
+struct Prop
+{
+    void* p = nullptr;
+    std::string name;
+    void* get = nullptr;
+    void* set = nullptr;
+    void* type = nullptr;
+    bool is_static = false;
+};
+
+// Argument storage for one call: value types point into a buffer, reference types are the object itself.
+struct Args
+{
+    std::vector<std::vector<uint8_t>> bufs;
+    std::vector<void*> ptrs;
 };
 
 class Il2cppEngine : public Engine
@@ -91,21 +159,63 @@ public:
 #define L(name) m_api.name = reinterpret_cast<decltype(m_api.name)>(GetProcAddress(mod, "il2cpp_" #name));
         L(domain_get) L(thread_attach) L(domain_get_assemblies) L(assembly_get_image) L(image_get_name)
         L(image_get_class_count) L(image_get_class) L(class_get_name) L(class_get_namespace) L(class_get_parent)
-        L(class_get_fields) L(class_get_methods) L(class_from_name) L(class_get_type) L(class_from_type)
+        L(class_get_fields) L(class_get_methods) L(class_get_properties) L(class_from_name) L(class_get_type) L(class_from_type)
+        L(class_is_enum) L(class_enum_basetype) L(class_is_valuetype) L(class_value_size) L(class_get_flags) L(class_is_interface)
+        L(class_get_declaring_type) L(class_get_element_class) L(class_array_element_size)
         L(field_get_name) L(field_get_offset) L(field_get_type) L(field_get_flags) L(field_static_get_value)
-        L(field_static_set_value) L(type_get_name) L(type_get_type) L(type_get_object) L(method_get_name)
-        L(method_get_param_count) L(method_get_return_type) L(method_get_flags) L(runtime_invoke)
-        L(object_get_class) L(object_unbox) L(free)
+        L(field_static_set_value) L(property_get_name) L(property_get_get_method) L(property_get_set_method)
+        L(type_get_name) L(type_get_type) L(type_get_object) L(type_is_byref)
+        L(method_get_name) L(method_get_param_count) L(method_get_param) L(method_get_param_name) L(method_get_return_type)
+        L(method_get_flags) L(method_is_generic) L(runtime_invoke) L(object_get_class) L(object_unbox) L(string_new)
+        L(array_length) L(gc_wbarrier_set_field) L(format_exception) L(free)
 #undef L
-        m_ok = m_api.domain_get && m_api.thread_attach && m_api.domain_get_assemblies && m_api.class_get_fields &&
-               m_api.field_get_offset && m_api.image_get_class && m_api.runtime_invoke;
-        if (!m_ok) log::warn("Unity", "GameAssembly.dll is missing il2cpp exports, the explorer stays off");
+        m_ok = m_api.domain_get && m_api.thread_attach && m_api.domain_get_assemblies && m_api.assembly_get_image &&
+               m_api.image_get_name && m_api.image_get_class_count && m_api.image_get_class && m_api.class_get_name &&
+               m_api.class_get_namespace && m_api.class_get_parent && m_api.class_get_fields && m_api.class_get_methods &&
+               m_api.field_get_name && m_api.field_get_offset && m_api.field_get_type && m_api.field_get_flags &&
+               m_api.type_get_type && m_api.method_get_name && m_api.method_get_param_count && m_api.method_get_flags &&
+               m_api.method_get_return_type && m_api.runtime_invoke && m_api.object_get_class && m_api.object_unbox;
+        if (!m_ok) log::warn("Unity", "GameAssembly.dll is missing il2cpp exports (the game may hide or rename them), so the explorer stays off");
     }
 
     std::string id() const override { return "unity"; }
     std::string label() const override { return "Unity (IL2CPP)"; }
     bool ready() const override { return m_ok && m_api.domain_get() != nullptr; }
     json info() const override { return { { "runtime", "il2cpp" }, { "assemblies", (int)m_images.size() } }; }
+
+    // What the game says about itself: Application.version and friends.
+    json info() override
+    {
+        std::lock_guard lock(m_mutex);
+        if (!attach()) return nullptr;
+        load_images();
+        try {
+            return on_main([&]() -> json {
+                json out = json::object();
+                if (void* app = unity_class("Application")) {
+                    auto text = [&](const char* getter) -> std::string {
+                        void* m = find_method(app, getter, 0);
+                        if (!m) return "";
+                        json s = managed_string((uintptr_t)invoke(m, nullptr, nullptr));
+                        return s.is_string() ? s.get<std::string>() : "";
+                    };
+                    if (auto v = text("get_version"); !v.empty()) out["version"] = v, out["versionFrom"] = "Application.version";
+                    if (auto v = text("get_productName"); !v.empty()) out["product"] = v;
+                    if (auto v = text("get_companyName"); !v.empty()) out["company"] = v;
+                }
+                if (void* si = unity_class("SystemInfo"))
+                    if (void* m = find_method(si, "get_graphicsDeviceType", 0)) {
+                        void* r = invoke(m, nullptr, nullptr);
+                        int t = r ? val_at<int32_t>((uintptr_t)m_api.object_unbox(r), -1) : -1;
+                        static const std::map<int, std::string> api = { { 2, "dx11" }, { 18, "dx12" }, { 21, "vulkan" }, { 17, "opengl" }, { 1, "dx9" } };
+                        if (auto it = api.find(t); it != api.end()) out["graphics"] = it->second;
+                    }
+                return out.empty() ? json() : out;
+            }, 3000);
+        } catch (const std::exception&) {
+            return nullptr;
+        }
+    }
 
     // ---- bindings -----------------------------------------------------------
 
@@ -131,7 +241,7 @@ public:
             if (out.contains(key)) continue;
             if (void* k = find_class(b)) {
                 json fs = json::array();
-                for (auto& f : fields_of(k)) fs.push_back({ { "name", f.name }, { "type", f.type }, { "offset", util::hex(f.offset) }, { "static", f.is_static } });
+                for (auto& f : fields_of(k)) fs.push_back({ { "name", f.name }, { "type", f.type_name }, { "offset", util::hex(f.offset) }, { "static", f.is_static } });
                 out[key] = fs;
             }
         }
@@ -139,6 +249,7 @@ public:
     }
 
     // ---- explorer -----------------------------------------------------------
+    // Ids: scene:roots, asm:<i>, ns:<i>|<namespace>, cls:0x.., obj:0x..
 
     json tree(const json& a) override
     {
@@ -148,8 +259,18 @@ public:
         std::string parent = a.value("parent", "");
         json nodes = json::array();
         if (parent.empty()) {
-            for (size_t i = 0; i < m_images.size(); i++)
-                nodes.push_back(node("asm:" + std::to_string(i), m_api.image_get_name(m_images[i]), "assembly", (int)m_api.image_get_class_count(m_images[i])));
+            int roots = -1;
+            try { roots = on_main([&] { return json((int)scene_roots().size()); }, 3000).get<int>(); } catch (const std::exception&) {}
+            nodes.push_back(node("scene:roots", "Objects in the scene", "Scene", std::max(roots, 0),
+                                 roots < 0 ? "the game did not answer, try again in a moment" : ""));
+            for (size_t i : image_order())
+                nodes.push_back(node("asm:" + std::to_string(i), safe(m_api.image_get_name(m_images[i])), "assembly", (int)m_api.image_get_class_count(m_images[i])));
+        } else if (parent == "scene:roots") {
+            nodes = on_main([&] {
+                json list = json::array();
+                for (void* go : scene_roots()) list.push_back(go_node(go));
+                return list;
+            });
         } else if (parent.rfind("asm:", 0) == 0) {
             size_t i = std::stoul(parent.substr(4));
             if (i >= m_images.size()) throw std::runtime_error("no such assembly");
@@ -162,7 +283,17 @@ public:
             std::string want = parent.substr(bar + 1);
             if (i >= m_images.size()) throw std::runtime_error("no such assembly");
             for (void* k : classes_of(m_images[i]))
-                if (safe(m_api.class_get_namespace(k)) == want) nodes.push_back(node(cls_id(k), m_api.class_get_name(k), "class", 0));
+                if (safe(m_api.class_get_namespace(k)) == want) nodes.push_back(node(cls_id(k), class_label(k), "class", 0));
+        } else if (uintptr_t o = obj_from_id(parent)) {
+            nodes = on_main([&] {
+                json list = json::array();
+                void* k = class_of(o);
+                if (!k || !is_a(k, unity_class("GameObject"))) return list;
+                void* tr = call_obj(unity_class("GameObject"), "get_transform", (void*)o);
+                for (void* c : children_of(tr))
+                    if (void* go = call_obj(unity_class("Component"), "get_gameObject", c)) list.push_back(go_node(go));
+                return list;
+            });
         }
         return { { "nodes", nodes } };
     }
@@ -171,41 +302,37 @@ public:
     {
         std::lock_guard lock(m_mutex);
         need();
+        load_images();
         std::string id = a.value("id", "");
-        if (void* k = cls_from_id(id)) {
-            json statics = json::array(), inst = json::array();
-            for (auto& f : fields_of(k)) {
-                if (f.is_static) {
-                    json r = member(f.name, f.type, static_value(f), "field", !prim(f).empty());
-                    statics.push_back(r);
-                } else {
-                    json r = member(f.name, f.type, nullptr);
-                    r["offset"] = util::hex(f.offset);
-                    inst.push_back(r);
-                }
-            }
-            json methods = json::array();
-            methods.push_back(member("__instances", "find live objects", nullptr, "method", true));
-            for (void* m : methods_of(k)) methods.push_back(method_row(m));
-            return { { "title", full_name(k) }, { "type", "class" }, { "address", util::hex((uintptr_t)k) },
-                     { "sections", json::array({ section("Static fields", statics), section("Instance fields", inst), section("Methods", methods) }) } };
-        }
-        if (uintptr_t o = obj_from_id(id)) {
-            void* k = nullptr;
-            if (!guarded([&] { k = m_api.object_get_class((void*)o); }).ok || !k) throw std::runtime_error("this object is gone");
+        if (id == "scene:roots")
+            return on_main([&] {
+                json rows = json::array();
+                for (void* go : scene_roots()) rows.push_back(link_row(obj_name(go), "GameObject", (uintptr_t)go));
+                return json{ { "title", "Objects in the scene" }, { "type", "Scene" }, { "address", id },
+                             { "hint", "Root objects of every loaded scene, including ones kept between scenes. Pick one to see its components." },
+                             { "sections", json::array({ section("Objects in the scene", rows) }) } };
+            });
+        if (id.rfind("asm:", 0) == 0 || id.rfind("ns:", 0) == 0) {
             json rows = json::array();
-            for (auto& f : fields_of(k)) {
-                if (f.is_static) continue;
-                json r = member(f.name, f.type, instance_value(o, f), "field", !prim(f).empty());
-                r["offset"] = util::hex(f.offset);
-                r["address"] = util::hex(o + f.offset);
+            json kids = tree({ { "parent", id } })["nodes"];
+            for (auto& n : kids) {
+                json r = member(n.value("name", ""), n.value("kind", ""), n.value("name", ""));
+                r["kind"] = "link";
+                r["link"] = n.value("id", "");
                 rows.push_back(r);
             }
-            json methods = json::array();
-            for (void* m : methods_of(k)) methods.push_back(method_row(m));
-            return { { "title", full_name(k) }, { "type", full_name(k) }, { "address", util::hex(o) },
-                     { "sections", json::array({ section("Fields", rows), section("Methods", methods) }) } };
+            std::string title = id.substr(id.find('|') == std::string::npos ? 4 : id.find('|') + 1);
+            if (id.rfind("asm:", 0) == 0) {
+                size_t i = std::stoul(id.substr(4));
+                if (i >= m_images.size()) throw std::runtime_error("no such assembly");
+                title = safe(m_api.image_get_name(m_images[i]));
+            }
+            return { { "title", title },
+                     { "type", id.rfind("asm:", 0) == 0 ? "Assembly" : "Namespace" }, { "address", id },
+                     { "sections", json::array({ section(id.rfind("asm:", 0) == 0 ? "Namespaces" : "Classes", rows) }) } };
         }
+        if (void* k = cls_from_id(id)) return on_main([&] { return class_page(k); });
+        if (uintptr_t o = obj_from_id(id)) return on_main([&] { return object_page(o); });
         throw std::runtime_error("pick a class or object");
     }
 
@@ -213,46 +340,58 @@ public:
     {
         std::lock_guard lock(m_mutex);
         need();
+        load_images();
         std::string id = a.value("id", ""), name = a.value("member", "");
         json v = a.value("value", json());
-        void* k = cls_from_id(id);
-        uintptr_t o = obj_from_id(id);
-        if (o) guarded([&] { k = m_api.object_get_class((void*)o); });
-        if (!k) throw std::runtime_error("pick a class or object");
-        for (auto& f : fields_of(k)) {
-            if (f.name != name) continue;
-            if (prim(f).empty()) throw std::runtime_error(f.type + " can not be edited here");
-            if (f.is_static) {
-                uint64_t buf = 0;
-                if (!write_typed((uintptr_t)&buf, prim(f), v)) throw std::runtime_error("bad value");
-                if (!guarded([&] { m_api.field_static_set_value(f.f, &buf); }).ok) throw std::runtime_error("write failed");
-                return { { "value", static_value(f) } };
+        return on_main([&]() -> json {
+            void* k = cls_from_id(id);
+            uintptr_t o = obj_from_id(id);
+            if (o) k = class_of(o);
+            if (!k) throw std::runtime_error("pick a class or object");
+            if (o && is_a(k, unity_class("GameObject"))) {
+                void* goc = unity_class("GameObject");
+                if (name == "active") {
+                    invoke_args(need_method(goc, "SetActive", 1), (void*)o, json::array({ json(truthy(v)) }));
+                    return { { "value", go_bool(o, "get_activeSelf") } };
+                }
+                if (name == "name") return set_member(unity_class("Object"), o, "name", v);
+                if (name == "layer") return set_member(goc, o, "layer", v);
+                if (name == "position" || name == "localPosition" || name == "localEulerAngles" || name == "localScale") {
+                    void* tr = call_obj(goc, "get_transform", (void*)o);
+                    if (!tr) throw std::runtime_error("this object has no transform");
+                    return set_member(class_of((uintptr_t)tr), (uintptr_t)tr, name, v);
+                }
             }
-            if (!o || !write_typed(o + f.offset, prim(f), v)) throw std::runtime_error("write failed");
-            return { { "value", instance_value(o, f) } };
-        }
-        throw std::runtime_error("no such field");
+            return set_member(k, o, name, v);
+        });
     }
 
     json invoke(const json& a) override
     {
         std::lock_guard lock(m_mutex);
         need();
+        load_images();
         std::string id = a.value("id", ""), name = a.value("member", "");
-        void* k = cls_from_id(id);
-        uintptr_t o = obj_from_id(id);
-        if (o) guarded([&] { k = m_api.object_get_class((void*)o); });
-        if (!k) throw std::runtime_error("pick a class or object");
-        if (name == "__instances") {
-            json list = json::array();
-            for (uintptr_t x : instances(k, 200)) list.push_back({ { "id", obj_id(x) }, { "name", full_name(k) + " @ " + util::hex(x) } });
-            return { { "result", list } };
-        }
-        for (void* m : methods_of(k)) {
-            if (safe(m_api.method_get_name(m)) != name || m_api.method_get_param_count(m) != 0) continue;
-            return { { "result", call(m, is_static(m) ? 0 : o) } };
-        }
-        throw std::runtime_error("no method with that name and no parameters");
+        json args = a.value("args", json::array());
+        if (!args.is_array()) args = json::array();
+        return on_main([&]() -> json {
+            void* k = cls_from_id(id);
+            uintptr_t o = obj_from_id(id);
+            if (o) k = class_of(o);
+            if (!k) throw std::runtime_error("pick a class or object");
+            if (name == "__instances") {
+                json list = json::array();
+                for (uintptr_t x : instances(k, 200)) list.push_back({ { "id", obj_id(x) }, { "name", obj_title(x) } });
+                return { { "result", list } };
+            }
+            void* m = find_method(k, name, (int)args.size());
+            if (!m) throw std::runtime_error("no method " + name + " with " + std::to_string(args.size()) + " parameters");
+            if (!is_static(m) && !o) throw std::runtime_error("open a live object first, " + name + " needs one");
+            void* r = invoke_args(m, is_static(m) ? nullptr : (void*)o, args);
+            json out = { { "result", returned(m, r) } };
+            if (r && !value_type(m_api.method_get_return_type(m))) out["link"] = obj_id((uintptr_t)r);
+            return out;
+        }, 8000);
     }
 
     json classes(const json& a) override
@@ -262,13 +401,15 @@ public:
         load_images();
         std::string f = util::lower(a.value("filter", ""));
         json out = json::array();
-        for (void* img : m_images)
+        for (size_t i : image_order()) {
+            void* img = m_images[i];
             for (void* k : classes_of(img)) {
-                std::string n = m_api.class_get_name(k);
+                std::string n = class_label(k);
                 if (!f.empty() && util::lower(n).find(f) == std::string::npos) continue;
-                out.push_back({ { "id", cls_id(k) }, { "name", n }, { "ns", safe(m_api.class_get_namespace(k)) }, { "assembly", m_api.image_get_name(img) } });
+                out.push_back({ { "id", cls_id(k) }, { "name", n }, { "ns", safe(m_api.class_get_namespace(k)) }, { "assembly", safe(m_api.image_get_name(img)) } });
                 if (out.size() >= 500) return { { "classes", out } };
             }
+        }
         return { { "classes", out } };
     }
 
@@ -279,15 +420,147 @@ public:
         void* k = cls_from_id(a.value("id", ""));
         if (!k) throw std::runtime_error("pick a class");
         json fields = json::array(), methods = json::array(), base = json::array();
-        for (auto& f : fields_of(k)) fields.push_back({ { "name", f.name }, { "type", f.type }, { "offset", util::hex(f.offset) }, { "static", f.is_static } });
+        for (auto& f : fields_of(k)) {
+            if (f.name.find('<') != std::string::npos) continue;
+            fields.push_back({ { "name", f.name }, { "type", f.type_name }, { "offset", util::hex(f.offset) }, { "static", f.is_static } });
+        }
+        for (auto& p : props_of(k, false)) fields.push_back({ { "name", p.name }, { "type", friendly(p.type) }, { "property", true }, { "static", p.is_static } });
         for (void* m : methods_of(k)) methods.push_back(method_row(m));
         for (void* p = m_api.class_get_parent(k); p; p = m_api.class_get_parent(p)) base.push_back(full_name(p));
         return { { "name", full_name(k) }, { "base", base }, { "fields", fields }, { "methods", methods } };
     }
 
+    // ---- self-finding -------------------------------------------------------
+
+    json search(const json& a) override
+    {
+        json r = self::search_generic(*this, a);
+        std::string q = util::lower(util::trim(a.value("query", "")));
+        std::lock_guard lock(m_mutex);
+        if (!attach()) return r;
+        try {
+            json objs = on_main([&] {
+                json found = json::array();
+                std::vector<std::pair<void*, std::string>> stack;
+                for (void* go : scene_roots()) stack.push_back({ go, "" });
+                int visited = 0;
+                while (!stack.empty() && visited < 8000 && found.size() < 100) {
+                    auto [go, path] = stack.back();
+                    stack.pop_back();
+                    visited++;
+                    std::string name = obj_name(go);
+                    std::string full = path + "/" + name;
+                    if (util::lower(name).find(q) != std::string::npos)
+                        found.push_back({ { "group", "object" }, { "id", obj_id((uintptr_t)go) }, { "title", name }, { "subtitle", full }, { "kind", "GameObject" } });
+                    void* tr = call_obj(unity_class("GameObject"), "get_transform", go);
+                    for (void* c : children_of(tr))
+                        if (void* cg = call_obj(unity_class("Component"), "get_gameObject", c)) stack.push_back({ cg, full });
+                }
+                return found;
+            }, 5000);
+            for (auto& o : objs) r["results"].push_back(o);
+            r["note"] = "Searched class names, members of player and game classes, and the names of objects in the scene.";
+        } catch (const std::exception&) {
+        }
+        return r;
+    }
+
+    // Name based like the generic version, then given refs and live values so the rows can be used right away.
+    json discover(const json& a) override
+    {
+        json r = self::discover_generic(*this, a);
+        std::lock_guard lock(m_mutex);
+        if (!attach() || !r.contains("categories")) return r;
+        std::unordered_map<std::string, bool> live;
+        try {
+            on_main([&] {
+                int tried = 0;
+                for (auto& cat : r["categories"])
+                    for (auto& it : cat["items"]) {
+                        std::string cid = it.value("classId", "");
+                        if (live.count(cid) || tried >= 40) continue;
+                        tried++;
+                        void* k = cls_from_id(cid);
+                        live[cid] = k && find_instance(k, true) != 0;
+                    }
+                return json();
+            }, 6000);
+        } catch (const std::exception&) {
+        }
+        for (auto& cat : r["categories"]) {
+            json keep = json::array();
+            for (auto& it : cat["items"]) {
+                void* k = cls_from_id(it.value("classId", ""));
+                if (!k) continue;
+                std::string mname = it.value("member", "");
+                json ref = { { "ns", safe(m_api.class_get_namespace(k)) }, { "class", class_label(k) } };
+                bool st = false;
+                if (it.value("action", false)) {
+                    void* m = nullptr;
+                    for (void* x : methods_of(k))
+                        if (safe(m_api.method_get_name(x)) == mname) { m = x; break; }
+                    if (!m) continue;
+                    uint32_t pc = m_api.method_get_param_count(m);
+                    bool bool_arg = pc == 1 && m_api.method_get_param && m_api.type_get_type(m_api.method_get_param(m, 0)) == 0x02;
+                    if (pc != 0 && !bool_arg) continue;
+                    ref["method"] = mname;
+                    ref["params"] = pc;
+                    it["argType"] = bool_arg ? "bool" : "";
+                    st = is_static(m);
+                } else {
+                    auto f = field_named(k, mname);
+                    if (f) {
+                        ref["field"] = mname;
+                        st = f->is_static;
+                    } else if (auto p = prop_named(k, mname)) {
+                        ref["property"] = mname;
+                        st = p->is_static;
+                    } else {
+                        continue;
+                    }
+                    ref["type"] = it.value("type", "");
+                }
+                ref["instance"] = st ? "static" : "first";
+                it["ref"] = ref;
+                it["live"] = st || live[it.value("classId", "")];
+                if (it["live"].get<bool>()) it["score"] = it.value("score", 0) + 20;
+                keep.push_back(it);
+            }
+            std::stable_sort(keep.begin(), keep.end(), [](const json& x, const json& y) { return x.value("score", 0) > y.value("score", 0); });
+            cat["items"] = keep;
+        }
+        r["note"] = "Found by name in the game's classes. Values are read from the live game.";
+        r["partial"] = false;
+        return r;
+    }
+
+    // The live object a class member belongs to, so the Explorer can open it.
+    json locate(const json& a) override
+    {
+        std::lock_guard lock(m_mutex);
+        need();
+        load_images();
+        std::string id = a.value("id", ""), mname = a.value("member", "");
+        void* k = cls_from_id(id);
+        if (!k) return nullptr;
+        bool st = true;
+        if (auto f = field_named(k, mname)) st = f->is_static;
+        else if (auto p = prop_named(k, mname)) st = p->is_static;
+        else
+            for (void* m : methods_of(k))
+                if (safe(m_api.method_get_name(m)) == mname) { st = is_static(m); break; }
+        std::string cn = class_label(k);
+        if (st) return { { "id", id }, { "name", cn }, { "live", true } };
+        uintptr_t o = 0;
+        try { o = on_main([&] { return json((uint64_t)find_instance(k, true)); }, 5000).get<uint64_t>(); } catch (const std::exception&) {}
+        if (o) return { { "id", obj_id(o) }, { "name", on_main([&] { return json(obj_title(o)); }) }, { "live", true } };
+        return { { "id", id }, { "name", cn }, { "live", false },
+                 { "note", "There is no live " + cn + " right now, so this shows the class. Load into the game world and search again." } };
+    }
+
     // ---- dumper ---------------------------------------------------------------
-    // dump.cs in the usual Il2CppDumper shape: namespaces, classes, fields with
-    // offsets, methods with RVAs. methods.csv is the same list for scripts.
+    // dump.cs in the usual Il2CppDumper shape, methods.csv for spreadsheets and
+    // scripts, and script.json (method names by address) for IDA and Ghidra scripts.
     json dump(const std::filesystem::path& dir) override
     {
         std::lock_guard lock(m_mutex);
@@ -299,80 +572,189 @@ public:
         fs::create_directories(root, ec);
         HMODULE ga = GetModuleHandleW(L"GameAssembly.dll");
         uintptr_t gbase = reinterpret_cast<uintptr_t>(ga);
-        std::string cs = "// Dumped by Seer (loathe-boilerplate). Offsets and RVAs are for this game build only.\n"
-                         "// RVA is from GameAssembly.dll.\n\n";
-        std::string csv = "assembly,namespace,class,method,rva,params,static\n";
+        std::string cs = "// Dumped by Seer (loathe-boilerplate) from the game's live IL2CPP metadata.\n"
+                         "// The runtime has already decrypted it, so this works even when global-metadata.dat is encrypted on disk.\n"
+                         "// Offsets and RVAs are for this game build only. RVA is from GameAssembly.dll.\n\n";
+        std::string csv = "assembly,namespace,class,method,rva,return,params,static\n";
+        json script = json::array();
         size_t n_cls = 0, n_m = 0;
-        for (void* img : m_images) {
+        for (size_t idx : image_order()) {
+            void* img = m_images[idx];
             std::string aname = safe(m_api.image_get_name(img));
-            cs += "// Assembly: " + aname + "\n";
+            cs += "// Assembly: " + aname + "\n\n";
             for (void* k : classes_of(img)) {
-                std::string ns = safe(m_api.class_get_namespace(k)), cn = safe(m_api.class_get_name(k));
+                std::string ns = safe(m_api.class_get_namespace(k)), cn = class_label(k);
+                int cf = m_api.class_get_flags ? m_api.class_get_flags(k) : 0;
+                bool is_enum = m_api.class_is_enum && m_api.class_is_enum(k);
+                bool is_vt = !is_enum && m_api.class_is_valuetype && m_api.class_is_valuetype(k);
+                bool is_if = (m_api.class_is_interface && m_api.class_is_interface(k)) || (cf & CLASS_INTERFACE);
+                cs += "// Namespace: " + ns + "\n";
+                cs += access(cf & 7, true);
+                if (!is_if && !is_vt && !is_enum) {
+                    if ((cf & CLASS_ABSTRACT) && (cf & CLASS_SEALED)) cs += "static ";
+                    else if (cf & CLASS_ABSTRACT) cs += "abstract ";
+                    else if (cf & CLASS_SEALED) cs += "sealed ";
+                }
+                cs += is_enum ? "enum " : is_vt ? "struct " : is_if ? "interface " : "class ";
+                cs += cn;
                 void* parent = m_api.class_get_parent(k);
-                cs += "// Namespace: " + ns + "\nclass " + cn;
-                if (parent) cs += " : " + safe(m_api.class_get_name(parent));
+                if (parent && !is_enum && !is_vt) {
+                    std::string pn = full_name(parent);
+                    if (pn != "System.Object") cs += " : " + pn;
+                }
                 cs += "\n{\n";
-                for (auto& f : fields_of(k))
-                    cs += std::format("    {}{} {}; // 0x{:X}\n", f.is_static ? "static " : "", f.type, f.name, f.offset);
-                for (void* m : methods_of(k)) {
+                // Value type field offsets include the object header the runtime adds when boxing.
+                size_t adjust = (is_vt || is_enum) ? 2 * P : 0;
+                std::string fields_text;
+                for (auto& f : fields_of(k, false)) {
+                    if (is_enum && !(f.flags & FIELD_LITERAL)) continue;
+                    if (is_enum) {
+                        json v = enum_literal(f);
+                        fields_text += std::format("    {} = {},\n", f.name, v.is_null() ? "?" : v.dump());
+                        continue;
+                    }
+                    std::string mods = access(f.flags & 7, false);
+                    if (f.flags & FIELD_LITERAL) mods += "const ";
+                    else if (f.is_static) mods += "static ";
+                    if (f.flags & FIELD_INITONLY) mods += "readonly ";
+                    std::string off = (f.flags & FIELD_LITERAL) ? "" : std::format(" // 0x{:X}", f.is_static ? f.offset : f.offset - std::min(f.offset, adjust));
+                    fields_text += std::format("    {}{} {};{}\n", mods, friendly(f.type, true), f.name, off);
+                }
+                if (!fields_text.empty()) cs += "    // Fields\n" + fields_text;
+                std::string props_text;
+                for (auto& p : props_of(k, true)) {
+                    uint32_t pf = 0, iflags = 0;
+                    if (void* any = p.get ? p.get : p.set) pf = m_api.method_get_flags(any, &iflags);
+                    props_text += std::format("    {}{}{} {} {{ {}{}}}\n", access(pf & 7, false), p.is_static ? "static " : "", friendly(p.type, true), p.name,
+                                              p.get ? "get; " : "", p.set ? "set; " : "");
+                }
+                if (!props_text.empty()) cs += "\n    // Properties\n" + props_text;
+                auto ms = methods_of(k);
+                if (!ms.empty()) cs += "\n    // Methods\n";
+                for (void* m : ms) {
                     uintptr_t code = ptr_at((uintptr_t)m);
                     std::string mn = safe(m_api.method_get_name(m));
-                    uint32_t pc = m_api.method_get_param_count(m);
+                    uint32_t iflags = 0;
+                    uint32_t mf = m_api.method_get_flags(m, &iflags);
                     std::string rva = code && gbase && code > gbase ? util::hex(code - gbase) : "";
-                    cs += std::format("    // RVA: {} \n    {}{} {}({} params);\n", rva.empty() ? "none" : rva, is_static(m) ? "static " : "",
-                                      type_name(m_api.method_get_return_type(m)), mn, pc);
-                    csv += std::format("{},{},{},{},{},{},{}\n", aname, ns, cn, mn, rva, pc, is_static(m) ? 1 : 0);
+                    std::string mods = access(mf & 7, false);
+                    if (mf & METHOD_STATIC) mods += "static ";
+                    if (mf & METHOD_ABSTRACT) mods += "abstract ";
+                    else if ((mf & METHOD_VIRTUAL) && !(mf & METHOD_FINAL)) mods += "virtual ";
+                    std::string ret = friendly(m_api.method_get_return_type(m), true);
+                    std::string params = param_list(m, true);
+                    cs += std::format("    // RVA: {}\n    {}{} {}({}) {{ }}\n\n", rva.empty() ? "none" : rva, mods, ret, mn, params);
+                    std::string pcsv = params;
+                    std::replace(pcsv.begin(), pcsv.end(), ',', ';');
+                    csv += std::format("{},{},{},{},{},{},{},{}\n", aname, ns, cn, mn, rva, ret, pcsv, (mf & METHOD_STATIC) ? 1 : 0);
+                    if (!rva.empty()) script.push_back({ { "Address", code - gbase }, { "Name", script_name(ns, cn) + "$$" + mn } });
                     n_m++;
                 }
                 cs += "}\n\n";
                 n_cls++;
             }
         }
+        json sj = { { "ScriptMethod", script }, { "ScriptString", json::array() }, { "ScriptMetadata", json::array() },
+                    { "ScriptMetadataMethod", json::array() }, { "Addresses", json::array() } };
         json out_files = json::array();
         if (files::write_atomic(root / L"dump.cs", cs)) out_files.push_back("il2cpp/dump.cs");
         if (files::write_atomic(root / L"methods.csv", csv)) out_files.push_back("il2cpp/methods.csv");
-        return { { "files", out_files }, { "notes", { std::format("{} assemblies, {} classes, {} methods", m_images.size(), n_cls, n_m) } } };
+        if (files::write_atomic(root / L"script.json", sj.dump(1))) out_files.push_back("il2cpp/script.json");
+        return { { "files", out_files },
+                 { "notes", { std::format("{} assemblies, {} classes, {} methods, read from the live runtime (already decrypted)", m_images.size(), n_cls, n_m),
+                              "script.json gives method names by address. Il2CppDumper's IDA and Ghidra scripts can load it." } } };
     }
 
     // ---- user features ------------------------------------------------------
-    // ref: {"engine":"unity","class":"PlayerHealth","ns":"","field":"current","instance":"static|first"}
-    //  or: {"engine":"unity","binding":"Player.Health"} to use the entry from mod_offsets.json
+    // ref: {"engine":"unity","ns":"","class":"PlayerHealth","field":"current","instance":"static|first"}
+    //  field may also be "property" or "method". {"binding":"Player.Health"} uses the mod_offsets.json entry.
 
     json read_ref(const json& r) override
     {
         std::lock_guard lock(m_mutex);
         if (!attach()) return nullptr;
-        json ref = expand(r);
-        auto f = field_for(ref);
-        if (!f || prim(*f).empty()) return nullptr;
-        if (f->is_static) return static_value(*f);
-        uintptr_t o = instance_for(ref);
-        return o ? instance_value(o, *f) : json();
+        load_images();
+        try {
+            json ref = expand(r);
+            if (auto fast = fast_field(ref)) return value_of(fast->first.type, fast->second + (fast->first.is_static ? 0 : fast->first.offset), fast->first.is_static ? &fast->first : nullptr);
+            return on_main([&] { return read_ref_main(ref); }, 1000);
+        } catch (const std::exception&) {
+            return nullptr;
+        }
+    }
+
+    json read_refs(const json& refs) override
+    {
+        std::lock_guard lock(m_mutex);
+        json out = json::array();
+        if (!attach()) {
+            for (size_t i = 0; i < refs.size(); i++) out.push_back(nullptr);
+            return out;
+        }
+        load_images();
+        try {
+            return on_main([&] {
+                json vals = json::array();
+                for (auto& r : refs) {
+                    try { vals.push_back(read_ref_main(expand(r))); } catch (const std::exception&) { vals.push_back(nullptr); }
+                }
+                return vals;
+            }, 2000);
+        } catch (const std::exception&) {
+            for (size_t i = 0; i < refs.size(); i++) out.push_back(nullptr);
+            return out;
+        }
     }
 
     bool write_ref(const json& r, const json& v) override
     {
         std::lock_guard lock(m_mutex);
         if (!attach()) return false;
-        json ref = expand(r);
-        auto f = field_for(ref);
-        if (!f || prim(*f).empty()) return false;
-        if (f->is_static) {
-            uint64_t buf = 0;
-            return write_typed((uintptr_t)&buf, prim(*f), v) && guarded([&] { m_api.field_static_set_value(f->f, &buf); }).ok;
+        load_images();
+        try {
+            json ref = expand(r);
+            if (auto fast = fast_field(ref)) return write_field(fast->first, fast->first.is_static ? 0 : fast->second, v);
+            return on_main([&] {
+                void* k = find_class(ref);
+                if (!k) return json(false);
+                bool st = ref.value("instance", "") == "static";
+                if (ref.contains("property")) {
+                    auto p = prop_named(k, ref.value("property", ""));
+                    if (!p || !p->set) return json(false);
+                    uintptr_t o = p->is_static ? 0 : instance_for(ref, k);
+                    if (!p->is_static && !o) return json(false);
+                    invoke_args(p->set, (void*)o, json::array({ v }));
+                    return json(true);
+                }
+                auto f = field_named(k, ref.value("field", ""));
+                if (!f) return json(false);
+                uintptr_t o = f->is_static || st ? 0 : instance_for(ref, k);
+                if (!f->is_static && !o) return json(false);
+                return json(write_field(*f, o, v));
+            }, 500).get<bool>();
+        } catch (const std::exception&) {
+            return false;
         }
-        uintptr_t o = instance_for(ref);
-        return o && write_typed(o + f->offset, prim(*f), v);
     }
 
-    json call_ref(const json& r, const json&) override
+    json call_ref(const json& r, const json& args) override
     {
         std::lock_guard lock(m_mutex);
         if (!attach()) return nullptr;
+        load_images();
         json ref = expand(r);
-        void* m = method_for(ref);
-        if (!m) return nullptr;
-        return call(m, is_static(m) ? 0 : instance_for(ref));
+        json list = args.is_array() ? args : json::array();
+        return on_main([&]() -> json {
+            void* k = find_class(ref);
+            if (!k) throw std::runtime_error("class " + ref.value("class", "") + " not found");
+            void* m = method_for(ref, (int)list.size());
+            if (!m) throw std::runtime_error("method " + ref.value("method", "") + " not found");
+            // Saved without arguments but the method takes one bool: a toggle passes it.
+            while (list.size() < m_api.method_get_param_count(m)) list.push_back(true);
+            uintptr_t o = is_static(m) ? 0 : instance_for(ref, k);
+            if (!is_static(m) && !o) throw std::runtime_error("there is no live " + ref.value("class", "") + " right now");
+            return returned(m, invoke_args(m, (void*)o, list));
+        }, 3000);
     }
 
     bool skip_method(const json& r, bool on) override
@@ -380,7 +762,7 @@ public:
         std::lock_guard lock(m_mutex);
         if (!attach()) return false;
         json ref = expand(r);
-        void* m = method_for(ref);
+        void* m = method_for(ref, -1);
         if (!m) return false;
         uintptr_t code = ptr_at((uintptr_t)m);  // MethodInfo::methodPointer
         if (!code) return false;
@@ -389,7 +771,7 @@ public:
         if (patch.applied()) return true;
         int rt = 0;
         guarded([&] { rt = m_api.type_get_type(m_api.method_get_return_type(m)); });
-        std::vector<uint8_t> bytes = rt == 0x01 ? std::vector<uint8_t>{ 0xC3 } : std::vector<uint8_t>{ 0x31, 0xC0, 0xC3 };  // ret / xor eax,eax; ret
+        std::vector<uint8_t> bytes = rt == T_VOID ? std::vector<uint8_t>{ 0xC3 } : std::vector<uint8_t>{ 0x31, 0xC0, 0xC3 };  // ret / xor eax,eax; ret
         patch = mem::Patch(code, bytes);
         return patch.apply();
     }
@@ -401,9 +783,26 @@ private:
     std::recursive_mutex m_mutex;
     std::vector<void*> m_images;
     std::unordered_map<uintptr_t, mem::Patch> m_skips;
-    std::unordered_map<std::string, uintptr_t> m_inst_cache;
+    std::unordered_map<void*, uintptr_t> m_inst_cache;
+    std::map<std::string, void*> m_unity;
+    std::map<std::tuple<void*, std::string, int>, void*> m_method_cache;
+    std::vector<void*> m_roots;
+    std::chrono::steady_clock::time_point m_roots_at{};
 
     static std::string safe(const char* s) { return s ? s : ""; }
+
+    // ---- threading ----------------------------------------------------------
+
+    // Runs f on the game's main thread and returns what it returned. Runs it here when
+    // already there or when the game has no window yet (Unity may then refuse some calls).
+    template <class F> json on_main(F&& f, int timeout_ms = 4000)
+    {
+        if (main_thread::here() || !main_thread::available()) return f();
+        json out;
+        if (!main_thread::run([&] { out = f(); }, timeout_ms))
+            throw std::runtime_error("The game's main thread did not answer in time. It may be loading or paused, so try again in a moment.");
+        return out;
+    }
 
     bool attach()
     {
@@ -421,6 +820,8 @@ private:
         if (!attach()) throw std::runtime_error("IL2CPP is not ready yet");
     }
 
+    // ---- metadata -----------------------------------------------------------
+
     void load_images()
     {
         if (!m_images.empty()) return;
@@ -428,6 +829,28 @@ private:
         void** asms = m_api.domain_get_assemblies(m_api.domain_get(), &n);
         for (size_t i = 0; asms && i < n; i++)
             if (void* img = m_api.assembly_get_image(asms[i])) m_images.push_back(img);
+    }
+
+    static bool engine_image(const std::string& n)
+    {
+        for (const char* p : { "UnityEngine", "Unity.", "System", "mscorlib", "Mono.", "netstandard", "Newtonsoft", "__Generated" })
+            if (n.rfind(p, 0) == 0) return true;
+        return false;
+    }
+
+    // The game's own assemblies first, then the engine's.
+    std::vector<size_t> image_order()
+    {
+        std::vector<size_t> idx(m_images.size());
+        for (size_t i = 0; i < idx.size(); i++) idx[i] = i;
+        std::stable_sort(idx.begin(), idx.end(), [&](size_t a, size_t b) {
+            auto rank = [&](size_t i) {
+                std::string n = safe(m_api.image_get_name(m_images[i]));
+                return n.rfind("Assembly-CSharp", 0) == 0 ? 0 : engine_image(n) ? 2 : 1;
+            };
+            return rank(a) < rank(b);
+        });
+        return idx;
     }
 
     std::vector<void*> classes_of(void* img)
@@ -439,11 +862,23 @@ private:
         return out;
     }
 
+    // Nested classes are named Outer.Inner, like in C#.
+    std::string class_label(void* k)
+    {
+        std::string n = safe(m_api.class_get_name(k));
+        if (m_api.class_get_declaring_type)
+            for (void* d = m_api.class_get_declaring_type(k); d; d = m_api.class_get_declaring_type(d)) n = safe(m_api.class_get_name(d)) + "." + n;
+        return n;
+    }
+
     std::string full_name(void* k)
     {
         std::string ns = safe(m_api.class_get_namespace(k));
-        return ns.empty() ? safe(m_api.class_get_name(k)) : ns + "." + safe(m_api.class_get_name(k));
+        return ns.empty() ? class_label(k) : ns + "." + class_label(k);
     }
+
+    // Il2CppDumper style names for script.json: Namespace.Outer.Inner
+    std::string script_name(const std::string& ns, const std::string& cn) { return ns.empty() ? cn : ns + "." + cn; }
 
     static std::string cls_id(void* k) { return "cls:" + util::hex((uintptr_t)k); }
     static std::string obj_id(uintptr_t o) { return "obj:" + util::hex(o); }
@@ -458,30 +893,127 @@ private:
 
     std::string type_name(void* t)
     {
+        if (!t) return "";
         char* n = m_api.type_get_name ? m_api.type_get_name(t) : nullptr;
         std::string s = safe(n);
         if (n && m_api.free) m_api.free(n);
         return s;
     }
 
-    std::vector<Field> fields_of(void* k)
+    // "System.Collections.Generic.List<UnityEngine.Vector3>" -> "List<Vector3>", the way the
+    // Mono explorer shows it. With cs, System types get their C# names: "List<float>".
+    std::string friendly(void* t, bool cs = false)
+    {
+        static const std::map<std::string, std::string> alias = {
+            { "System.Single", "float" }, { "System.Double", "double" }, { "System.Int32", "int" }, { "System.UInt32", "uint" },
+            { "System.Int64", "long" }, { "System.UInt64", "ulong" }, { "System.Int16", "short" }, { "System.UInt16", "ushort" },
+            { "System.Byte", "byte" }, { "System.SByte", "sbyte" }, { "System.Boolean", "bool" }, { "System.String", "string" },
+            { "System.Object", "object" }, { "System.Void", "void" }, { "System.Char", "char" },
+        };
+        std::string s = type_name(t), out, full;
+        auto flush = [&] {
+            if (full.empty()) return;
+            auto it = cs ? alias.find(full) : alias.end();
+            out += it != alias.end() ? it->second : full.substr(full.rfind('.') == std::string::npos ? 0 : full.rfind('.') + 1);
+            full.clear();
+        };
+        for (char c : s) {
+            if (isalnum((unsigned char)c) || c == '_' || c == '`' || c == '.') { full += c; continue; }
+            flush();
+            out += c;
+        }
+        flush();
+        return out;
+    }
+
+    static std::string access(int a, bool type_level)
+    {
+        if (type_level) {
+            switch (a) {
+            case 1: case 2: return "public ";
+            case 3: return "private ";
+            case 4: return "protected ";
+            default: return "internal ";
+            }
+        }
+        switch (a) {
+        case 1: return "private ";
+        case 2: return "private protected ";
+        case 3: return "internal ";
+        case 4: return "protected ";
+        case 5: return "protected internal ";
+        case 6: return "public ";
+        default: return "";
+        }
+    }
+
+    std::vector<Field> fields_of(void* k, bool parents = true)
     {
         std::vector<Field> out;
-        for (void* c = k; c; c = m_api.class_get_parent(c)) {
+        for (void* c = k; c; c = parents ? m_api.class_get_parent(c) : nullptr) {
             void* it = nullptr;
             while (void* f = m_api.class_get_fields(c, &it)) {
                 Field x;
                 x.f = f;
                 x.name = safe(m_api.field_get_name(f));
-                void* t = m_api.field_get_type(f);
-                x.type = type_name(t);
-                x.tenum = m_api.type_get_type(t);
+                x.type = m_api.field_get_type(f);
+                x.type_name = friendly(x.type);
+                x.tenum = m_api.type_get_type(x.type);
                 x.offset = m_api.field_get_offset(f);
-                x.is_static = (m_api.field_get_flags(f) & FIELD_STATIC) != 0;
+                x.flags = m_api.field_get_flags(f);
+                x.is_static = (x.flags & (FIELD_STATIC | FIELD_LITERAL)) != 0;
                 out.push_back(x);
             }
         }
         return out;
+    }
+
+    std::optional<Field> field_named(void* k, const std::string& name)
+    {
+        for (auto& f : fields_of(k))
+            if (f.name == name) return f;
+        return std::nullopt;
+    }
+
+    // Unity's own base classes have hundreds of properties that say little about the game.
+    bool engine_class(void* k)
+    {
+        std::string ns = safe(m_api.class_get_namespace(k));
+        return ns.rfind("UnityEngine", 0) == 0 || ns.rfind("System", 0) == 0 || ns.rfind("Unity.", 0) == 0;
+    }
+
+    std::vector<Prop> props_of(void* k, bool own_only)
+    {
+        std::vector<Prop> out;
+        if (!m_api.class_get_properties || !m_api.property_get_name) return out;
+        std::set<std::string> seen;
+        for (void* c = k; c; c = m_api.class_get_parent(c)) {
+            if (c != k && (own_only || engine_class(c))) break;
+            void* it = nullptr;
+            while (void* p = m_api.class_get_properties(c, &it)) {
+                Prop x;
+                x.p = p;
+                x.name = safe(m_api.property_get_name(p));
+                x.get = m_api.property_get_get_method ? m_api.property_get_get_method(p) : nullptr;
+                x.set = m_api.property_get_set_method ? m_api.property_get_set_method(p) : nullptr;
+                void* any = x.get ? x.get : x.set;
+                if (!any || !seen.insert(x.name).second) continue;
+                // Indexers (this[int]) need arguments, so they are not values.
+                if (x.get && m_api.method_get_param_count(x.get) != 0) continue;
+                x.is_static = is_static(any);
+                x.type = x.get ? m_api.method_get_return_type(x.get) : (m_api.method_get_param ? m_api.method_get_param(x.set, 0) : nullptr);
+                if (!x.type) continue;
+                out.push_back(x);
+            }
+        }
+        return out;
+    }
+
+    std::optional<Prop> prop_named(void* k, const std::string& name)
+    {
+        for (auto& p : props_of(k, false))
+            if (p.name == name) return p;
+        return std::nullopt;
     }
 
     std::vector<void*> methods_of(void* k)
@@ -492,105 +1024,739 @@ private:
         return out;
     }
 
+    // First method with this name and parameter count (-1: any), searching base classes too.
+    void* find_method(void* k, const std::string& name, int argc)
+    {
+        auto key = std::make_tuple(k, name, argc);
+        if (auto it = m_method_cache.find(key); it != m_method_cache.end()) return it->second;
+        void* hit = nullptr;
+        for (void* c = k; c && !hit; c = m_api.class_get_parent(c))
+            for (void* m : methods_of(c))
+                if (safe(m_api.method_get_name(m)) == name && (argc < 0 || (int)m_api.method_get_param_count(m) == argc) &&
+                    !(m_api.method_is_generic && m_api.method_is_generic(m))) {
+                    hit = m;
+                    break;
+                }
+        m_method_cache[key] = hit;
+        return hit;
+    }
+
+    void* need_method(void* k, const std::string& name, int argc)
+    {
+        void* m = k ? find_method(k, name, argc) : nullptr;
+        if (!m) throw std::runtime_error(name + " is not in this game (Unity strips what a game does not use)");
+        return m;
+    }
+
     bool is_static(void* m)
     {
         uint32_t iflags = 0;
         return (m_api.method_get_flags(m, &iflags) & METHOD_STATIC) != 0;
     }
 
+    std::string param_list(void* m, bool cs = false)
+    {
+        std::string out;
+        uint32_t pc = m_api.method_get_param_count(m);
+        for (uint32_t i = 0; i < pc; i++) {
+            if (i) out += ", ";
+            void* t = m_api.method_get_param ? m_api.method_get_param(m, i) : nullptr;
+            std::string pn = m_api.method_get_param_name ? safe(m_api.method_get_param_name(m, i)) : "";
+            out += (t ? friendly(t, cs) : "?") + (pn.empty() ? "" : " " + pn);
+        }
+        return out;
+    }
+
+    // Can the dashboard pass this type as an argument?
+    bool simple_type(void* t)
+    {
+        if (!t) return false;
+        int te = m_api.type_get_type(t);
+        if (m_api.type_is_byref && m_api.type_is_byref(t)) return false;
+        if (kPrim.count(te) || te == T_STRING) return true;
+        if (te == T_VALUETYPE) {
+            void* k = m_api.class_from_type ? m_api.class_from_type(t) : nullptr;
+            return k && (is_enum(k) || struct_fields(k).size() > 0);
+        }
+        return te == T_CLASS || te == T_OBJECT;  // an obj: id
+    }
+
     json method_row(void* m)
     {
         uint32_t pc = m_api.method_get_param_count(m);
-        json r = member(safe(m_api.method_get_name(m)), type_name(m_api.method_get_return_type(m)), nullptr, "method", pc == 0);
-        r["params"] = pc;
+        json names = json::array();
+        bool callable = !(m_api.method_is_generic && m_api.method_is_generic(m));
+        for (uint32_t i = 0; i < pc; i++) {
+            void* t = m_api.method_get_param ? m_api.method_get_param(m, i) : nullptr;
+            std::string pn = m_api.method_get_param_name ? safe(m_api.method_get_param_name(m, i)) : "";
+            names.push_back((t ? friendly(t) : "?") + (pn.empty() ? "" : " " + pn));
+            if (!simple_type(t)) callable = false;
+        }
+        json r = member(safe(m_api.method_get_name(m)), friendly(m_api.method_get_return_type(m)), nullptr, "method", callable);
+        r["params"] = names;
         r["static"] = is_static(m);
         r["address"] = util::hex(ptr_at((uintptr_t)m));
         return r;
     }
 
-    static std::string prim(const Field& f)
+    // ---- types and values ---------------------------------------------------
+
+    bool is_enum(void* k) { return m_api.class_is_enum && k && m_api.class_is_enum(k); }
+
+    // A type stored inline (struct, enum, primitive) rather than as a reference.
+    bool value_type(void* t)
     {
-        auto it = kPrim.find(f.tenum);
-        return it == kPrim.end() ? "" : it->second;
+        if (!t) return false;
+        int te = m_api.type_get_type(t);
+        if (kPrim.count(te) || te == T_VALUETYPE) return true;
+        if (te == T_GENERICINST && m_api.class_from_type && m_api.class_is_valuetype) {
+            void* k = m_api.class_from_type(t);
+            return k && m_api.class_is_valuetype(k);
+        }
+        return false;
+    }
+
+    size_t value_size(void* t)
+    {
+        int te = m_api.type_get_type(t);
+        if (size_t s = kPrimSize(te)) return s;
+        if (!value_type(t)) return P;
+        void* k = m_api.class_from_type(t);
+        uint32_t align = 0;
+        int32_t s = k && m_api.class_value_size ? m_api.class_value_size(k, &align) : 0;
+        return s > 0 ? (size_t)s : 0;
+    }
+
+    // The underlying number type of an enum.
+    int enum_base(void* k)
+    {
+        void* bt = m_api.class_enum_basetype ? m_api.class_enum_basetype(k) : nullptr;
+        int te = bt ? m_api.type_get_type(bt) : 0x08;
+        return kPrimSize(te) ? te : 0x08;
+    }
+
+    json enum_literal(const Field& f)
+    {
+        alignas(16) uint8_t buf[16] = {};
+        if (!m_api.field_static_get_value || !guarded([&] { m_api.field_static_get_value(f.f, buf); }).ok) return nullptr;
+        return read_typed((uintptr_t)buf, kPrim.at(f.tenum == T_VALUETYPE ? 0x08 : (kPrim.count(f.tenum) ? f.tenum : 0x08)));
+    }
+
+    // name -> value for every value of an enum.
+    std::vector<std::pair<std::string, int64_t>> enum_values(void* k)
+    {
+        std::vector<std::pair<std::string, int64_t>> out;
+        int bt = enum_base(k);
+        for (auto& f : fields_of(k, false)) {
+            if (!(f.flags & FIELD_LITERAL)) continue;
+            alignas(16) uint8_t buf[16] = {};
+            if (!guarded([&] { m_api.field_static_get_value(f.f, buf); }).ok) continue;
+            json v = read_typed((uintptr_t)buf, kPrim.at(bt));
+            if (v.is_number()) out.push_back({ f.name, v.get<int64_t>() });
+        }
+        return out;
+    }
+
+    // Instance fields of a struct that are plain numbers, with offsets into the unboxed data.
+    std::vector<Field> struct_fields(void* k)
+    {
+        std::vector<Field> out;
+        for (auto& f : fields_of(k, false)) {
+            if (f.is_static) continue;
+            if (!kPrim.count(f.tenum) || f.offset < 2 * P) return {};
+            f.offset -= 2 * P;
+            out.push_back(f);
+        }
+        return out.size() <= 8 ? out : std::vector<Field>{};
     }
 
     json managed_string(uintptr_t s)
     {
         if (!s) return nullptr;
         int32_t len = val_at<int32_t>(s + 2 * P, -1);
-        if (len < 0 || len > 4096) return nullptr;
+        if (len < 0 || len > 1 << 20) return nullptr;
+        len = std::min(len, 4096);
         std::wstring w(len, L'\0');
         if (len && !mem::read(s + 2 * P + 4, w.data(), len * 2)) return nullptr;
         return util::narrow(w);
     }
 
-    json value_at(uintptr_t at, const Field& f)
+    // Shows the value of type t stored at address at. Objects become links (obj: ids).
+    json value_of(void* t, uintptr_t at, const Field* static_field = nullptr)
     {
-        if (auto p = prim(f); !p.empty()) return read_typed(at, p);
-        if (f.tenum == T_STRING) return managed_string(ptr_at(at));
-        if (f.tenum == T_CLASS || f.tenum == T_OBJECT || f.tenum == T_GENERICINST || f.tenum == T_SZARRAY) {
-            uintptr_t v = ptr_at(at);
-            return v ? json(obj_id(v)) : json();
+        alignas(16) uint8_t buf[256] = {};
+        int te = m_api.type_get_type(t);
+        if (static_field) {
+            size_t need_size = value_size(t);
+            if (need_size > sizeof(buf)) return "(too large to show)";
+            if (!guarded([&] { m_api.field_static_get_value(static_field->f, buf); }).ok) return nullptr;
+            at = (uintptr_t)buf;
         }
-        return "@" + util::hex(at);
+        if (auto it = kPrim.find(te); it != kPrim.end()) return read_typed(at, it->second);
+        if (te == T_STRING) return managed_string(ptr_at(at));
+        if (value_type(t)) {
+            void* k = m_api.class_from_type(t);
+            if (is_enum(k)) {
+                json n = read_typed(at, kPrim.at(enum_base(k)));
+                if (!n.is_number()) return nullptr;
+                for (auto& [name, v] : enum_values(k))
+                    if (v == n.get<int64_t>()) return name;
+                return n;
+            }
+            auto fs = struct_fields(k);
+            if (fs.empty()) return "(" + friendly(t) + ")";
+            std::string s;
+            for (auto& f : fs) {
+                json v = read_typed(at + f.offset, kPrim.at(f.tenum));
+                if (!s.empty()) s += ", ";
+                s += v.is_number_float() ? std::format("{:g}", v.get<double>()) : v.dump();
+            }
+            return s;
+        }
+        if (te == T_PTR) return util::hex(ptr_at(at));
+        uintptr_t v = ptr_at(at);
+        return v ? json(obj_id(v)) : json();
     }
 
-    json static_value(const Field& f)
+    bool editable(void* t, int field_flags = 0)
     {
-        alignas(16) uint8_t buf[64] = {};
-        if (f.tenum == T_VALUETYPE) return "(struct)";
-        if (!guarded([&] { m_api.field_static_get_value(f.f, buf); }).ok) return nullptr;
-        return value_at((uintptr_t)buf, f);
+        if (field_flags & FIELD_LITERAL) return false;
+        int te = m_api.type_get_type(t);
+        if (kPrim.count(te) || te == T_STRING) return true;
+        if (te == T_VALUETYPE) {
+            void* k = m_api.class_from_type(t);
+            return is_enum(k) || !struct_fields(k).empty();
+        }
+        return false;
     }
 
-    json instance_value(uintptr_t o, const Field& f) { return value_at(o + f.offset, f); }
+    // Turns a dashboard value into what the runtime stores for type t.
+    // Value types fill buf; reference types return the object pointer in ref.
+    void convert(void* t, const json& v, std::vector<uint8_t>& buf, void*& ref)
+    {
+        int te = m_api.type_get_type(t);
+        ref = nullptr;
+        buf.assign(std::max<size_t>(16, value_size(t)), 0);
+        if (auto it = kPrim.find(te); it != kPrim.end()) {
+            json x = v;
+            if (te == 0x02) x = truthy(v);
+            if (!write_typed((uintptr_t)buf.data(), it->second, x)) throw std::runtime_error("expected a " + it->second);
+            return;
+        }
+        if (te == T_STRING) {
+            if (v.is_null()) return;
+            if (!m_api.string_new) throw std::runtime_error("this game can not make new text");
+            std::string s = v.is_string() ? v.get<std::string>() : v.dump();
+            ref = m_api.string_new(s.c_str());
+            return;
+        }
+        if (value_type(t)) {
+            void* k = m_api.class_from_type(t);
+            if (is_enum(k)) {
+                json n = v;
+                if (v.is_string()) {
+                    std::string s = v.get<std::string>();
+                    n = nullptr;
+                    for (auto& [name, val] : enum_values(k))
+                        if (util::lower(name) == util::lower(s)) n = val;
+                    if (n.is_null()) n = std::stoll(s);
+                }
+                if (!write_typed((uintptr_t)buf.data(), kPrim.at(enum_base(k)), n)) throw std::runtime_error("expected a number or a name");
+                return;
+            }
+            auto fs = struct_fields(k);
+            if (fs.empty()) throw std::runtime_error(friendly(t) + " can not be edited here");
+            std::vector<double> nums;
+            if (v.is_array()) {
+                for (auto& x : v) nums.push_back(x.get<double>());
+            } else {
+                std::string s = v.is_string() ? v.get<std::string>() : v.dump();
+                for (auto& part : util::split(s, ',')) {
+                    std::string p = util::trim(part);
+                    if (!p.empty() && p.front() == '(') p.erase(0, 1);
+                    if (!p.empty() && p.back() == ')') p.pop_back();
+                    if (!p.empty()) nums.push_back(std::stod(p));
+                }
+            }
+            if (nums.size() != fs.size()) throw std::runtime_error(std::format("{} takes {} numbers, like 1, 2, 3", friendly(t), fs.size()));
+            for (size_t i = 0; i < fs.size(); i++) write_typed((uintptr_t)buf.data() + fs[i].offset, kPrim.at(fs[i].tenum), nums[i]);
+            return;
+        }
+        if (v.is_null()) return;
+        if (uintptr_t o = v.is_string() ? obj_from_id(v.get<std::string>()) : 0) {
+            ref = (void*)o;
+            return;
+        }
+        throw std::runtime_error(friendly(t) + " takes an object id (obj:0x...) or null");
+    }
 
-    json call(void* m, uintptr_t obj)
+    static bool truthy(const json& v)
+    {
+        if (v.is_boolean()) return v.get<bool>();
+        if (v.is_number()) return v.get<double>() != 0;
+        if (v.is_string()) {
+            auto s = util::lower(v.get<std::string>());
+            return s == "true" || s == "1" || s == "on" || s == "yes";
+        }
+        return false;
+    }
+
+    bool write_field(const Field& f, uintptr_t o, const json& v)
+    {
+        std::vector<uint8_t> buf;
+        void* ref = nullptr;
+        convert(f.type, v, buf, ref);
+        bool vt = value_type(f.type);
+        if (f.is_static) {
+            if (!m_api.field_static_set_value) return false;
+            void* src = vt ? (void*)buf.data() : (void*)&ref;
+            return guarded([&] { m_api.field_static_set_value(f.f, src); }).ok;
+        }
+        if (!o) return false;
+        uintptr_t at = o + f.offset;
+        if (vt) return mem::write(at, buf.data(), value_size(f.type));
+        // References go through the GC's write barrier when the game has one.
+        if (m_api.gc_wbarrier_set_field) return guarded([&] { m_api.gc_wbarrier_set_field((void*)o, (void**)at, ref); }).ok;
+        return mem::write<uintptr_t>(at, (uintptr_t)ref);
+    }
+
+    // ---- calling game code (main thread) ------------------------------------
+
+    std::string exception_text(void* exc)
+    {
+        if (m_api.format_exception) {
+            char buf[512] = {};
+            if (guarded([&] { m_api.format_exception(exc, buf, sizeof(buf) - 1); }).ok && buf[0]) return buf;
+        }
+        void* k = nullptr;
+        guarded([&] { k = m_api.object_get_class(exc); });
+        return k ? full_name(k) : "a managed exception";
+    }
+
+    void* invoke(void* m, void* obj, void** args)
     {
         void* exc = nullptr;
         void* ret = nullptr;
-        auto g = guarded([&] { ret = m_api.runtime_invoke(m, (void*)obj, nullptr, &exc); });
+        auto g = guarded([&] { ret = m_api.runtime_invoke(m, obj, args, &exc); });
         if (!g.ok) throw std::runtime_error("the call crashed: " + exception_name(g.code));
-        if (exc) throw std::runtime_error("the method threw a managed exception (Unity API calls need the main thread)");
-        if (!ret) return nullptr;
-        void* rk = m_api.object_get_class(ret);
-        std::string rn = rk ? full_name(rk) : "";
-        static const std::map<std::string, std::string> boxed = {
-            { "System.Int32", "int32" }, { "System.Single", "float" }, { "System.Boolean", "bool" }, { "System.Double", "double" },
-            { "System.Int64", "int64" }, { "System.UInt32", "uint32" }, { "System.Byte", "uint8" },
-        };
-        if (auto it = boxed.find(rn); it != boxed.end()) return read_typed((uintptr_t)m_api.object_unbox(ret), it->second);
-        if (rn == "System.String") return managed_string((uintptr_t)ret);
-        return obj_id((uintptr_t)ret);
+        if (exc) {
+            std::string t = exception_text(exc);
+            if (t.find("main thread") != std::string::npos) t += " (Seer could not reach the game's main thread)";
+            throw std::runtime_error("the game threw: " + t);
+        }
+        return ret;
     }
 
-    // UnityEngine.Object.FindObjectsOfType(Type). Unity may refuse off the main thread.
-    std::vector<uintptr_t> instances(void* k, size_t limit)
+    void* invoke_args(void* m, void* obj, const json& list)
+    {
+        uint32_t pc = m_api.method_get_param_count(m);
+        if (list.size() != pc) throw std::runtime_error(std::format("{} takes {} arguments", safe(m_api.method_get_name(m)), pc));
+        Args a;
+        a.bufs.resize(pc);
+        for (uint32_t i = 0; i < pc; i++) {
+            void* t = m_api.method_get_param ? m_api.method_get_param(m, i) : nullptr;
+            if (!t) throw std::runtime_error("this game does not say what the arguments are");
+            void* ref = nullptr;
+            convert(t, list[i], a.bufs[i], ref);
+            a.ptrs.push_back(value_type(t) ? (void*)a.bufs[i].data() : ref);
+        }
+        return invoke(m, obj, pc ? a.ptrs.data() : nullptr);
+    }
+
+    // What a call returned, for the dashboard.
+    json returned(void* m, void* r)
+    {
+        void* rt = m_api.method_get_return_type(m);
+        if (!rt || m_api.type_get_type(rt) == T_VOID || !r) return nullptr;
+        if (value_type(rt)) return value_of(rt, (uintptr_t)m_api.object_unbox(r));
+        if (m_api.type_get_type(rt) == T_STRING) return managed_string((uintptr_t)r);
+        uintptr_t slot = (uintptr_t)r;
+        return value_of(rt, (uintptr_t)&slot);
+    }
+
+    // A getter's value. Returns {value} or {error}.
+    json prop_value(const Prop& p, uintptr_t o)
+    {
+        try {
+            void* r = invoke(p.get, p.is_static ? nullptr : (void*)o, nullptr);
+            return returned(p.get, r);
+        } catch (const std::exception& e) {
+            return std::string("(error: ") + e.what() + ")";
+        }
+    }
+
+    // ---- Unity objects (main thread) ----------------------------------------
+
+    void* unity_class(const std::string& name)
+    {
+        if (auto it = m_unity.find(name); it != m_unity.end()) return it->second;
+        void* hit = nullptr;
+        for (void* img : m_images) {
+            std::string n = safe(m_api.image_get_name(img));
+            if (n.rfind("UnityEngine", 0) != 0) continue;
+            if ((hit = m_api.class_from_name(img, "UnityEngine", name.c_str()))) break;
+        }
+        m_unity[name] = hit;
+        return hit;
+    }
+
+    void* class_of(uintptr_t o)
+    {
+        void* k = nullptr;
+        if (!o || !guarded([&] { k = m_api.object_get_class((void*)o); }).ok || !k) throw std::runtime_error("this object is gone");
+        // A freed object can point anywhere. A real class has a readable name.
+        std::string n;
+        if (!guarded([&] { n = safe(m_api.class_get_name(k)); }).ok || n.empty()) throw std::runtime_error("this object is gone");
+        return k;
+    }
+
+    bool is_a(void* k, void* base)
+    {
+        if (!base) return false;
+        for (void* c = k; c; c = m_api.class_get_parent(c))
+            if (c == base) return true;
+        return false;
+    }
+
+    // Calls a method with no arguments that returns an object.
+    void* call_obj(void* k, const char* name, void* obj)
+    {
+        void* m = k ? find_method(k, name, 0) : nullptr;
+        return m ? invoke(m, obj, nullptr) : nullptr;
+    }
+
+    std::string obj_name(void* o)
+    {
+        void* m = unity_class("Object") ? find_method(unity_class("Object"), "get_name", 0) : nullptr;
+        if (!m) return "";
+        try {
+            json s = managed_string((uintptr_t)invoke(m, o, nullptr));
+            return s.is_string() ? s.get<std::string>() : "";
+        } catch (const std::exception&) {
+            return "";
+        }
+    }
+
+    std::string obj_title(uintptr_t o)
+    {
+        void* k = class_of(o);
+        std::string cn = class_label(k);
+        if (!is_a(k, unity_class("Object"))) return cn;
+        std::string n = obj_name((void*)o);
+        return n.empty() ? cn : n + " (" + cn + ")";
+    }
+
+    json go_bool(uintptr_t go, const char* getter)
+    {
+        void* m = find_method(unity_class("GameObject"), getter, 0);
+        if (!m) return nullptr;
+        void* r = invoke(m, (void*)go, nullptr);
+        return r ? json(val_at<uint8_t>((uintptr_t)m_api.object_unbox(r)) != 0) : json();
+    }
+
+    std::vector<void*> children_of(void* tr)
+    {
+        std::vector<void*> out;
+        void* tk = unity_class("Transform");
+        if (!tr || !tk) return out;
+        void* cnt = find_method(tk, "get_childCount", 0);
+        void* get = find_method(tk, "GetChild", 1);
+        if (!cnt || !get) return out;
+        void* r = invoke(cnt, tr, nullptr);
+        int n = r ? val_at<int32_t>((uintptr_t)m_api.object_unbox(r)) : 0;
+        for (int i = 0; i < n && i < 5000; i++) {
+            int32_t idx = i;
+            void* args[1] = { &idx };
+            if (void* c = invoke(get, tr, args)) out.push_back(c);
+        }
+        return out;
+    }
+
+    json go_node(void* go)
+    {
+        void* tr = call_obj(unity_class("GameObject"), "get_transform", go);
+        int kids = 0;
+        if (void* cnt = tr ? find_method(unity_class("Transform"), "get_childCount", 0) : nullptr)
+            if (void* r = invoke(cnt, tr, nullptr)) kids = val_at<int32_t>((uintptr_t)m_api.object_unbox(r));
+        json active = go_bool((uintptr_t)go, "get_activeSelf");
+        return node(obj_id((uintptr_t)go), obj_name(go), "GameObject", kids, "", active.is_boolean() ? active.get<bool>() : true);
+    }
+
+    // Live objects of class k: FindObjectsOfType(Type), or FindObjectsByType on newer Unity.
+    std::vector<uintptr_t> instances(void* k, size_t limit, bool include_inactive = false)
     {
         std::vector<uintptr_t> out;
-        void* uo = nullptr;
-        for (void* img : m_images)
-            if (safe(m_api.image_get_name(img)).find("UnityEngine.CoreModule") != std::string::npos)
-                uo = m_api.class_from_name(img, "UnityEngine", "Object");
+        void* uo = unity_class("Object");
         if (!uo) throw std::runtime_error("UnityEngine.CoreModule not found");
-        void* find = nullptr;
-        for (void* m : methods_of(uo))
-            if (safe(m_api.method_get_name(m)) == "FindObjectsOfType" && m_api.method_get_param_count(m) == 1) find = m;
-        if (!find) throw std::runtime_error("FindObjectsOfType not found");
+        if (!is_a(k, uo)) throw std::runtime_error(class_label(k) + " is not a Unity object, so it can not be listed");
+        if (!m_api.type_get_object || !m_api.class_get_type) throw std::runtime_error("this game does not offer type objects");
         void* type_obj = m_api.type_get_object(m_api.class_get_type(k));
-        void* args[1] = { type_obj };
-        void* exc = nullptr;
         void* arr = nullptr;
-        auto g = guarded([&] { arr = m_api.runtime_invoke(find, nullptr, args, &exc); });
-        if (!g.ok) throw std::runtime_error("FindObjectsOfType crashed");
-        if (exc) throw std::runtime_error("Unity refused: it only allows this on the main thread");
+        uint8_t inactive = include_inactive ? 1 : 0;
+        int32_t sort_none = 0;
+        if (void* m = include_inactive ? find_method(uo, "FindObjectsOfType", 2) : nullptr) {
+            void* args[2] = { type_obj, &inactive };
+            arr = invoke(m, nullptr, args);
+        } else if (void* m1 = find_method(uo, "FindObjectsOfType", 1)) {
+            void* args[1] = { type_obj };
+            arr = invoke(m1, nullptr, args);
+        } else if (void* m2 = find_method(uo, "FindObjectsByType", 2)) {
+            void* args[2] = { type_obj, &sort_none };
+            arr = invoke(m2, nullptr, args);
+        } else {
+            throw std::runtime_error("FindObjectsOfType is not in this game");
+        }
         if (!arr) return out;
         uintptr_t a = (uintptr_t)arr;
-        size_t n = static_cast<size_t>(val_at<uintptr_t>(a + 3 * P));  // klass, monitor, bounds, max_length
+        size_t n = m_api.array_length ? m_api.array_length(arr) : static_cast<size_t>(val_at<uintptr_t>(a + 3 * P));  // klass, monitor, bounds, max_length
         for (size_t i = 0; i < n && i < limit; i++)
             if (uintptr_t o = ptr_at(a + 4 * P + i * P)) out.push_back(o);
         return out;
     }
+
+    // Root objects of every loaded scene. Kept for a second because the tree asks often.
+    std::vector<void*> scene_roots()
+    {
+        auto now = std::chrono::steady_clock::now();
+        if (now - m_roots_at < std::chrono::seconds(1)) return m_roots;
+        std::vector<void*> roots;
+        void* tk = unity_class("Transform");
+        if (!tk) throw std::runtime_error("UnityEngine.Transform not found");
+        void* parent = find_method(tk, "get_parent", 0);
+        void* go_of = unity_class("Component") ? find_method(unity_class("Component"), "get_gameObject", 0) : nullptr;
+        if (!parent || !go_of) throw std::runtime_error("Transform.parent is not in this game");
+        for (uintptr_t t : instances(tk, 200000, true)) {
+            if (invoke(parent, (void*)t, nullptr)) continue;
+            if (void* go = invoke(go_of, (void*)t, nullptr)) roots.push_back(go);
+            if (roots.size() >= 3000) break;
+        }
+        std::vector<std::pair<std::string, void*>> named;
+        for (void* go : roots) named.push_back({ util::lower(obj_name(go)), go });
+        std::stable_sort(named.begin(), named.end(), [](auto& a, auto& b) { return a.first < b.first; });
+        m_roots.clear();
+        for (auto& [n, go] : named) m_roots.push_back(go);
+        m_roots_at = now;
+        return m_roots;
+    }
+
+    // How an object reference reads in the dashboard: "Name (Class)" for Unity objects,
+    // "List<Item> (12)" for collections, else the class name. The row links to the object.
+    json describe_obj(uintptr_t o)
+    {
+        void* k = nullptr;
+        if (!guarded([&] { k = m_api.object_get_class((void*)o); }).ok || !k) return "(gone)";
+        if (is_a(k, unity_class("Object"))) return alive(o) ? obj_title(o) : "(destroyed)";
+        std::string tn = class_label(k);
+        if (tn.size() > 2 && tn.substr(tn.size() - 2) == "[]") {
+            size_t n = m_api.array_length ? m_api.array_length((void*)o) : (size_t)val_at<uintptr_t>(o + 3 * P);
+            return std::format("{} ({})", tn, n);
+        }
+        if (auto f = field_named(k, "_size"); f && f->tenum == 0x08 && !f->is_static) return std::format("{} ({})", friendly(m_api.class_get_type(k)), val_at<int32_t>(o + f->offset));
+        return m_api.class_get_type ? friendly(m_api.class_get_type(k)) : tn;
+    }
+
+    json linkify(json r)
+    {
+        json v = r["value"];
+        if (v.is_string() && v.get<std::string>().rfind("obj:", 0) == 0) {
+            r["kind"] = "link";
+            r["link"] = v;
+            r["value"] = describe_obj(obj_from_id(v.get<std::string>()));
+        }
+        return r;
+    }
+
+    json link_row(const std::string& name, const std::string& type, uintptr_t o)
+    {
+        json r = member(name, type, describe_obj(o));
+        r["kind"] = "link";
+        r["link"] = obj_id(o);
+        return r;
+    }
+
+    // ---- pages (main thread) ------------------------------------------------
+
+    json field_row(const Field& f, uintptr_t o)
+    {
+        json v = o ? value_of(f.type, o + f.offset) : value_of(f.type, 0, &f);
+        json r = member(f.name, f.type_name, v, "field", editable(f.type, f.flags) && !(f.flags & FIELD_INITONLY && f.is_static));
+        if (!o && f.is_static) r["static"] = true;
+        if (o) {
+            r["offset"] = util::hex(f.offset);
+            r["address"] = util::hex(o + f.offset);
+        }
+        return linkify(r);
+    }
+
+    json prop_row(const Prop& p, uintptr_t o)
+    {
+        json v = p.get ? prop_value(p, o) : json("(set only)");
+        json r = member(p.name, friendly(p.type), v, "field", p.set && editable(p.type));
+        r["property"] = true;
+        if (p.is_static) r["static"] = true;
+        return linkify(r);
+    }
+
+    json members_of(void* k, uintptr_t o, bool statics)
+    {
+        json rows = json::array();
+        std::set<std::string> seen;
+        for (void* c = k; c && rows.size() < 400; c = statics ? nullptr : m_api.class_get_parent(c)) {
+            if (c != k && engine_class(c)) break;
+            for (auto& f : fields_of(c, false)) {
+                if (f.is_static != statics || f.name.find('<') != std::string::npos || !seen.insert(f.name).second) continue;
+                rows.push_back(field_row(f, statics ? 0 : o));
+            }
+        }
+        for (auto& p : props_of(k, false)) {
+            if (p.is_static != statics || kSkipProps.count(p.name) || !seen.insert(p.name).second) continue;
+            rows.push_back(prop_row(p, o));
+            if (rows.size() >= 500) break;
+        }
+        return rows;
+    }
+
+    json method_rows(void* k, bool statics)
+    {
+        json rows = json::array();
+        for (void* c = k; c; c = m_api.class_get_parent(c)) {
+            if (c != k && (statics || engine_class(c))) break;
+            for (void* m : methods_of(c)) {
+                uint32_t iflags = 0;
+                uint32_t mf = m_api.method_get_flags(m, &iflags);
+                if (((mf & METHOD_STATIC) != 0) != statics || (mf & METHOD_SPECIAL) || safe(m_api.method_get_name(m)).find('<') != std::string::npos) continue;
+                rows.push_back(method_row(m));
+            }
+        }
+        return rows;
+    }
+
+    json class_page(void* k)
+    {
+        json sections = json::array();
+        if (is_a(k, unity_class("Object"))) {
+            json rows = json::array();
+            try {
+                for (uintptr_t x : instances(k, 100)) rows.push_back(link_row(obj_title(x), "instance", x));
+            } catch (const std::exception& e) {
+                rows.push_back(member("(none)", "", e.what()));
+            }
+            sections.push_back(section("Live instances", rows));
+        }
+        sections.push_back(section("Static fields", members_of(k, 0, true)));
+        json layout = json::array();
+        for (auto& f : fields_of(k)) {
+            if (f.is_static || f.name.find('<') != std::string::npos) continue;
+            json r = member(f.name, f.type_name, nullptr);
+            r["offset"] = util::hex(f.offset);
+            layout.push_back(r);
+        }
+        sections.push_back(section("Instance fields", layout));
+        sections.push_back(section("Static methods", method_rows(k, true)));
+        sections.push_back(section("Methods", method_rows(k, false)));
+        json out = { { "title", full_name(k) }, { "type", "class" }, { "address", util::hex((uintptr_t)k) }, { "sections", sections } };
+        if (is_enum(k)) {
+            json vals = json::array();
+            for (auto& [n, v] : enum_values(k)) vals.push_back(member(n, "value", v));
+            out["sections"] = json::array({ section("Values", vals) });
+        }
+        return out;
+    }
+
+    json object_page(uintptr_t o)
+    {
+        void* k = class_of(o);
+        json sections = json::array();
+        void* goc = unity_class("GameObject");
+        if (goc && is_a(k, goc)) {
+            void* oc = unity_class("Object");
+            json info = json::array();
+            info.push_back(member("name", "String", obj_name((void*)o), "field", oc && find_method(oc, "set_name", 1)));
+            info.push_back(member("active", "Boolean", go_bool(o, "get_activeSelf"), "field", find_method(goc, "SetActive", 1) != nullptr));
+            if (void* m = find_method(goc, "get_layer", 0)) {
+                void* r = invoke(m, (void*)o, nullptr);
+                info.push_back(member("layer", "Int32", r ? json(val_at<int32_t>((uintptr_t)m_api.object_unbox(r))) : json(), "field", find_method(goc, "set_layer", 1) != nullptr));
+            }
+            if (void* m = find_method(goc, "get_tag", 0)) {
+                json tag;
+                try { tag = managed_string((uintptr_t)invoke(m, (void*)o, nullptr)); } catch (const std::exception&) {}
+                info.push_back(member("tag", "String", tag));
+            }
+            sections.push_back(section("GameObject", info));
+            void* tr = call_obj(goc, "get_transform", (void*)o);
+            if (tr) {
+                json tf = json::array();
+                void* tk = class_of((uintptr_t)tr);
+                for (const char* p : { "position", "localPosition", "localEulerAngles", "localScale" })
+                    if (auto pr = prop_named(tk, p)) tf.push_back(member(p, "Vector3", prop_value(*pr, (uintptr_t)tr), "field", pr->set != nullptr));
+                sections.push_back(section("Transform", tf));
+            }
+            json comps = json::array();
+            if (void* gc = find_method(goc, "GetComponents", 1); gc && unity_class("Component") && m_api.type_get_object) {
+                void* t = m_api.type_get_object(m_api.class_get_type(unity_class("Component")));
+                void* args[1] = { t };
+                if (void* arr = invoke(gc, (void*)o, args)) {
+                    size_t n = m_api.array_length ? m_api.array_length(arr) : (size_t)val_at<uintptr_t>((uintptr_t)arr + 3 * P);
+                    for (size_t i = 0; i < n && i < 200; i++)
+                        if (uintptr_t c = ptr_at((uintptr_t)arr + 4 * P + i * P)) comps.push_back(link_row(class_label(class_of(c)), "component", c));
+                }
+            } else {
+                comps.push_back(member("(not available)", "", "GetComponents is not in this game. Open a component from its class page instead."));
+            }
+            sections.push_back(section("Components", comps));
+            json kids = json::array();
+            for (void* c : children_of(tr))
+                if (void* cg = call_obj(unity_class("Component"), "get_gameObject", c)) kids.push_back(link_row(obj_name(cg), "GameObject", (uintptr_t)cg));
+            sections.push_back(section("Children", kids));
+            return { { "title", obj_name((void*)o) }, { "type", "GameObject" }, { "address", obj_id(o) }, { "sections", sections } };
+        }
+        json fields = members_of(k, o, false);
+        if (void* cc = unity_class("Component"); cc && is_a(k, cc))
+            if (void* go = call_obj(cc, "get_gameObject", (void*)o)) fields.insert(fields.begin(), link_row("gameObject", "GameObject", (uintptr_t)go));
+        // Arrays list their items.
+        std::string tn = full_name(k);
+        if (tn.size() > 2 && tn.substr(tn.size() - 2) == "[]" && m_api.class_get_element_class && m_api.class_get_type) {
+            void* ek = m_api.class_get_element_class(k);
+            void* et = ek ? m_api.class_get_type(ek) : nullptr;
+            size_t esize = et ? (value_type(et) ? value_size(et) : P) : 0;
+            json items = json::array();
+            size_t n = m_api.array_length ? m_api.array_length((void*)o) : (size_t)val_at<uintptr_t>(o + 3 * P);
+            for (size_t i = 0; et && esize && i < n && i < 200; i++) {
+                json v = value_of(et, o + 4 * P + i * esize);
+                items.push_back(linkify(member("[" + std::to_string(i) + "]", friendly(et), v)));
+            }
+            sections.push_back(section(std::format("Items ({})", n), items));
+        }
+        sections.push_back(section("Fields", fields));
+        sections.push_back(section("Methods", method_rows(k, false)));
+        return { { "title", obj_title(o) }, { "type", full_name(k) }, { "address", util::hex(o) }, { "sections", sections } };
+    }
+
+    json set_member(void* k, uintptr_t o, const std::string& name, const json& v)
+    {
+        if (auto f = field_named(k, name)) {
+            if (f->flags & FIELD_LITERAL) throw std::runtime_error(name + " is a constant");
+            if (!f->is_static && !o) throw std::runtime_error("open a live object to change " + name);
+            if (!write_field(*f, f->is_static ? 0 : o, v)) throw std::runtime_error("the write failed");
+            return { { "value", f->is_static ? value_of(f->type, 0, &*f) : value_of(f->type, o + f->offset) } };
+        }
+        if (auto p = prop_named(k, name)) {
+            if (!p->set) throw std::runtime_error(name + " can only be read");
+            if (!p->is_static && !o) throw std::runtime_error("open a live object to change " + name);
+            invoke_args(p->set, p->is_static ? nullptr : (void*)o, json::array({ v }));
+            return { { "value", p->get ? prop_value(*p, o) : json() } };
+        }
+        // Unity strips property records it thinks are unused, but the setter may still be there.
+        if (void* sm = find_method(k, "set_" + name, 1)) {
+            if (!is_static(sm) && !o) throw std::runtime_error("open a live object to change " + name);
+            invoke_args(sm, is_static(sm) ? nullptr : (void*)o, json::array({ v }));
+            void* gm = find_method(k, "get_" + name, 0);
+            return { { "value", gm ? returned(gm, invoke(gm, is_static(gm) ? nullptr : (void*)o, nullptr)) : json() } };
+        }
+        throw std::runtime_error("no editable member named " + name);
+    }
+
+    // ---- features -----------------------------------------------------------
 
     static json expand(const json& ref) { return expand_binding(ref, "unity"); }
 
@@ -598,53 +1764,167 @@ private:
     {
         load_images();
         std::string asmn = b.value("assembly", ""), ns = b.value("ns", ""), cn = b.value("class", "");
+        // Nested classes are saved as Outer.Inner.
+        std::string leaf = cn.substr(cn.rfind('.') == std::string::npos ? 0 : cn.rfind('.') + 1);
         for (void* img : m_images) {
             std::string in = safe(m_api.image_get_name(img));
             if (!asmn.empty() && in != asmn && in != asmn + ".dll") continue;
             if (void* k = m_api.class_from_name(img, ns.c_str(), cn.c_str())) return k;
+            if (leaf != cn)
+                for (void* k : classes_of(img))
+                    if (safe(m_api.class_get_name(k)) == leaf && class_label(k) == cn && safe(m_api.class_get_namespace(k)) == ns) return k;
         }
         return nullptr;
     }
 
-    std::optional<Field> field_for(const json& ref)
-    {
-        void* k = find_class(ref);
-        if (!k) return std::nullopt;
-        for (auto& f : fields_of(k))
-            if (f.name == ref.value("field", "")) return f;
-        return std::nullopt;
-    }
-
-    void* method_for(const json& ref)
+    void* method_for(const json& ref, int argc)
     {
         void* k = find_class(ref);
         if (!k) return nullptr;
-        for (void* m : methods_of(k))
-            if (safe(m_api.method_get_name(m)) == ref.value("method", "") &&
-                (!ref.contains("params") || (int)m_api.method_get_param_count(m) == ref.value("params", 0)))
-                return m;
-        return nullptr;
+        std::string name = ref.value("method", "");
+        if (ref.contains("params")) {
+            if (void* m = find_method(k, name, ref.value("params", 0))) return m;
+        }
+        if (argc >= 0)
+            if (void* m = find_method(k, name, argc)) return m;
+        return find_method(k, name, -1);
     }
 
-    uintptr_t instance_for(const json& ref)
+    // A field read or write that needs no game code: static, or an instance we already know.
+    std::optional<std::pair<Field, uintptr_t>> fast_field(const json& ref)
+    {
+        if (!ref.contains("field")) return std::nullopt;
+        void* k = find_class(ref);
+        if (!k) return std::nullopt;
+        auto f = field_named(k, ref.value("field", ""));
+        if (!f) return std::nullopt;
+        if (f->is_static) return std::make_pair(*f, (uintptr_t)0);
+        if (ref.contains("address")) return std::make_pair(*f, (uintptr_t)jnum(ref, "address", 0));
+        auto it = m_inst_cache.find(k);
+        if (it == m_inst_cache.end()) return std::nullopt;
+        void* kk = nullptr;
+        if (!guarded([&] { kk = m_api.object_get_class((void*)it->second); }).ok || kk != k) {
+            m_inst_cache.erase(it);
+            return std::nullopt;
+        }
+        return std::make_pair(*f, it->second);
+    }
+
+    json read_ref_main(const json& ref)
+    {
+        void* k = find_class(ref);
+        if (!k) return nullptr;
+        if (ref.contains("property")) {
+            auto p = prop_named(k, ref.value("property", ""));
+            if (!p || !p->get) return nullptr;
+            uintptr_t o = p->is_static ? 0 : instance_for(ref, k);
+            if (!p->is_static && !o) return nullptr;
+            void* r = invoke(p->get, (void*)o, nullptr);
+            return returned(p->get, r);
+        }
+        auto f = field_named(k, ref.value("field", ""));
+        if (!f) return nullptr;
+        if (f->is_static) return value_of(f->type, 0, &*f);
+        uintptr_t o = instance_for(ref, k);
+        return o ? value_of(f->type, o + f->offset) : json();
+    }
+
+    uintptr_t instance_for(const json& ref, void* k)
     {
         if (ref.contains("address")) return (uintptr_t)jnum(ref, "address", 0);
-        void* k = find_class(ref);
-        if (!k) return 0;
-        std::string key = full_name(k);
-        if (auto it = m_inst_cache.find(key); it != m_inst_cache.end()) {
-            void* kk = nullptr;
-            if (guarded([&] { kk = m_api.object_get_class((void*)it->second); }).ok && kk == k) return it->second;
-            m_inst_cache.erase(it);
+        return find_instance(k, true);
+    }
+
+    // Static fields in the game's own classes that hold an object, by the field's class.
+    // Built once: the game's classes do not change while it runs.
+    std::unordered_map<void*, std::vector<void*>> m_holders;
+    bool m_holders_built = false;
+
+    void build_holders()
+    {
+        if (m_holders_built) return;
+        m_holders_built = true;
+        size_t n = 0;
+        for (size_t i : image_order()) {
+            if (engine_image(safe(m_api.image_get_name(m_images[i])))) continue;
+            for (void* c : classes_of(m_images[i])) {
+                if (++n > 20000) return;
+                if (safe(m_api.class_get_name(c)).find('`') != std::string::npos) continue;  // open generics have no static storage
+                void* it = nullptr;
+                while (void* f = m_api.class_get_fields(c, &it)) {
+                    int fl = m_api.field_get_flags(f);
+                    if (!(fl & FIELD_STATIC) || (fl & FIELD_LITERAL)) continue;
+                    void* t = m_api.field_get_type(f);
+                    if (m_api.type_get_type(t) != T_CLASS || !m_api.class_from_type) continue;
+                    if (void* fk = m_api.class_from_type(t)) m_holders[fk].push_back(f);
+                }
+            }
         }
-        try {
-            auto list = instances(k, 1);
-            if (list.empty()) return 0;
-            m_inst_cache[key] = list[0];
-            return list[0];
-        } catch (const std::exception&) {
-            return 0;
+    }
+
+    // The object in a static field, if it is a live k.
+    uintptr_t static_object(void* f, void* k)
+    {
+        uintptr_t v = 0;
+        if (!m_api.field_static_get_value || !guarded([&] { m_api.field_static_get_value(f, &v); }).ok || !v) return 0;
+        void* vk = nullptr;
+        if (!guarded([&] { vk = m_api.object_get_class((void*)v); }).ok || !vk || !is_a(vk, k)) return 0;
+        return alive(v) ? v : 0;
+    }
+
+    // A destroyed Unity object stays in memory until collected. Its native pointer is then null.
+    bool alive(uintptr_t o)
+    {
+        void* uo = unity_class("Object");
+        void* k = nullptr;
+        if (!uo || !guarded([&] { k = m_api.object_get_class((void*)o); }).ok || !k || !is_a(k, uo)) return true;
+        return ptr_at(o + 2 * P) != 0;  // UnityEngine.Object.m_CachedPtr
+    }
+
+    // Where a game keeps its one live object of a class: a singleton field or property
+    // on the class or its bases, Unity's object list, or a static field in another game class.
+    uintptr_t find_instance(void* k, bool use_cache)
+    {
+        if (use_cache)
+            if (auto it = m_inst_cache.find(k); it != m_inst_cache.end()) {
+                void* kk = nullptr;
+                if (guarded([&] { kk = m_api.object_get_class((void*)it->second); }).ok && kk == k && alive(it->second)) return it->second;
+                m_inst_cache.erase(it);
+            }
+        uintptr_t hit = 0;
+        // Could a field or property of type t hold a k?
+        auto may_hold = [&](void* t) {
+            if (!t || m_api.type_get_type(t) != T_CLASS || !m_api.class_from_type) return false;
+            void* fk = m_api.class_from_type(t);
+            return fk && is_a(k, fk);
+        };
+        for (auto& f : fields_of(k))
+            if (f.is_static && !(f.flags & FIELD_LITERAL) && may_hold(f.type) && (hit = static_object(f.f, k))) break;
+        if (!hit)
+            for (auto& p : props_of(k, false))
+                if (p.is_static && p.get && may_hold(p.type)) {
+                    try {
+                        if (void* r = invoke(p.get, nullptr, nullptr)) {
+                            void* rk = m_api.object_get_class(r);
+                            if (rk && is_a(rk, k) && alive((uintptr_t)r)) { hit = (uintptr_t)r; break; }
+                        }
+                    } catch (const std::exception&) {}
+                }
+        if (!hit && is_a(k, unity_class("Object"))) {
+            try {
+                auto list = instances(k, 1);
+                if (!list.empty()) hit = list[0];
+            } catch (const std::exception&) {}
         }
+        if (!hit) {
+            build_holders();
+            for (void* c = k; c && !hit; c = m_api.class_get_parent(c))
+                if (auto it = m_holders.find(c); it != m_holders.end())
+                    for (void* f : it->second)
+                        if ((hit = static_object(f, k))) break;
+        }
+        if (hit) m_inst_cache[k] = hit;
+        return hit;
     }
 
     void bind(const std::string& name, const json& b)
@@ -660,34 +1940,35 @@ private:
             return;
         }
         json entry = b;
-        bool is_field = b.contains("field");
-        std::string want = b.value(is_field ? "field" : "method", "");
+        std::string kind = b.contains("field") ? "field" : b.contains("property") ? "property" : "method";
+        std::string want = b.value(kind, "");
         std::vector<std::string> names;
         std::optional<Field> hitf;
+        std::optional<Prop> hitp;
         void* hitm = nullptr;
-        if (is_field) {
-            for (auto& f : fields_of(k)) {
-                if (f.name == want) hitf = f;
-                if (b.value("type", "").empty() || prim(f) == b.value("type", "") || f.type == b.value("type", "")) names.push_back(f.name);
-            }
+        auto lookup = [&](const std::string& n) {
+            if (kind == "field") hitf = field_named(k, n);
+            else if (kind == "property") hitp = prop_named(k, n);
+            else hitm = find_method(k, n, b.contains("params") ? b.value("params", 0) : -1);
+        };
+        lookup(want);
+        if (kind == "field") {
+            for (auto& f : fields_of(k))
+                if (b.value("type", "").empty() || f.type_name == b.value("type", "") || prim_name(f) == b.value("type", "")) names.push_back(f.name);
+        } else if (kind == "property") {
+            for (auto& p : props_of(k, false)) names.push_back(p.name);
         } else {
-            for (void* m : methods_of(k)) {
-                std::string n = safe(m_api.method_get_name(m));
-                if (n == want) hitm = m;
-                names.push_back(n);
-            }
+            for (void* m : methods_of(k)) names.push_back(safe(m_api.method_get_name(m)));
         }
-        if (hitf || hitm) {
+        if (hitf || hitp || hitm) {
             t.status = targets::Status::Ok;
             t.via = "il2cpp metadata";
         } else if (std::string guess = closest(want, names); !guess.empty()) {
             t.status = targets::policy() == targets::Policy::Auto ? targets::Status::Healed : targets::Status::Pending;
             t.reason = "renamed: " + want + " -> " + guess;
             t.via = "closest name";
-            entry[is_field ? "field" : "method"] = guess;
-            json tmp = entry;
-            if (is_field) hitf = field_for(tmp);
-            else hitm = method_for(tmp);
+            entry[kind] = guess;
+            lookup(guess);
             targets::Candidate c;
             c.note = t.reason;
             c.votes = 1;
@@ -698,17 +1979,24 @@ private:
         }
         auto base = scan::module("GameAssembly.dll");
         if (hitf) {
-            t.extra = { { "offset", util::hex(hitf->offset) }, { "type", hitf->type }, { "static", hitf->is_static } };
+            t.extra = { { "offset", util::hex(hitf->offset) }, { "type", hitf->type_name }, { "static", hitf->is_static } };
             t.rva = static_cast<uint32_t>(hitf->offset);
         }
+        if (hitp) t.extra = { { "type", friendly(hitp->type) }, { "static", hitp->is_static } };
         if (hitm) {
             uintptr_t code = ptr_at((uintptr_t)hitm);
             t.address = code;
             t.rva = base && code > base->base ? static_cast<uint32_t>(code - base->base) : 0;
             t.extra = { { "params", m_api.method_get_param_count(hitm) } };
         }
-        if (t.status != targets::Status::Pending && (hitf || hitm)) t.extra["entry"] = entry;
+        if (t.status != targets::Status::Pending && (hitf || hitp || hitm)) t.extra["entry"] = entry;
         targets::report(t);
+    }
+
+    static std::string prim_name(const Field& f)
+    {
+        auto it = kPrim.find(f.tenum);
+        return it == kPrim.end() ? "" : it->second;
     }
 };
 
