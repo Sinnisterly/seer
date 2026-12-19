@@ -17,27 +17,29 @@ const unityType: Record<string, string> = { Single: "float", Double: "double", I
 const ueType: Record<string, string> = { FloatProperty: "float", DoubleProperty: "double", IntProperty: "int32", UInt32Property: "uint32", Int64Property: "int64", ByteProperty: "uint8", BoolProperty: "bool", Int16Property: "int16" };
 
 export function valueTypeOf(engine: EngineId, type: string) {
-  if (engine === "unity") return unityType[type] ?? "float";
+  if (engine === "unity" || engine === "dotnet") return unityType[type] ?? "float";
   if (engine === "unreal") return ueType[type] ?? "float";
   return ["float", "double", "int32", "uint32", "int64", "int16", "int8", "uint8", "bool"].includes(type) ? type : "float";
 }
 
 export function pickMember(engine: EngineId, insp: Inspection, m: Member): Picked | null {
-  if (engine === "unity") {
-    const full = insp.type.includes(".") || insp.type === insp.type.trim() ? insp.type : insp.type;
+  // Unity and .NET games share the C# bridge, so their refs look the same.
+  if (engine === "unity" || engine === "dotnet") {
+    // A class page (statics) has type "class" and the class name as its title.
+    const full = insp.type === "class" ? insp.title : insp.type;
     const dot = full.lastIndexOf(".");
     const cls = dot > 0 ? full.slice(dot + 1) : full;
     const ns = dot > 0 ? full.slice(0, dot) : "";
-    if (cls === "GameObject" || cls === "class") return null;
+    if (cls === "GameObject" || cls === "class" || cls === "Assembly" || cls === "Scene") return null;
     const kind = m.kind === "method" ? "method" : m.property ? "property" : "field";
     const entry: Record<string, Json> = { ns, class: cls, [kind]: m.name };
     if (kind !== "method") entry.type = m.type;
     if (kind === "method") entry.params = Array.isArray(m.params) ? m.params.length : 0;
     return {
-      engine, label: `${cls}.${m.name}`, ref: { engine: "unity", ...entry, instance: m.static ? "static" : "first" },
+      engine, label: `${cls}.${m.name}`, ref: { engine, ...entry, instance: m.static || insp.type === "class" ? "static" : "first" },
       valueType: valueTypeOf(engine, m.type), value: m.value, isMethod: kind === "method",
       boolArg: kind === "method" && Array.isArray(m.params) && m.params.length === 1 && /bool/i.test(String(m.params[0])),
-      pin: { section: "unity", name: `${cls}.${m.name}`, entry },
+      pin: { section: engine, name: `${cls}.${m.name}`, entry },
     };
   }
   if (engine === "unreal") {

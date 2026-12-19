@@ -2,6 +2,7 @@
 """Checks a built proxy DLL before you ship it.
 
   python tools/verify_pe.py build/win64-native/out/version.dll [--proxy version]
+  python tools/verify_pe.py build/win64-universal/out/version.dll --proxy any
 
 Checks:
   - every export of the real system DLL is present (from runtime/proxy/exports/<proxy>.txt)
@@ -35,10 +36,17 @@ API = [
 ]
 
 
+ANY = ["version", "winmm", "dinput8", "dxgi", "d3d9"]
+
+
 def expected_exports(proxy: str) -> list[str]:
-    path = ROOT / "runtime" / "proxy" / "exports" / f"{proxy}.txt"
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return [ln.strip() for ln in lines if ln.strip() and not ln.startswith("#")]
+    # "any": the universal build carries every proxy's exports.
+    out: list[str] = []
+    for name in ANY if proxy == "any" else [proxy]:
+        path = ROOT / "runtime" / "proxy" / "exports" / f"{name}.txt"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        out += [ln.strip() for ln in lines if ln.strip() and not ln.startswith("#") and ln.strip() not in out]
+    return out
 
 
 def resources(pe: pefile.PE) -> dict[str, bytes]:
@@ -59,7 +67,7 @@ def resources(pe: pefile.PE) -> dict[str, bytes]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("dll")
-    ap.add_argument("--proxy", help="proxy name; defaults to the DLL file name")
+    ap.add_argument("--proxy", help="proxy name, or any for the universal build; defaults to the DLL file name")
     ap.add_argument("--managed", action="store_true", help="also require the C# bridge and Harmony")
     a = ap.parse_args()
 

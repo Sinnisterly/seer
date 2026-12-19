@@ -24,7 +24,7 @@ const kindTip: Record<string, string> = {
 };
 
 function describe(target: Record<string, unknown>): string {
-  if (target.engine === "unity") return target.binding ? `binding ${target.binding}` : `${target.ns ? target.ns + "." : ""}${target.class}.${target.field ?? target.property ?? target.method}`;
+  if (target.engine === "unity" || target.engine === "dotnet") return target.binding ? `binding ${target.binding}` : `${target.ns ? target.ns + "." : ""}${target.class}.${target.field ?? target.property ?? target.method}`;
   if (target.engine === "unreal") return `${target.class}.${target.property ?? target.function}`;
   if (target.engine === "godot") return `${target.path} +${target.offset}`;
   const offs = Array.isArray(target.offsets) ? ` -> [${(target.offsets as string[]).join(", ")}]` : "";

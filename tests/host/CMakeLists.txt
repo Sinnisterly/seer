@@ -13,3 +13,11 @@ target_link_libraries(loathe_test_render PRIVATE version d3d9 d3d11 d3d12 dxgi o
 if(NOT MSVC)
   target_link_options(loathe_test_render PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
+
+# DotnetHost.exe: starts .NET like Godot's C# games do, to test the .NET bridge. See tests/dotnet.
+add_executable(loathe_test_dotnet dotnet_host.cpp)
+set_target_properties(loathe_test_dotnet PROPERTIES OUTPUT_NAME DotnetHost RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/out)
+target_link_libraries(loathe_test_dotnet PRIVATE version)
+if(NOT MSVC)
+  target_link_options(loathe_test_dotnet PRIVATE -static -static-libgcc -static-libstdc++)
+endif()

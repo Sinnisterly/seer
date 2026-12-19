@@ -1,6 +1,7 @@
 # Shared pieces that go inside every mod DLL, built once per build tree:
 #   LOATHE_DASHBOARD_GZ  the web dashboard as one gzipped HTML file
 #   LOATHE_BRIDGE_DLL    LoatheBridge.dll, the C# side for Unity Mono games
+#   LOATHE_BRIDGE_NET_DLL LoatheBridgeNet.dll, the same code built for .NET games (Godot C# and others)
 #   LOATHE_HARMONY_DLL   0Harmony.dll (from Deps.cmake)
 
 set(LOATHE_SDK_DIR ${CMAKE_CURRENT_LIST_DIR}/.. CACHE INTERNAL "")
@@ -30,7 +31,11 @@ endif()
 if(LOATHE_WITH_MANAGED)
   set(_mdir ${LOATHE_SDK_DIR}/managed/LoatheBridge)
   set(LOATHE_BRIDGE_DLL ${CMAKE_BINARY_DIR}/loathe_assets/LoatheBridge.dll)
+  set(LOATHE_BRIDGE_NET_DLL ${CMAKE_BINARY_DIR}/loathe_assets/LoatheBridgeNet.dll)
   file(GLOB _cs CONFIGURE_DEPENDS ${_mdir}/*.cs)
+  # The .NET build leaves out the Unity overlay and Harmony (SEER_DOTNET).
+  set(_cs_net ${_cs})
+  list(FILTER _cs_net EXCLUDE REGEX "Overlay\\.cs$")
   find_program(MCS_EXE NAMES mcs)
   find_program(DOTNET_EXE NAMES dotnet dotnet.exe)
   # A stand-in for UnityEngine.CoreModule so the bridge can subclass MonoBehaviour.
@@ -47,6 +52,14 @@ if(LOATHE_WITH_MANAGED)
       DEPENDS ${_cs} ${_stub_src} ${LOATHE_HARMONY_DLL}
       COMMENT "Building LoatheBridge.dll with mcs"
       VERBATIM)
+    add_custom_command(
+      OUTPUT ${LOATHE_BRIDGE_NET_DLL}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/loathe_assets
+      COMMAND ${MCS_EXE} -target:library -optimize+ -langversion:7.2 -nologo -warn:4 -define:SEER_DOTNET
+              -r:System.dll -r:System.Core.dll -out:${LOATHE_BRIDGE_NET_DLL} ${_cs_net}
+      DEPENDS ${_cs_net}
+      COMMENT "Building LoatheBridgeNet.dll with mcs"
+      VERBATIM)
   elseif(DOTNET_EXE)
     add_custom_command(
       OUTPUT ${LOATHE_BRIDGE_DLL}
@@ -57,8 +70,15 @@ if(LOATHE_WITH_MANAGED)
       DEPENDS ${_cs} ${_stub_src} ${LOATHE_HARMONY_DLL}
       COMMENT "Building LoatheBridge.dll with dotnet"
       VERBATIM)
+    add_custom_command(
+      OUTPUT ${LOATHE_BRIDGE_NET_DLL}
+      COMMAND ${DOTNET_EXE} build ${_mdir}/LoatheBridge.csproj -c Release -nologo -v q -p:SeerDotnet=true
+              -p:HarmonyPath=${LOATHE_HARMONY_DLL} -p:UnityStubPath=${_stub_dll} -p:OutDir=${CMAKE_BINARY_DIR}/loathe_assets/
+      DEPENDS ${_cs_net} ${LOATHE_BRIDGE_DLL}
+      COMMENT "Building LoatheBridgeNet.dll with dotnet"
+      VERBATIM)
   else()
     message(FATAL_ERROR "LOATHE_WITH_MANAGED needs mcs (Mono) or the dotnet SDK to build the C# bridge.")
   endif()
-  add_custom_target(loathe_bridge DEPENDS ${LOATHE_BRIDGE_DLL})
+  add_custom_target(loathe_bridge DEPENDS ${LOATHE_BRIDGE_DLL} ${LOATHE_BRIDGE_NET_DLL})
 endif()

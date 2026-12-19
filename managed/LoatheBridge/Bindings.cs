@@ -4,7 +4,9 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+#if !SEER_DOTNET
 using HarmonyLib;
+#endif
 
 namespace Loathe.Bridge
 {
@@ -139,7 +141,7 @@ namespace Loathe.Bridge
                 int sep = n.IndexOf("::", StringComparison.Ordinal);
                 if (sep > 0)
                 {
-                    var sub = Type.GetType(n.Substring(0, sep), false);
+                    var sub = Unity.ByName(n.Substring(0, sep));
                     if (sub == null) return null;
                     t = sub;
                     n = n.Substring(sep + 2);
@@ -175,7 +177,7 @@ namespace Loathe.Bridge
             }
             WeakReference w;
             if (Cache.TryGetValue(t, out w) && w.Target != null && Unity.Alive(w.Target)) return w.Target;
-            if (Unity.UObject == null || !Unity.UObject.IsAssignableFrom(t)) return null;
+            if (!Unity.Findable(t)) return null;
             var o = Unity.FindFirst(t);
             if (!Unity.Alive(o)) return null;
             Cache[t] = new WeakReference(o);
@@ -283,7 +285,7 @@ namespace Loathe.Bridge
         public static object Locate(Dictionary<string, object> a)
         {
             string id = J.Str(a, "id");
-            var t = id.StartsWith("t:") ? Type.GetType(id.Substring(2), false) : null;
+            var t = id.StartsWith("t:") ? Unity.ByName(id.Substring(2)) : null;
             if (t == null) throw new ArgumentException("class not found");
             string member = J.Str(a, "member");
             MemberInfo m = null;
@@ -295,7 +297,7 @@ namespace Loathe.Bridge
                 string how = Discover.InstanceHow(t);
                 var inst = how != null ? Instance(t, J.Obj("instance", how) as Dictionary<string, object>) : null;
                 if (inst != null)
-                    return J.Obj("id", Explorer.Id(inst), "name", Unity.IsUnityObject(inst) ? Unity.Name(inst) + " (" + t.Name + ")" : t.Name, "live", true);
+                    return J.Obj("id", Explorer.Id(inst), "name", Unity.IsUnityObject(inst) || GodotApi.IsObject(inst) ? Unity.Name(inst) + " (" + t.Name + ")" : t.Name, "live", true);
                 return J.Obj("id", id, "name", t.Name, "live", false,
                              "note", "There is no live " + t.Name + " right now, so this shows the class. Load into the game world and search again.");
             }
@@ -308,7 +310,9 @@ namespace Loathe.Bridge
     {
         static readonly HashSet<MethodBase> Active = new HashSet<MethodBase>();
         static readonly HashSet<MethodBase> Patched = new HashSet<MethodBase>();
+#if !SEER_DOTNET
         static object harmony;
+#endif
 
         public static bool Set(Dictionary<string, object> r, bool on)
         {
@@ -337,8 +341,12 @@ namespace Loathe.Bridge
         // Separate method so a missing 0Harmony only fails here, not when the class loads.
         static void Patch(MethodBase m)
         {
+#if SEER_DOTNET
+            throw new NotSupportedException("skipping methods is not supported in .NET games yet");
+#else
             if (harmony == null) harmony = new Harmony("loathe.bridge.skips");
             ((Harmony)harmony).Patch(m, prefix: new HarmonyMethod(typeof(Skips).GetMethod("Prefix", BindingFlags.Static | BindingFlags.NonPublic)));
+#endif
         }
 
         static bool Prefix(MethodBase __originalMethod)

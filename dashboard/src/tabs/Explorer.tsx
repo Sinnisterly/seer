@@ -14,9 +14,10 @@ import { Inspector } from "./explorer/Inspector";
 import { NativeTools, type Tool } from "./explorer/Native";
 import { Tree } from "./explorer/Tree";
 
-const engineLabel: Record<EngineId, string> = { unity: "Unity", unreal: "Unreal", godot: "Godot", native: "Native" };
+const engineLabel: Record<EngineId, string> = { unity: "Unity", dotnet: "C#", unreal: "Unreal", godot: "Godot", native: "Native" };
 const engineTip: Record<EngineId, string> = {
   unity: "Scenes, GameObjects and components through Mono or IL2CPP",
+  dotnet: "The game's C# code through .NET. In Godot C# games: the scene tree with each node's script fields",
   unreal: "UObjects from GObjects, with properties and functions",
   godot: "The SceneTree from the root node down",
   native: "Modules, targets, structs and raw memory",
@@ -141,7 +142,7 @@ export function Explorer({ initial, searchSignal = 0 }: { initial?: Jump | null;
   const { t, hello } = useStore();
   const toast = useToast();
   const engines = (hello?.engines ?? []).map((e) => e.id);
-  const list: EngineId[] = (["unity", "unreal", "godot", "native"] as EngineId[]).filter((e) => e === "native" || engines.includes(e));
+  const list: EngineId[] = (["unity", "dotnet", "unreal", "godot", "native"] as EngineId[]).filter((e) => e === "native" || engines.includes(e));
   const [engine, setEngine] = useState<EngineId>(() => (sessionStorage.getItem("seer.engine") as EngineId) || list[0] || "native");
   const [history, setHistory] = useState<{ id: string; name: string }[]>([]);
   const [reloadKey, setReloadKey] = useState(0);

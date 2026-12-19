@@ -1,5 +1,6 @@
 // Works out what game this is without being told: engine, engine version,
 // scripting backend, graphics API and the exe's own product details.
+#include "engines/factories.hpp"
 #include "self/self.hpp"
 #include "core/internal.hpp"
 #include "loathe/engine.hpp"
@@ -127,6 +128,8 @@ std::string detect_engine()
         else e = "ue5";
     } else if (file_exists(dir / (exe_stem() + L".pck")) || exe_has_string("Godot Engine")) {
         e = "godot";
+    } else if (file_exists(dir / (exe_stem() + L".runtimeconfig.json")) || file_exists(dir / L"coreclr.dll") || file_exists(dir / L"hostfxr.dll")) {
+        e = "dotnet";
     }
     std::lock_guard lock(g_mutex);
     g_engine = e;
@@ -173,7 +176,7 @@ json runtime_info()
     static json cached;
     std::lock_guard lock(m);
     if (!cached.is_null()) return cached;
-    for (const char* id : { "unity", "unreal", "godot" }) {
+    for (const char* id : { "unity", "dotnet", "unreal", "godot" }) {
         Engine* e = engines::get(id);
         if (!e || !e->ready()) continue;
         json r = e->info();
@@ -207,7 +210,8 @@ json game_info()
     }
     static const std::map<std::string, std::string> kEngineNames = {
         { "unity-mono", "Unity (Mono)" }, { "unity-il2cpp", "Unity (IL2CPP)" }, { "ue3", "Unreal Engine 3" }, { "ue4", "Unreal Engine 4" },
-        { "ue5", "Unreal Engine 5" }, { "godot", "Godot" }, { "native", "Custom or unknown engine" } };
+        { "ue5", "Unreal Engine 5" }, { "godot", "Godot" }, { "dotnet", ".NET (C#)" },
+        { "native", "Custom or unknown engine" } };
     static const std::map<std::string, std::string> kApiNames = {
         { "dx11", "DirectX 11" }, { "dx12", "DirectX 12" }, { "vulkan", "Vulkan" }, { "opengl", "OpenGL" }, { "dx9", "DirectX 9" } };
     json rt = runtime_info();
@@ -252,7 +256,9 @@ json game_info()
         { "engineName", name_of(kEngineNames, engine) },
         { "engineVersion", engine_version },
         { "scripting", engine == "unity-mono" ? "Mono (C#)" : engine == "unity-il2cpp" ? "IL2CPP (C# compiled to C++)" :
-                       engine.rfind("ue", 0) == 0 ? "C++ and Blueprints" : engine == "godot" ? "GDScript / C#" : "" },
+                       engine.rfind("ue", 0) == 0 ? "C++ and Blueprints" :
+                       engine == "godot" ? (engines::has_dotnet() ? "C# (.NET) and GDScript" : "GDScript") :
+                       engine == "dotnet" ? "C# (.NET)" : "" },
         { "graphics", api },
         { "graphicsName", api.empty() ? "Not detected yet" : name_of(kApiNames, api) },
         { "graphicsConfirmed", confirmed },

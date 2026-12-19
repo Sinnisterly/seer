@@ -24,6 +24,7 @@ namespace Loathe.Bridge
 
         public static string Id(object o)
         {
+            if (GodotApi.IsObject(o)) return GodotApi.Id(o);
             if (Unity.IsUnityObject(o))
             {
                 string id = "u:" + Unity.InstanceId(o);
@@ -41,6 +42,12 @@ namespace Loathe.Bridge
 
         public static object Resolve(string id)
         {
+            if (id.StartsWith("gd:"))
+            {
+                var g = GodotApi.FromId(id);
+                if (g != null) return g;
+                throw new ArgumentException("that object is gone, refresh the tree");
+            }
             WeakReference w;
             if (Objects.TryGetValue(id, out w))
             {
@@ -53,7 +60,7 @@ namespace Loathe.Bridge
         static Type TypeOf(string id)
         {
             if (!id.StartsWith("t:")) return null;
-            var t = Type.GetType(id.Substring(2), false);
+            var t = Unity.ByName(id.Substring(2));
             if (t == null) throw new ArgumentException("type not found");
             return t;
         }
@@ -64,10 +71,70 @@ namespace Loathe.Bridge
                          "active", Unity.Get(go, "activeSelf") is bool && (bool)Unity.Get(go, "activeSelf"), "note", "");
         }
 
+        static Dictionary<string, object> GodotNode(object n)
+        {
+            return J.Obj("id", GodotApi.Id(n), "name", GodotApi.Name(n), "kind", n.GetType().Name, "children", GodotApi.ChildCount(n),
+                         "active", GodotApi.Visible(n), "note", "");
+        }
+
+        // Neither Unity nor Godot: a plain .NET game. Its state lives in static fields,
+        // so the tree lists the game's assemblies and their classes that have some.
+        static List<Type> StaticTypes(string asm)
+        {
+            var list = new List<Type>();
+            foreach (var t in Discover.GameTypes())
+            {
+                if (t.Assembly.GetName().Name != asm || t.IsGenericTypeDefinition || t.IsEnum) continue;
+                bool has = false;
+                foreach (var f in t.GetFields(Unity.All))
+                    if (f.IsStatic && !f.IsLiteral && !f.Name.Contains("<")) { has = true; break; }
+                if (!has)
+                    foreach (var p in t.GetProperties(Unity.All))
+                    {
+                        var g = p.GetGetMethod(true);
+                        if (g != null && g.IsStatic && p.GetIndexParameters().Length == 0) { has = true; break; }
+                    }
+                if (has) list.Add(t);
+            }
+            list.Sort((x, y) => string.CompareOrdinal(x.FullName, y.FullName));
+            return list;
+        }
+
+        static List<string> GameAssemblies()
+        {
+            var names = new List<string>();
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                if (Discover.IsGameAssembly(asm) && !names.Contains(asm.GetName().Name)) names.Add(asm.GetName().Name);
+            names.Sort(string.CompareOrdinal);
+            return names;
+        }
+
+        static bool PlainDotnet { get { return Unity.GameObject == null && !GodotApi.Present; } }
+
         public static object Tree(Dictionary<string, object> a)
         {
             string parent = J.Str(a, "parent");
             var nodes = new List<object>();
+            if (GodotApi.Present)
+            {
+                if (parent == "")
+                {
+                    var root = GodotApi.Root();
+                    if (root != null) foreach (var n in GodotApi.Children(root)) nodes.Add(GodotNode(n));
+                }
+                else foreach (var n in GodotApi.Children(Resolve(parent))) nodes.Add(GodotNode(n));
+                return J.Obj("nodes", nodes);
+            }
+            if (PlainDotnet)
+            {
+                if (parent == "")
+                    foreach (var name in GameAssemblies())
+                        nodes.Add(J.Obj("id", "asm:" + name, "name", name, "kind", "Assembly", "children", StaticTypes(name).Count, "active", true, "note", ""));
+                else if (parent.StartsWith("asm:"))
+                    foreach (var t in StaticTypes(parent.Substring(4)))
+                        nodes.Add(J.Obj("id", "t:" + t.AssemblyQualifiedName, "name", t.FullName, "kind", "Class", "children", 0, "active", true, "note", ""));
+                return J.Obj("nodes", nodes);
+            }
             if (parent == "")
             {
                 var scenes = Unity.Scenes();
@@ -99,8 +166,26 @@ namespace Loathe.Bridge
             var st = TypeOf(id);
             if (st != null) return Statics(st);
             if (id.StartsWith("scene:")) return Scene(id);
+            if (id.StartsWith("asm:")) return AssemblyPage(id.Substring(4));
             object o = Resolve(id);
             var sections = new List<object>();
+            if (GodotApi.IsNode(o))
+            {
+                var info = new List<object> { Row("name", "string", GodotApi.Name(o), false), Row("path", "string", GodotApi.Path(o), false) };
+                var kids = new List<object>();
+                foreach (var c in GodotApi.Children(o))
+                {
+                    var r = Row(GodotApi.Name(c), c.GetType().Name, GodotApi.Id(c), false);
+                    r["kind"] = "link";
+                    r["link"] = GodotApi.Id(c);
+                    kids.Add(r);
+                }
+                sections.Add(Section("Node", info));
+                sections.Add(Section("Fields", Members(o, o.GetType(), false)));
+                sections.Add(Section("Methods", Methods(o.GetType(), false)));
+                sections.Add(Section("Children", kids));
+                return J.Obj("title", GodotApi.Name(o) + " (" + o.GetType().Name + ")", "type", o.GetType().FullName, "address", id, "sections", sections);
+            }
             if (Unity.GameObject != null && Unity.GameObject.IsInstanceOfType(o))
             {
                 var info = new List<object>
@@ -142,7 +227,7 @@ namespace Loathe.Bridge
                 }
                 sections.Insert(0, Section("Items", items));
             }
-            return J.Obj("title", Unity.IsUnityObject(o) ? Unity.Name(o) + " (" + o.GetType().Name + ")" : Unity.Friendly(o.GetType()),
+            return J.Obj("title", Unity.IsUnityObject(o) || GodotApi.IsObject(o) ? Unity.Name(o) + " (" + o.GetType().Name + ")" : Unity.Friendly(o.GetType()),
                          "type", o.GetType().FullName, "address", id, "sections", sections);
         }
 
@@ -177,11 +262,26 @@ namespace Loathe.Bridge
                          "sections", new List<object> { Section("Objects in this scene", rows) });
         }
 
+        static object AssemblyPage(string name)
+        {
+            var rows = new List<object>();
+            foreach (var t in StaticTypes(name))
+            {
+                var r = Row(t.FullName, "class", "t:" + t.AssemblyQualifiedName, false);
+                r["kind"] = "link";
+                r["link"] = "t:" + t.AssemblyQualifiedName;
+                rows.Add(r);
+            }
+            return J.Obj("title", name, "type", "Assembly", "address", "asm:" + name,
+                         "hint", "Classes in this assembly that keep static values. Game state such as the player or the world is often reachable from one of them.",
+                         "sections", new List<object> { Section("Classes with static values", rows) });
+        }
+
         static object Statics(Type t)
         {
             var sections = new List<object> { Section("Static fields", Members(null, t, true)), Section("Static methods", Methods(t, true)) };
             var instances = new List<object>();
-            if (Unity.UObject != null && Unity.UObject.IsAssignableFrom(t))
+            if (Unity.Findable(t))
             {
                 var all = Unity.FindAll(t);
                 if (all != null)
@@ -230,7 +330,7 @@ namespace Loathe.Bridge
             if (t.IsEnum) return v.ToString();
             if (t.IsPrimitive || v is string) return v;
             if (Unity.IsVector(t)) return v.ToString().Trim('(', ')');
-            if (Unity.IsUnityObject(v)) return Unity.Alive(v) ? Unity.Name(v) + " (" + t.Name + ")" : "(destroyed)";
+            if (Unity.IsUnityObject(v) || GodotApi.IsObject(v)) return Unity.Alive(v) ? Unity.Name(v) + " (" + t.Name + ")" : "(destroyed)";
             var col = v as ICollection;
             if (col != null) return Unity.Friendly(t) + " (" + col.Count + ")";
             return Unity.Friendly(t);
@@ -238,8 +338,22 @@ namespace Loathe.Bridge
 
         static bool StopAt(Type t)
         {
-            return t == null || t == typeof(object) || t == Unity.UObject || t == Unity.Component ||
+            return t == null || t == typeof(object) || t == Unity.UObject || t == Unity.Component || GodotApi.IsEngineType(t) ||
                    t.FullName == "UnityEngine.Behaviour" || t.FullName == "UnityEngine.MonoBehaviour";
+        }
+
+        // Members a code generator made for the engine (Godot marks its own with
+        // EditorBrowsable(Never)). They are noise in the explorer.
+        public static bool Hidden(MemberInfo m)
+        {
+            try
+            {
+                foreach (var a in m.GetCustomAttributesData())
+                    if (a.AttributeType.FullName == "System.ComponentModel.EditorBrowsableAttribute" && a.ConstructorArguments.Count == 1 &&
+                        Convert.ToInt32(a.ConstructorArguments[0].Value) == 1) return true;
+            }
+            catch { }
+            return false;
         }
 
         static List<object> Members(object o, Type type, bool statics)
@@ -250,7 +364,7 @@ namespace Loathe.Bridge
             {
                 foreach (var f in t.GetFields(Unity.All))
                 {
-                    if (f.IsStatic != statics || f.Name.Contains("<") || !seen.Add(f.Name)) continue;
+                    if (f.IsStatic != statics || f.Name.Contains("<") || Hidden(f) || !seen.Add(f.Name)) continue;
                     object v;
                     try { v = f.GetValue(o); } catch (Exception e) { v = "(error: " + e.Message + ")"; }
                     rows.Add(Value(f.Name, Unity.Friendly(f.FieldType), v, Unity.Simple(f.FieldType) && !f.IsLiteral && !f.IsInitOnly));
@@ -258,7 +372,7 @@ namespace Loathe.Bridge
                 foreach (var p in t.GetProperties(Unity.All))
                 {
                     var get = p.GetGetMethod(true);
-                    if (get == null || get.IsStatic != statics || p.GetIndexParameters().Length > 0 || SkipProps.Contains(p.Name) || !seen.Add(p.Name)) continue;
+                    if (get == null || get.IsStatic != statics || p.GetIndexParameters().Length > 0 || SkipProps.Contains(p.Name) || Hidden(p) || !seen.Add(p.Name)) continue;
                     object v;
                     try { v = p.GetValue(o, null); } catch (Exception e) { v = "(error: " + (e.InnerException ?? e).Message + ")"; }
                     var r = Value(p.Name, Unity.Friendly(p.PropertyType), v, Unity.Simple(p.PropertyType) && p.GetSetMethod(true) != null);
@@ -277,7 +391,7 @@ namespace Loathe.Bridge
             {
                 foreach (var m in t.GetMethods(Unity.All))
                 {
-                    if (m.IsStatic != statics || m.IsSpecialName || m.IsGenericMethod || m.Name.Contains("<")) continue;
+                    if (m.IsStatic != statics || m.IsSpecialName || m.IsGenericMethod || m.Name.Contains("<") || Hidden(m)) continue;
                     var ps = m.GetParameters();
                     bool callable = true;
                     var names = new List<object>();
@@ -358,7 +472,10 @@ namespace Loathe.Bridge
         {
             string filter = J.Str(a, "filter").ToLowerInvariant();
             var list = new List<object>();
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            // The game's own code first, then engine and system code.
+            var asms = new List<Assembly>(AppDomain.CurrentDomain.GetAssemblies());
+            asms.Sort((x, y) => (Discover.IsGameAssembly(x) ? 0 : 1).CompareTo(Discover.IsGameAssembly(y) ? 0 : 1));
+            foreach (var asm in asms)
             {
                 Type[] types;
                 try { types = asm.GetTypes(); }

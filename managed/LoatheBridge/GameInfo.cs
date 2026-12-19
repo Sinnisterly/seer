@@ -11,6 +11,15 @@ namespace Loathe.Bridge
     {
         public static object Read()
         {
+            if (GodotApi.Present)
+            {
+                string gv = "", gfrom = "";
+                gv = FromCode(out gfrom);
+                string setting = GodotApi.Setting("application/config/version");
+                if (gv.Length == 0 && setting.Length > 0) { gv = setting; gfrom = "the project's application/config/version"; }
+                return J.Obj("version", gv, "versionFrom", gfrom, "product", GodotApi.Setting("application/config/name"), "company", "",
+                             "graphics", "", "graphicsDevice", "");
+            }
             var app = Unity.T("UnityEngine.Application");
             var sys = Unity.T("UnityEngine.SystemInfo");
             string appVersion = Prop(app, "version"), product = Prop(app, "productName"), company = Prop(app, "companyName");

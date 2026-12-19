@@ -249,7 +249,9 @@ const unityTypeName: Record<string, string> = { float: "Single", double: "Double
 export function CustomTargetDialog({ open, onClose, onPick }: { open: boolean; onClose: () => void; onPick: (p: Picked) => void }) {
   const { t, hello } = useStore();
   const toast = useToast();
-  const hasUnity = !!hello?.engines.some((e) => e.id === "unity");
+  // C# games: Unity Mono or .NET. Both take a class and member name.
+  const managed = (hello?.engines.find((e) => (e.id === "unity" || e.id === "dotnet") && e.ready)?.id ?? hello?.engines.find((e) => e.id === "unity" || e.id === "dotnet")?.id) as "unity" | "dotnet" | undefined;
+  const hasUnity = !!managed;
   const [where, setWhere] = useState<"unity" | "native">(hasUnity ? "unity" : "native");
   const [cls, setCls] = useState("");
   const [member, setMember] = useState("");
@@ -276,7 +278,8 @@ export function CustomTargetDialog({ open, onClose, onPick }: { open: boolean; o
     const entry: Record<string, Json> = { ns: dot > 0 ? full.slice(0, dot) : "", class: dot > 0 ? full.slice(dot + 1) : full, [kind]: name };
     if (kind === "method") entry.params = 0;
     else entry.type = unityTypeName[valueType] ?? "Single";
-    return { engine: "unity", label: `${entry.class}.${name}`, ref: { engine: "unity", ...entry, instance: "first" }, valueType, isMethod: kind === "method" };
+    const engine = managed ?? "unity";
+    return { engine, label: `${entry.class}.${name}`, ref: { engine, ...entry, instance: "first" }, valueType, isMethod: kind === "method" };
   }
 
   async function check() {
@@ -315,7 +318,7 @@ export function CustomTargetDialog({ open, onClose, onPick }: { open: boolean; o
       }
     >
       <div className="seg" role="radiogroup" aria-label="Where the value lives" style={{ alignSelf: "flex-start" }}>
-        {hasUnity && <button role="radio" aria-checked={where === "unity"} onClick={() => { setWhere("unity"); setRead(null); }}>Unity class member</button>}
+        {hasUnity && <button role="radio" aria-checked={where === "unity"} onClick={() => { setWhere("unity"); setRead(null); }}>{managed === "dotnet" ? "C# class member" : "Unity class member"}</button>}
         <button role="radio" aria-checked={where === "native"} onClick={() => { setWhere("native"); setRead(null); }}>Memory address</button>
       </div>
       {where === "unity" ? (

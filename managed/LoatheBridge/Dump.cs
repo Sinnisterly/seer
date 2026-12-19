@@ -1,4 +1,4 @@
-// Writes every game type to dump/mono: dump.cs (fields, properties, methods) and
+// Writes every game type to dump/mono (or dump/dotnet): dump.cs (fields, properties, methods) and
 // assemblies.txt (where each assembly came from). Runs off the main thread; it only
 // uses reflection, which Unity allows from any thread.
 using System;
@@ -18,6 +18,7 @@ namespace Loathe.Bridge
             string dir = J.Str(a, "dir");
             if (dir.Length == 0) throw new ArgumentException("no folder given");
             Directory.CreateDirectory(dir);
+            string folder = Path.GetFileName(dir.TrimEnd('\\', '/'));
             var files = new List<object>();
             var notes = new List<object>();
 
@@ -31,10 +32,12 @@ namespace Loathe.Bridge
                 asm.Append(x.GetName().Name).Append(" | ").Append(x.GetName().Version).Append(" | ").Append(loc).Append('\n');
             }
             File.WriteAllText(Path.Combine(dir, "assemblies.txt"), asm.ToString());
-            files.Add("mono/assemblies.txt");
-            if (fromMemory > 0) notes.Add(fromMemory + " assemblies have no file on disk. They were loaded from memory, often by other mods.");
+            files.Add(folder + "/assemblies.txt");
+            if (fromMemory > 0)
+                notes.Add(GodotApi.Present ? fromMemory + " assemblies have no file on disk. Godot loads the game's own code from memory, so this is normal."
+                                           : fromMemory + " assemblies have no file on disk. They were loaded from memory, often by other mods.");
 
-            var cs = new StringBuilder("// Dumped by Seer (loathe-boilerplate). Game code only, Unity and system assemblies are left out.\n\n");
+            var cs = new StringBuilder("// Dumped by Seer (loathe-boilerplate). Game code only, engine and system assemblies are left out.\n\n");
             int types = 0, members = 0;
             foreach (var t in Discover.GameTypes())
             {
@@ -78,9 +81,10 @@ namespace Loathe.Bridge
                 cs.Append("}\n\n");
             }
             File.WriteAllText(Path.Combine(dir, "dump.cs"), cs.ToString());
-            files.Add("mono/dump.cs");
+            files.Add(folder + "/dump.cs");
             notes.Add(types + " game types, " + members + " members");
-            notes.Add("The game's own DLLs are already readable: open the Managed folder in dnSpy or ILSpy for the full code.");
+            notes.Add(Unity.GameObject != null ? "The game's own DLLs are already readable: open the Managed folder in dnSpy or ILSpy for the full code."
+                                               : "The game's own DLLs are already readable: open them in dnSpy or ILSpy for the full code.");
             return J.Obj("files", files, "notes", notes);
         }
     }

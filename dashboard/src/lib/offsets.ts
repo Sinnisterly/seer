@@ -9,6 +9,8 @@ export interface DiffRow { name: string; section: string; before?: string; after
 
 const obj = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const str = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v));
+// Unity Mono and .NET bindings are class and member names, not addresses.
+const managed = (section: string) => section === "unity" || section === "dotnet";
 const member = (e: Record<string, unknown>) => str(e.field ?? e.property ?? e.method);
 
 // "World.Instance+0x0 -> [0x8, 0x10]" or "Game.exe+0xC030".
@@ -25,10 +27,11 @@ export function rowsFromDoc(doc: Doc | null | undefined): Map<string, Row> {
     out.set(str(t.name), { name: str(t.name), section: "targets", value: str(seen.site || seen.func) || "?" });
   }
   for (const [n, e] of Object.entries(obj(doc.rvas))) out.set(n, { name: n, section: "rvas", value: rvaText(obj(e)) });
-  for (const [n, e] of Object.entries(obj(doc.unity))) {
-    const r = obj(e);
-    out.set(n, { name: n, section: "unity", value: `${r.ns ? str(r.ns) + "." : ""}${str(r.class)}.${member(r)}` });
-  }
+  for (const sec of ["unity", "dotnet"])
+    for (const [n, e] of Object.entries(obj(doc[sec]))) {
+      const r = obj(e);
+      out.set(n, { name: n, section: sec, value: `${r.ns ? str(r.ns) + "." : ""}${str(r.class)}.${member(r)}` });
+    }
   const ue = obj(doc.unreal);
   for (const [n, e] of Object.entries(obj(ue.bindings))) out.set(n, { name: n, section: "unreal", value: `${str(obj(e).class)}.${str(obj(e).property)}` });
   for (const k of ["GObjects", "GNames"]) if (ue[k]) out.set(k, { name: k, section: "unreal", value: str(obj(obj(ue[k]).seen).site) || "anchors" });
@@ -48,7 +51,7 @@ export function rowsFromLive(list: Target[]): Map<string, Row> {
     const entry = obj(obj(t.extra).entry);
     let value = t.rva ?? "";
     if (t.section === "rvas") value = rvaText({ ...obj(t.extra), rva: obj(t.extra).rva ?? t.rva });
-    if (t.section === "unity") {
+    if (managed(t.section)) {
       const ex = obj(t.extra);
       const m = member(entry) || (t.reason.match(/-> (\S+)/)?.[1] ?? "");
       value = entry.class ? `${entry.ns ? str(entry.ns) + "." : ""}${str(entry.class)}.${m}` : `${str(ex.class)}.${m}`;
@@ -67,7 +70,7 @@ export function diff(a: Map<string, Row>, b: Map<string, Row>): DiffRow[] {
     if (!o) rows.push({ name: n, section: r.section, before: r.value, change: "removed" });
     else if (o.status === "broken" || (!o.value && r.value)) rows.push({ name: n, section: r.section, before: r.value, after: "not found", change: "broken" });
     else if (norm(o.value) === norm(r.value) || r.value === "anchors" || r.value === "?") rows.push({ name: n, section: r.section, before: r.value, after: o.value, change: "same" });
-    else rows.push({ name: n, section: r.section, before: r.value, after: o.value, change: r.section === "unity" || r.section === "unreal" ? "renamed" : "moved" });
+    else rows.push({ name: n, section: r.section, before: r.value, after: o.value, change: managed(r.section) || r.section === "unreal" ? "renamed" : "moved" });
   }
   for (const [n, o] of b) if (!a.has(n)) rows.push({ name: n, section: o.section, after: o.value, change: "added" });
   const order: Change[] = ["broken", "moved", "renamed", "added", "removed", "same"];
@@ -86,7 +89,7 @@ export function offsetsHpp(list: Target[], game: string, build: string) {
     "",
     "namespace offsets {",
   ];
-  for (const t of list.filter((x) => x.section === "targets" || x.section === "rvas" || (x.rva && x.section !== "unity"))) {
+  for (const t of list.filter((x) => x.section === "targets" || x.section === "rvas" || (x.rva && !managed(x.section)))) {
     if (t.status === "broken" || !t.rva) {
       lines.push(`// ${t.name}: broken in this build (${t.reason || "not found"})`);
       continue;
@@ -117,7 +120,7 @@ export function offsetsCs(list: Target[], game: string, build: string) {
       lines.push(`        // ${t.name}: broken in this build (${t.reason || "not found"})`);
       continue;
     }
-    if (t.section === "unity") {
+    if (managed(t.section)) {
       const ex = obj(t.extra);
       const m = member(obj(ex.entry)) || "";
       lines.push(`        public const string ${ident(t.name)} = "${str(ex.class)}${m ? "." + m : ""}";`);

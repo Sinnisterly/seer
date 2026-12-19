@@ -51,7 +51,7 @@ DWORD WINAPI worker(LPVOID)
     auto s = settings::get();
     log::set_level(log::level_from(s.log_level));
     log::init(paths::file("seer.log").wstring(), s.console);
-    log::info("Runtime", "{} on loathe-boilerplate {} ({})", m.mod_name, LOATHE_SDK_VERSION_STR, LOATHE_ARCH_NAME);
+    log::info("Runtime", "{} on loathe-boilerplate {} ({}), loaded as {}", m.mod_name, LOATHE_SDK_VERSION_STR, LOATHE_ARCH_NAME, export_file_name());
     if (player()) log::info("Runtime", "Exported menu ({}), made {}. {}", pack_section("game").value("display", "?"), m.pack.value("made", "?"), credit());
     log::info("Runtime", "Game: {} ({}), exe {}, build {}", g ? g->display : "unknown", g ? g->engine : "?", paths::exe_name(), game_build());
     log::info("Runtime", "Files go in {}", util::narrow(paths::data_dir().wstring()));

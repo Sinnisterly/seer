@@ -1,7 +1,7 @@
 # loathe_add_mod() turns a mod project into one proxy DLL.
 #
 #   loathe_add_mod(MyMenu
-#     PROXY     version             # version, dinput8, winmm, dxgi or d3d9
+#     PROXY     version             # version, dinput8, winmm, dxgi, d3d9, or any (all of them, see below)
 #     GAMES_DIR ${CMAKE_CURRENT_SOURCE_DIR}/games
 #     GAMES     my-game other-game  # folders under GAMES_DIR with game.json
 #     SOURCES   src/menu.cpp ...    # your own code (optional)
@@ -34,12 +34,27 @@ function(loathe_add_mod target)
   file(MAKE_DIRECTORY ${_gen})
 
   # Proxy exports: stubs, .def and the name table, all from one list.
-  set(_list ${LOATHE_SDK_DIR}/runtime/proxy/exports/${A_PROXY}.txt)
-  if(NOT EXISTS ${_list})
-    message(FATAL_ERROR "${target}: no export list for proxy '${A_PROXY}' (${_list})")
+  # PROXY any: one DLL with the exports of every proxy name. It is built as
+  # version.dll and, renamed to winmm.dll, dinput8.dll, dxgi.dll or d3d9.dll,
+  # forwards to that System32 DLL instead (see bind_real in mod_main.cpp).
+  if(A_PROXY STREQUAL "any")
+    set(_proxies version winmm dinput8 dxgi d3d9)
+    set(_outname version)
+  else()
+    set(_proxies ${A_PROXY})
+    set(_outname ${A_PROXY})
   endif()
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_list})
-  file(STRINGS ${_list} _lines)
+  set(_lines "")
+  foreach(_p IN LISTS _proxies)
+    set(_list ${LOATHE_SDK_DIR}/runtime/proxy/exports/${_p}.txt)
+    if(NOT EXISTS ${_list})
+      message(FATAL_ERROR "${target}: no export list for proxy '${_p}' (${_list})")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_list})
+    file(STRINGS ${_list} _plines)
+    list(APPEND _lines ${_plines})
+  endforeach()
+  list(REMOVE_DUPLICATES _lines)
   if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     set(_x64 ON)
     set(_ptr 8)
@@ -56,7 +71,7 @@ function(loathe_add_mod target)
   else()
     set(_masm ".686\n.model flat, C\nEXTERN loathe_proxy_table:DWORD\n.code\n")
   endif()
-  set(_def "LIBRARY ${A_PROXY}\nEXPORTS\n")
+  set(_def "LIBRARY ${_outname}\nEXPORTS\n")
   set(_i 0)
   foreach(_l IN LISTS _lines)
     string(STRIP "${_l}" _n)
@@ -77,7 +92,12 @@ function(loathe_add_mod target)
     math(EXPR _i "${_i} + 1")
   endforeach()
   string(APPEND _masm "END\n")
-  string(APPEND _inc "#define LOATHE_PROXY_COUNT ${_i}\n#define LOATHE_PROXY_DLL L\"${A_PROXY}.dll\"\n")
+  string(APPEND _inc "#define LOATHE_PROXY_COUNT ${_i}\n")
+  if(A_PROXY STREQUAL "any")
+    string(APPEND _inc "#define LOATHE_PROXY_ANY 1\n#define LOATHE_PROXY_DLL L\"version.dll\"\n")
+  else()
+    string(APPEND _inc "#define LOATHE_PROXY_ANY 0\n#define LOATHE_PROXY_DLL L\"${A_PROXY}.dll\"\n")
+  endif()
   file(CONFIGURE OUTPUT ${_gen}/proxy_table.inc CONTENT "${_inc}" @ONLY)
   if(MSVC)
     file(CONFIGURE OUTPUT ${_gen}/proxy_stubs.asm CONTENT "${_masm}" @ONLY)
@@ -133,8 +153,8 @@ function(loathe_add_mod target)
     list(APPEND _deps ${LOATHE_DASHBOARD_GZ})
   endif()
   if(A_MANAGED)
-    string(APPEND _rc "BRIDGE RCDATA \"${LOATHE_BRIDGE_DLL}\"\nHARMONY RCDATA \"${LOATHE_HARMONY_DLL}\"\n")
-    list(APPEND _deps ${LOATHE_BRIDGE_DLL} ${LOATHE_HARMONY_DLL})
+    string(APPEND _rc "BRIDGE RCDATA \"${LOATHE_BRIDGE_DLL}\"\nBRIDGE_NET RCDATA \"${LOATHE_BRIDGE_NET_DLL}\"\nHARMONY RCDATA \"${LOATHE_HARMONY_DLL}\"\n")
+    list(APPEND _deps ${LOATHE_BRIDGE_DLL} ${LOATHE_BRIDGE_NET_DLL} ${LOATHE_HARMONY_DLL})
   endif()
   string(APPEND _rc "
 1 VERSIONINFO
@@ -174,7 +194,7 @@ END
   target_compile_definitions(${target} PRIVATE
     LOATHE_MOD_NAME="${target}" LOATHE_HAS_DASHBOARD=$<BOOL:${_dash}> LOATHE_HAS_MANAGED=$<BOOL:${A_MANAGED}>
     LOATHE_ANY_GAME=$<BOOL:${A_ANY_GAME}>)
-  set_target_properties(${target} PROPERTIES OUTPUT_NAME ${A_PROXY} PREFIX "")
+  set_target_properties(${target} PROPERTIES OUTPUT_NAME ${_outname} PREFIX "")
   if(A_OUTPUT_DIR)
     set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${A_OUTPUT_DIR} LIBRARY_OUTPUT_DIRECTORY ${A_OUTPUT_DIR})
   endif()
@@ -185,7 +205,7 @@ END
     add_dependencies(${target} loathe_bridge)
   endif()
   if(MSVC)
-    target_link_options(${target} PRIVATE /DEBUG /OPT:REF /OPT:ICF /PDBALTPATH:${A_PROXY}.pdb)
+    target_link_options(${target} PRIVATE /DEBUG /OPT:REF /OPT:ICF /PDBALTPATH:${_outname}.pdb)
   else()
     # One file: no libstdc++, libgcc or winpthread DLLs next to the game.
     target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++ -s)

@@ -29,7 +29,7 @@ namespace loathe::targets {
 namespace {
 
 const char* kFile = "mod_offsets.json";
-const char* kDictSections[] = { "rvas", "unity", "unreal", "godot", "structs" };
+const char* kDictSections[] = { "rvas", "unity", "dotnet", "unreal", "godot", "structs" };
 
 std::recursive_mutex g_mutex;
 json g_doc = json::object();       // merged defaults + mod_offsets.json
@@ -626,7 +626,7 @@ bool pin(const std::string& section, const std::string& name, const json& entry)
     std::lock_guard lock(g_mutex);
     if (name.empty() || name.size() > 120 || !entry.is_object()) return false;
     // Only the sections the runtime reads, so a pin can never write junk keys.
-    static const std::set<std::string> kSections = { "targets", "rvas", "unity", "unreal.bindings" };
+    static const std::set<std::string> kSections = { "targets", "rvas", "unity", "dotnet", "unreal.bindings" };
     if (!kSections.count(section)) return false;
     if (section == "targets") {
         json t = entry;

@@ -302,8 +302,8 @@ void run(std::set<std::string> parts)
     attempt("Game info", [&] {
         if (files::write_atomic(dir / L"game.json", game_info().dump(2))) files.push_back("game.json");
     });
-    if (parts.count("engine")) {
-        Engine* e = engines::primary();
+    // Every engine: a Godot C# game has both its C# code and Godot's classes.
+    if (parts.count("engine")) for (Engine* e : engines::all()) {
         if (e && e->id() != "native") {
             attempt(("Dumping " + e->label()).c_str(), [&] {
                 json r = e->dump(dir);

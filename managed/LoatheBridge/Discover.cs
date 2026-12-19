@@ -15,7 +15,8 @@ namespace Loathe.Bridge
 
         static readonly string[] NotGame = {
             "mscorlib", "System", "Mono.", "Unity", "netstandard", "0Harmony", "LoatheBridge", "Microsoft.", "Newtonsoft",
-            "DOTween", "I18N", "mcs", "Boo.", "nunit", "HarmonyX", "BepInEx", "MonoMod", "Mono.Cecil"
+            "DOTween", "I18N", "mcs", "Boo.", "nunit", "HarmonyX", "BepInEx", "MonoMod", "Mono.Cecil",
+            "Godot", "WindowsBase", "Sentry", "FMOD", "Steamworks.NET", "Facepunch"
         };
 
         public static bool IsGameAssembly(Assembly a)
@@ -77,6 +78,7 @@ namespace Loathe.Bridge
                 {
                     bool isMethod = m is MethodInfo;
                     if (isMethod ? methods >= 80 : values >= 120) continue;
+                    if (Explorer.Hidden(m)) continue;
                     if (m.Name.Contains("<") || m.Name.StartsWith("get_") || m.Name.StartsWith("set_") || m.Name.StartsWith("add_") || m.Name.StartsWith("remove_")) continue;
                     if (!(m is FieldInfo || m is PropertyInfo || m is MethodInfo)) continue;
                     if (!m.Name.ToLowerInvariant().Contains(ql)) continue;
@@ -93,6 +95,11 @@ namespace Loathe.Bridge
             var found = new List<object>();
             int visited = 0;
             var stack = new Stack<KeyValuePair<object, string>>();
+            if (GodotApi.Present)
+            {
+                var root = GodotApi.Root();
+                if (root != null) stack.Push(new KeyValuePair<object, string>(root, ""));
+            }
             foreach (var s in Unity.Scenes())
                 foreach (var go in Unity.SceneRoots(s)) stack.Push(new KeyValuePair<object, string>(go, Unity.SceneName(s)));
             foreach (var go in Unity.DontDestroyRoots()) stack.Push(new KeyValuePair<object, string>(go, "DontDestroyOnLoad"));
@@ -104,8 +111,9 @@ namespace Loathe.Bridge
                 string name = Unity.Name(kv.Key);
                 string path = kv.Value + "/" + name;
                 if (name.ToLowerInvariant().Contains(ql))
-                    found.Add(J.Obj("group", "object", "id", Explorer.Id(kv.Key), "title", name, "subtitle", path, "kind", "GameObject"));
-                foreach (var c in Unity.Children(kv.Key)) stack.Push(new KeyValuePair<object, string>(c, path));
+                    found.Add(J.Obj("group", "object", "id", Explorer.Id(kv.Key), "title", name, "subtitle", path,
+                                    "kind", GodotApi.IsObject(kv.Key) ? kv.Key.GetType().Name : "GameObject"));
+                foreach (var c in GodotApi.IsNode(kv.Key) ? GodotApi.Children(kv.Key) : Unity.Children(kv.Key)) stack.Push(new KeyValuePair<object, string>(c, path));
             }
             return found;
         }
@@ -118,6 +126,7 @@ namespace Loathe.Bridge
         static string Kind(Type t)
         {
             if (Unity.Component != null && Unity.Component.IsAssignableFrom(t)) return "Component";
+            if (Unity.IsGodotNodeType(t)) return "Node";
             if (t.IsEnum) return "enum";
             if (t.IsValueType) return "struct";
             return "class";
@@ -249,7 +258,21 @@ namespace Loathe.Bridge
                     if (f.IsStatic && f.DeclaringType == sub && sub.IsAssignableFrom(f.FieldType) && LooksSingleton(f.Name))
                         return "static:" + sub.AssemblyQualifiedName + "::" + f.Name;
             }
-            return Unity.UObject != null && Unity.UObject.IsAssignableFrom(t) ? "first" : null;
+            if (Unity.Findable(t)) return "first";
+            // Plain .NET: the object usually hangs off another class, like World.LocalPlayer.
+            string any = null;
+            foreach (var holder in GameTypes())
+            {
+                if (holder.IsGenericTypeDefinition) continue;
+                foreach (var f in holder.GetFields(Unity.All))
+                {
+                    if (!f.IsStatic || f.IsLiteral || f.Name.Contains("<") || !t.IsAssignableFrom(f.FieldType)) continue;
+                    string how = "static:" + holder.AssemblyQualifiedName + "::" + f.Name;
+                    if (LooksSingleton(f.Name)) return how;
+                    if (any == null) any = how;
+                }
+            }
+            return any;
         }
 
         static bool LooksSingleton(string n)
@@ -300,7 +323,7 @@ namespace Loathe.Bridge
                 foreach (var w in PlayerWords) if (t.Name.ToLowerInvariant().Contains(w)) playerish = true;
                 foreach (var m in t.GetMembers(Unity.All))
                 {
-                    if (m.Name.Contains("<")) continue;
+                    if (m.Name.Contains("<") || Explorer.Hidden(m)) continue;
                     var cat = Match(m.Name);
                     if (cat == null) continue;
                     Type vt = null;

@@ -13,19 +13,75 @@ namespace Loathe.Bridge
         public const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
 
         // Finds a type by full name in any loaded assembly. Cached, including misses.
+        // A hit is kept for good. A miss is only trusted until another assembly loads.
         public static Type T(string fullName)
         {
             Type t;
+            int missAt;
             lock (Types)
             {
-                if (Types.TryGetValue(fullName, out t)) return t;
+                if (Types.TryGetValue(fullName, out t) && t != null) return t;
             }
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            // Counting assemblies allocates, so a known miss is rechecked at most once a second.
+            lock (Types)
+            {
+                if (MissAt.TryGetValue(fullName, out missAt) && unchecked(Environment.TickCount - lastCount) < 1000 && missAt == asmCount) return null;
+            }
+            var asms = AppDomain.CurrentDomain.GetAssemblies();
+            lock (Types)
+            {
+                asmCount = asms.Length;
+                lastCount = Environment.TickCount;
+                if (MissAt.TryGetValue(fullName, out missAt) && missAt == asms.Length) return null;
+            }
+            t = null;
+            foreach (var asm in asms)
             {
                 try { t = asm.GetType(fullName, false); } catch { t = null; }
                 if (t != null) break;
             }
-            lock (Types) Types[fullName] = t;
+            lock (Types)
+            {
+                Types[fullName] = t;
+                if (t == null) MissAt[fullName] = asms.Length;
+                else MissAt.Remove(fullName);
+            }
+            return t;
+        }
+
+        static readonly Dictionary<string, int> MissAt = new Dictionary<string, int>();
+        static int asmCount = -1, lastCount;
+
+        // A type from its assembly qualified name. Looks in loaded assemblies first:
+        // in .NET, Type.GetType can load a second, empty copy of the game's assembly
+        // next to the one the game uses (Godot keeps game code in its own load context).
+        public static Type ByName(string aqn)
+        {
+            if (string.IsNullOrEmpty(aqn)) return null;
+            Type t = null;
+            string full = aqn, asmName = null;
+            int depth = 0, cut = -1;
+            for (int i = 0; i < aqn.Length; i++)
+            {
+                char c = aqn[i];
+                if (c == '[') depth++;
+                else if (c == ']') depth--;
+                else if (c == ',' && depth == 0) { cut = i; break; }
+            }
+            if (cut > 0)
+            {
+                full = aqn.Substring(0, cut).Trim();
+                var rest = aqn.Substring(cut + 1).Trim();
+                int comma = rest.IndexOf(',');
+                asmName = comma >= 0 ? rest.Substring(0, comma).Trim() : rest;
+            }
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (asmName != null && asm.GetName().Name != asmName) continue;
+                try { t = asm.GetType(full, false); } catch { t = null; }
+                if (t != null) return t;
+            }
+            try { t = Type.GetType(aqn, false); } catch { }
             return t;
         }
 
@@ -78,7 +134,9 @@ namespace Loathe.Bridge
         // Unity objects compare equal to null once destroyed.
         public static bool Alive(object o)
         {
-            return o != null && !o.Equals(null);
+            if (o == null) return false;
+            if (GodotApi.IsObject(o)) return GodotApi.Alive(o);
+            return !o.Equals(null);
         }
 
         public static bool IsUnityObject(object o)
@@ -93,6 +151,7 @@ namespace Loathe.Bridge
 
         public static string Name(object o)
         {
+            if (GodotApi.IsObject(o)) return GodotApi.Name(o);
             var n = Get(o, "name") as string;
             return string.IsNullOrEmpty(n) ? o.GetType().Name : n;
         }
@@ -155,14 +214,29 @@ namespace Loathe.Bridge
             return Call(go, "GetComponents", Component) as object[] ?? new object[0];
         }
 
+        // Godot nodes come from walking the scene tree, Unity objects from Unity.
         public static object FindFirst(Type t)
         {
+            if (IsGodotNodeType(t)) { var l = GodotApi.FindAll(t, 1); return l.Count > 0 ? l[0] : null; }
             return CallStatic(UObject, "FindObjectOfType", t);
         }
 
         public static Array FindAll(Type t)
         {
+            if (IsGodotNodeType(t)) return GodotApi.FindAll(t, 500).ToArray();
             return CallStatic(UObject, "FindObjectsOfType", t) as Array;
+        }
+
+        public static bool IsGodotNodeType(Type t)
+        {
+            var n = GodotApi.Node;
+            return n != null && t != null && n.IsAssignableFrom(t);
+        }
+
+        // A type whose live objects the engine can find for us.
+        public static bool Findable(Type t)
+        {
+            return t != null && (UObject != null && UObject.IsAssignableFrom(t) || IsGodotNodeType(t));
         }
 
         // ---- value conversion -----------------------------------------------
@@ -193,8 +267,9 @@ namespace Loathe.Bridge
             var ctor = FindCtor(t, parts.Count);
             if (ctor != null)
             {
+                var ps = ctor.GetParameters();
                 var args = new object[parts.Count];
-                for (int i = 0; i < args.Length; i++) args[i] = parts[i];
+                for (int i = 0; i < args.Length; i++) args[i] = System.Convert.ChangeType(parts[i], ps[i].ParameterType, CultureInfo.InvariantCulture);
                 return ctor.Invoke(args);
             }
             throw new ArgumentException("can not turn this value into " + t.Name);
@@ -207,7 +282,8 @@ namespace Loathe.Bridge
                 var ps = c.GetParameters();
                 if (ps.Length != n) continue;
                 bool ok = true;
-                foreach (var p in ps) if (p.ParameterType != typeof(float)) ok = false;
+                foreach (var p in ps)
+                    if (p.ParameterType != typeof(float) && p.ParameterType != typeof(double) && p.ParameterType != typeof(int)) ok = false;
                 if (ok) return c;
             }
             return null;
@@ -220,8 +296,13 @@ namespace Loathe.Bridge
 
         public static bool IsVector(Type t)
         {
-            return t.Namespace == "UnityEngine" && (t.Name == "Vector2" || t.Name == "Vector3" || t.Name == "Vector4" ||
-                                                   t.Name == "Quaternion" || t.Name == "Color" || t.Name == "Vector2Int" || t.Name == "Vector3Int");
+            if (t.Namespace == "UnityEngine")
+                return t.Name == "Vector2" || t.Name == "Vector3" || t.Name == "Vector4" || t.Name == "Quaternion" || t.Name == "Color" ||
+                       t.Name == "Vector2Int" || t.Name == "Vector3Int";
+            if (t.Namespace == "Godot")
+                return t.Name == "Vector2" || t.Name == "Vector3" || t.Name == "Vector4" || t.Name == "Quaternion" || t.Name == "Color" ||
+                       t.Name == "Vector2I" || t.Name == "Vector3I" || t.Name == "Vector4I";
+            return false;
         }
 
         public static string Friendly(Type t)

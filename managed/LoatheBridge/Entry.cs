@@ -73,16 +73,22 @@ namespace Loathe.Bridge
                 case "ref.skip": return J.Obj("ok", Skips.Set(J.Sub(a, "ref"), J.Bool(a, "on")));
                 case "search": return Discover.Search(a);
                 case "discover": return Discover.Run(a);
+#if SEER_DOTNET
+                case "menu.update":
+                case "menu.poll": throw new NotSupportedException("in .NET games the in-game menu is drawn by the ImGui overlay");
+#else
                 case "menu.update": return Overlay.Update(a);
                 case "menu.poll": return Overlay.Poll();
+#endif
                 case "dump": return Dumper.Run(a);
                 default: throw new ArgumentException("unknown op " + op);
             }
         }
     }
 
-    // Runs work on Unity's main thread. Hooks Application.onBeforeRender, with
-    // Camera.onPreCull as a fallback for very old Unity versions.
+    // Runs work on the game's main thread. Unity: Application.onBeforeRender, with
+    // Camera.onPreCull as a fallback for very old versions. Godot: SceneTree.ProcessFrame.
+    // Plain .NET games have no main loop we know of, so work runs on the caller's thread.
     public static class Pump
     {
         class Job
@@ -103,6 +109,11 @@ namespace Loathe.Bridge
         public static void Install()
         {
             if (installed) return;
+            if (GodotApi.Present)
+            {
+                try { installed = GodotApi.HookFrames(typeof(Pump).GetMethod("Tick")); } catch { }
+                return;
+            }
             var app = Unity.T("UnityEngine.Application");
             var ev = app != null ? app.GetEvent("onBeforeRender") : null;
             if (ev != null)
@@ -150,6 +161,7 @@ namespace Loathe.Bridge
 
         public static object Run(Func<object> work)
         {
+            if (!installed) Install();  // Godot's scene tree may not have existed at start
             if (OnMainThread) return work();
             // No frames yet (loading screen, or the hook failed): run here and hope.
             if (!installed || ticks == 0) return work();

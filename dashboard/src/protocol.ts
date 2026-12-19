@@ -8,7 +8,7 @@ export interface Reply { id: number; ok: boolean; result?: unknown; error?: stri
 export interface EventMsg { event: string; data: unknown }
 
 export type Status = "ok" | "healed" | "pending" | "broken";
-export type EngineId = "unity" | "unreal" | "godot" | "native";
+export type EngineId = "unity" | "dotnet" | "unreal" | "godot" | "native";
 
 export interface Settings {
   accent: string;

@@ -32,14 +32,38 @@ extern "C" uintptr_t loathe_proxy_missing()
     return 0;
 }
 
-void bind_real()
+// The System32 DLL we stand in for. A multi-name build uses its own file name,
+// so version.dll renamed to winmm.dll forwards to the real winmm.dll.
+const wchar_t* real_name(HMODULE self)
+{
+#if LOATHE_PROXY_ANY
+    static wchar_t name[64];
+    static const wchar_t* const kKnown[] = { L"version.dll", L"winmm.dll", L"dinput8.dll", L"dxgi.dll", L"d3d9.dll" };
+    wchar_t file[MAX_PATH];
+    DWORD n = GetModuleFileNameW(self, file, MAX_PATH);
+    if (n && n < MAX_PATH) {
+        const wchar_t* base = wcsrchr(file, L'\\');
+        base = base ? base + 1 : file;
+        for (auto* k : kKnown)
+            if (_wcsicmp(base, k) == 0) {
+                wcscpy_s(name, k);
+                return name;
+            }
+    }
+#else
+    (void)self;
+#endif
+    return LOATHE_PROXY_DLL;
+}
+
+void bind_real(HMODULE self)
 {
     for (auto& p : loathe_proxy_table) p = reinterpret_cast<void*>(&loathe_proxy_missing);
     wchar_t path[MAX_PATH];
     UINT n = GetSystemDirectoryW(path, MAX_PATH);
     if (n == 0 || n + 20 >= MAX_PATH) return;
     wcscat_s(path, MAX_PATH, L"\\");
-    wcscat_s(path, MAX_PATH, LOATHE_PROXY_DLL);
+    wcscat_s(path, MAX_PATH, real_name(self));
     HMODULE real = LoadLibraryW(path);
     if (!real) return;
     for (size_t i = 0; i < sizeof(kExportNames) / sizeof(kExportNames[0]); i++)
@@ -104,7 +128,7 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved)
 {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(module);
-        bind_real();
+        bind_real(module);
         register_games();
         auto& m = loathe::detail::mod();
         // An exported menu only runs in the game it was made for.

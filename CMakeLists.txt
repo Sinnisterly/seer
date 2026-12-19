@@ -51,8 +51,13 @@ if(PROJECT_IS_TOP_LEVEL)
   if(LOATHE_ANY_GAME)
     set(_any ANY_GAME)
   endif()
+  # The universal build answers to every proxy name, so one file works in any game.
+  set(_proxy ${LOATHE_PROXY})
+  if(LOATHE_ANY_GAME AND LOATHE_PROXY STREQUAL "version")
+    set(_proxy any)
+  endif()
   loathe_add_mod(seer
-    PROXY ${LOATHE_PROXY}
+    PROXY ${_proxy}
     GAMES ${LOATHE_GAMES}
     ${_managed} ${_any}
     OUTPUT_DIR ${CMAKE_BINARY_DIR}/out)
