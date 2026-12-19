@@ -173,7 +173,16 @@ void act(json a)
 void draw_item(const json& it)
 {
     std::string type = it.value("type", ""), text = it.value("text", ""), id = it.value("id", "");
-    if (type == "header") { ImGui::SeparatorText(text.c_str()); return; }
+    if (type == "header") {
+        // Accent text over a full-width line. ImGui's SeparatorText puts a short bar on the left
+        // that reads like a switch next to the checkboxes.
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_CheckMark));
+        ImGui::TextUnformatted(text.c_str());
+        ImGui::PopStyleColor();
+        ImGui::Separator();
+        return;
+    }
     if (type == "text") { ImGui::TextWrapped("%s", text.c_str()); return; }
     if (type == "separator") { ImGui::Separator(); return; }
     ImGui::PushID(id.c_str());
@@ -221,7 +230,9 @@ void draw_menu()
     if (!g_frame.visible || !g_frame.menu.is_object()) return;
     const json& m = g_frame.menu;
     ImGui::SetNextWindowPos(ImVec2(40, 60), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2((float)m.value("width", 380), 0), ImGuiCond_FirstUseEver);
+    // Width is the one set in the Menu Builder. Height follows the content.
+    float width = (float)std::clamp(m.value("width", 380), 260, 640);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0), ImVec2(width, FLT_MAX));
     bool open = true;
     std::string title = m.value("title", "Mod menu") + "###loathe_menu";
     if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -241,6 +252,7 @@ void draw_menu()
         }
         ImGui::Spacing();
         ImGui::TextDisabled("%s hides this menu", m.value("hotkey", "Insert").c_str());
+        if (m.contains("credit") && m["credit"].is_string()) ImGui::TextDisabled("%s", m["credit"].get<std::string>().c_str());
     }
     ImGui::End();
     if (!open) act({ { "op", "close" } });

@@ -124,7 +124,7 @@ function EditDialog({ def, onClose }: { def: FeatureDef | null; onClose: () => v
       }
     >
       <div className="grid2">
-        <label className="field"><span>Name</span><input className="input" value={form.name} onChange={(e) => set({ name: e.target.value })} /></label>
+        <label className="field"><span>Name shown in menus</span><input className="input" value={form.name} onChange={(e) => set({ name: e.target.value })} /><small>Only a label. It does not change what the feature controls.</small></label>
         <label className="field"><span>Group</span><input className="input" value={form.group ?? ""} onChange={(e) => set({ group: e.target.value })} /></label>
       </div>
       <label className="field"><span>Description (shown in menus)</span><input className="input" value={form.description ?? ""} onChange={(e) => set({ description: e.target.value })} /></label>

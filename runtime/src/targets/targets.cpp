@@ -485,6 +485,16 @@ void load()
     std::vector<std::string> ignored;
     defaults = clean(defaults, ignored);
 
+    if (detail::player()) {
+        // Exported menu: the offsets it was made with are packed in the DLL. They still heal in memory.
+        json packed = detail::pack_section("offsets");
+        if (packed.is_object()) defaults = merge(defaults, clean(packed, ignored));
+        g_doc = defaults;
+        g_policy = Policy::Auto;
+        if (g_doc.contains("structs")) symbols::load_from(g_doc["structs"]);
+        return;
+    }
+
     auto path = paths::file(kFile);
     auto loaded = files::load_json(path);
     json over = json::object();
@@ -696,6 +706,7 @@ bool save()
 
 std::filesystem::path dump(const std::string& why)
 {
+    if (detail::player()) return {};  // players get no offset dumps in their game folder
     json doc;
     json info;
     {

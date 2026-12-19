@@ -410,6 +410,14 @@ std::map<std::string, Handler>& table()
 
         // ---- in-game menu ----
         h["menu.get"] = [](const json&) { return json{ { "layout", menu::layout() }, { "status", menu::status() }, { "hint", menu::hint() } }; };
+        h["export.info"] = [](const json&) {
+            const GameInfo* g = current_game();
+            json feats = features::list_json();
+            json l = menu::layout();
+            return json{ { "file", detail::export_file_name() }, { "game", g ? g->display : "" }, { "exe", paths::exe_name() },
+                         { "features", feats.size() }, { "title", l.value("title", "Mod menu") }, { "hotkey", l.value("hotkey", "Insert") },
+                         { "renderer", l.value("renderer", "auto") }, { "credit", "Made with Seer" } };
+        };
         h["menu.set"] = [](const json& a) { return self::menu_set(a.value("layout", json::object()), a.value("send", false)); };
         h["menu.status"] = [](const json&) { return json{ { "status", menu::status() }, { "hint", menu::hint() } }; };
         h["menu.resolved"] = [](const json&) { return json{ { "menu", menu::resolved() }, { "revision", menu::revision() } }; };

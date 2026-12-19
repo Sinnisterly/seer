@@ -7,6 +7,7 @@ import { Icon } from "../ui/Icon";
 import { Empty, HotkeyInput, IconBtn, Kbd, Slider } from "../ui/controls";
 import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
+import { ExportDialog } from "./ExportDialog";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -117,6 +118,7 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
   const [hint, setHint] = useState<Hint | null>(null);
   const [feats, setFeats] = useState<FeatureView[]>([]);
   const [dirty, setDirty] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [announce, setAnnounce] = useState("");
   const refocus = useRef<string | null>(null);
   const listRef = useRef<HTMLOListElement>(null);
@@ -168,8 +170,8 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
     }
   };
 
-  const save = async (send: boolean) => {
-    if (!layout) return;
+  const save = async (send: boolean): Promise<boolean> => {
+    if (!layout) return false;
     try {
       const r = await t.request<{ layout: MenuLayout; status: MenuStatus; problems?: string[] }>("menu.set", { layout: { ...layout, tabs: strip(tabs) }, send });
       setLayout(r.layout);
@@ -180,8 +182,10 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
         else toast("warn", "Saved, but the game cannot draw it", r.status.reason || r.status.alternative);
       } else toast("success", "Menu saved", "Saved to mod_menu.json.");
       for (const p of r.problems ?? []) toast("warn", "Fixed a problem in the menu", p);
+      return true;
     } catch (e) {
       toast("error", "Could not save the menu", errText(e));
+      return false;
     }
   };
 
@@ -215,10 +219,12 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
           <p>Put your features into an in-game menu. The preview on the right works for real: it changes the game.</p>
         </div>
         <Tip content="Save to mod_menu.json without showing it in game"><button className="btn" onClick={() => save(false)} disabled={!dirty}><Icon name="save" size={14} /> Save</button></Tip>
+        <Tip content="Save this menu and its features as a standalone DLL for players"><button className="btn" onClick={() => setExporting(true)}><Icon name="download" size={14} /> Export</button></Tip>
         {status?.enabled && <Tip content="Take the menu out of the game. It stays saved here."><button className="btn" onClick={remove}><Icon name="x" size={14} /> Remove from game</button></Tip>}
         <Tip content={status?.enabled ? "Save and replace the menu in the game, with any new look or renderer" : "Save and turn the menu on in the game"}><button className="btn primary" onClick={() => save(true)}><Icon name="play" size={14} /> {status?.enabled ? "Update in game" : "Send to game"}</button></Tip>
       </div>
 
+      <ExportDialog open={exporting} dirty={dirty} onSave={() => save(false)} onClose={() => setExporting(false)} />
       {status && <StatusCard status={status} hint={hint} onPop={popOut} onVisible={async (v) => { setStatus(await t.request<MenuStatus>("menu.visible", { visible: v })); }} />}
 
       <div className="builder">

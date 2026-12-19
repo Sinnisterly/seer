@@ -46,6 +46,17 @@ Lay out an in-game menu: tabs, single features, *All features* (grouped, new one
 
 ![Menu Builder](screenshots/24-menu-builder.png)
 
+### Export as a standalone DLL
+
+When the menu is how you want it, press **Export**. Seer builds a `version.dll` that holds your menu, your features and the offsets they use, and your browser saves it where you choose.
+
+- Drop it next to the game exe, the same as Seer. It opens your menu with its hotkey and nothing else: no dashboard, no explorer.
+- Players can turn features on and off and change values and hotkeys. Their choices are kept in `seer_player.json`. Deleting that file resets them.
+- It only loads for the game it was made for. Any other program just gets the normal `version.dll`.
+- The menu shows "Made with Seer" at the bottom.
+- If a game update moves something, the DLL tries the same repairs Seer does. Features that still cannot be found turn off with a reason in `seer.log`.
+- An exported DLL cannot export again. Make changes in Seer and export a new one.
+
 ## Dumper
 
 Writes to the `dump` folder next to the DLL. **Open the dump folder** opens it.

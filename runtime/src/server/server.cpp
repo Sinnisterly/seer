@@ -239,6 +239,25 @@ void serve_one(const std::shared_ptr<Client>& c)
                 http_reply(c->s, "200 OK", "text/html; charset=utf-8", g_page,
                            "Content-Encoding: gzip\r\nContent-Security-Policy: default-src 'self' 'unsafe-inline' data: ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:\r\n");
             }
+        } else if (route == "/export") {
+            // The exported menu DLL. Needs the key, and only the dashboard page itself may ask:
+            // a request from another site is refused even if it somehow has the key.
+            std::string site = util::lower(header(req, "sec-fetch-site"));
+            if (!token_ok || !origin_ok(header(req, "origin")) || (!site.empty() && site != "same-origin" && site != "none")) {
+                http_reply(c->s, "403 Forbidden", "text/plain", "Not allowed.");
+            } else {
+                touch();
+                std::string why;
+                std::string bytes = detail::build_export(why);
+                if (bytes.empty()) {
+                    http_reply(c->s, "409 Conflict", "text/plain; charset=utf-8", why.empty() ? "Could not export the menu." : why);
+                } else {
+                    std::string name = detail::export_file_name();
+                    for (char& ch : name)
+                        if (ch == '"' || ch == '\\' || ch < 0x20) ch = '_';
+                    http_reply(c->s, "200 OK", "application/octet-stream", bytes, std::format("Content-Disposition: attachment; filename=\"{}\"\r\n", name).c_str());
+                }
+            }
         } else if (route == "/health") {
             http_reply(c->s, "200 OK", "application/json", token_ok ? R"({"ok":true})" : R"({"ok":false})");
         } else {

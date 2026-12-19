@@ -114,7 +114,7 @@ export class MockBackend {
       log: (l, tag, text) => this.log(l, tag, text),
     });
     const boot: [LogLine["level"], string, string][] = [
-      ["info", "Runtime", "loathe_mock on loathe-boilerplate 0.2.1 (x64)"],
+      ["info", "Runtime", "loathe_mock on loathe-boilerplate 0.3.0 (x64)"],
       ["info", "Runtime", "Game: Mock Game (all engines), exe ExampleGame.exe, build 1.4.2.0 pe-6578A1F0"],
       ["info", "Engines", "Unity (Mono) ready: yes"],
       ["info", "Unity", "bridge is up"],
@@ -348,7 +348,7 @@ export class MockBackend {
       case "ping": return { pong: true };
       case "hello":
         return {
-          sdk: "0.2.1", mod: "loathe_mock", game: { id: "mock", display: "Mock Game (all engines)", engine: "auto" }, exe: "ExampleGame.exe",
+          sdk: "0.3.0", mod: "loathe_mock", game: { id: "mock", display: "Mock Game (all engines)", engine: "auto" }, exe: "ExampleGame.exe",
           build: "1.4.2.0 pe-6578A1F0", arch: "x64", pid: 4242, hooks: "minhook",
           engines: Object.values(this.engines).map((e) => ({ id: e.id, label: e.label, ready: true, info: {} })),
           settings: this.settings, unsaved: this.unsaved, mock: true, dataDir: "C:\\Games\\Mock",

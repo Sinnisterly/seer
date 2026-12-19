@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 (2026-12-19)
+
+- **Export** in the Menu Builder: saves your menu, features and offsets as a standalone `version.dll` where you choose. It runs only the menu (no dashboard), loads only for its game, keeps the player's choices in `seer_player.json`, and shows "Made with Seer".
+- In-game menu keeps the width set in the Menu Builder. ImGui used to resize it to fit, and Unity reset it after the first frame.
+- Headings in the in-game menu are plain accent text with a line under them, so they no longer look like toggles.
+- Feature dialogs: the name field is now "Name shown in menus", with a note that renaming it does not change what the feature controls. New features from the Explorer get a readable name (`m_godMode` becomes "God mode").
+- A saved toggle that waits for the game says so once in `seer.log`.
 ## 0.2.1 (2026-12-19)
 
 Fixes from testing the universal build in a Unity Mono game.

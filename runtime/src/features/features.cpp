@@ -43,6 +43,7 @@ struct State
     double base = 0, last_written = 0;
     bool toggled = false;        // a toggle's on value has been written (or its method called)
     uint64_t retry_at = 0;       // next try for a toggle that is waiting for the game
+    bool told_waiting = false;   // logged once that a saved toggle is waiting
     hotkey::Key key;
     hotkey::Watch watch;
 };
@@ -309,6 +310,9 @@ void tick(State& s)
             if (check(s) && do_toggle(s, true, why)) {
                 s.toggled = true;
                 log::info("Features", "{} on", s.def.value("name", "?"));
+            } else if (!s.told_waiting) {
+                s.told_waiting = true;
+                log::info("Features", "{} is waiting for the game: {}", s.def.value("name", "?"), why.empty() ? s.reason : why);
             }
             return;
         }
@@ -537,11 +541,43 @@ bool trigger(const std::string& id)
 
 json file_doc();
 
+// Player mode: features come from the pack. The player's own choices (on or off, value,
+// hotkey) are kept in seer_player.json, so deleting that file only resets them.
+const char* kPlayerFile = "seer_player.json";
+
+void load_player()
+{
+    json choices = json::object();
+    auto saved = files::load_json(paths::file(kPlayerFile));
+    if (saved.doc.is_object() && saved.doc.contains("features") && saved.doc["features"].is_object()) choices = saved.doc["features"];
+    const json& list = detail::pack_section("features");
+    if (list.is_array())
+        for (auto f : list) {
+            std::string why;
+            if (!valid(f, why)) {
+                log::warn("Features", "Packed feature {} skipped: {}", f.is_object() ? f.value("name", "?") : "?", why);
+                continue;
+            }
+            bool on = false;
+            std::string id = f.value("id", "");
+            if (choices.contains(id) && choices[id].is_object()) {
+                const json& c = choices[id];
+                if (c.contains("enabled") && c["enabled"].is_boolean()) on = c["enabled"];
+                if (c.contains("value") && c["value"].is_number()) f["value"] = c["value"];
+                if (c.contains("hotkey") && c["hotkey"].is_string()) f["hotkey"] = c["hotkey"];
+            }
+            add_state(f, on);
+        }
+    log::info("Features", "{} feature{} in this menu", g_order.size(), g_order.size() == 1 ? "" : "s");
+    changed();
+}
+
 void load()
 {
     std::lock_guard lock(g_mutex);
     g_items.clear();
     g_order.clear();
+    if (detail::player()) return load_player();
     auto path = paths::file(kFile);
     auto loaded = files::load_json(path);
     if (!loaded.doc.is_object()) return;
@@ -657,6 +693,17 @@ json file_doc()
 
 bool save()
 {
+    if (detail::player()) {
+        json choices = json::object();
+        {
+            std::lock_guard lock(g_mutex);
+            for (auto& id : g_order) {
+                auto& st = g_items[id];
+                choices[id] = { { "enabled", st.enabled }, { "value", st.def.value("value", 0.0) }, { "hotkey", hotkey::format(st.key) } };
+            }
+        }
+        return files::write_atomic(paths::file(kPlayerFile), json{ { "version", 1 }, { "features", choices } }.dump(2));
+    }
     json doc = file_doc();
     auto path = paths::file(kFile);
     bool ok = files::write_atomic(path, doc.dump(2));

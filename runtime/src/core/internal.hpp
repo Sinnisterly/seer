@@ -20,6 +20,7 @@ struct ModConfig
     int game = -1;  // index into games
     bool universal = false;      // built with ANY_GAME
     bool detected = false;       // this game was not listed: its profile was made at startup
+    json pack;                   // an exported menu packed on the end of this DLL (player mode), or null
 };
 
 ModConfig& mod();
@@ -29,6 +30,15 @@ std::optional<std::string> resource(const std::string& name);  // RCDATA bytes
 // Pushes an event to connected dashboards.
 void emit(const std::string& event, const json& data);
 void set_emitter(std::function<void(const std::string&, const json&)> fn);
+
+// Exported menus (pack.cpp). A DLL with a pack runs in player mode: no dashboard,
+// menu, features and offsets come from the pack.
+bool load_pack(void* self);                  // DllMain only
+bool player();
+const json& pack_section(const char* name);  // "menu", "features", "offsets", "game"; null when missing
+std::string credit();                        // "Made with Seer" in player mode, else empty
+std::string export_file_name();              // "version.dll"
+std::string build_export(std::string& why);  // empty on failure
 
 // Resolves a native ref (address, module+rva or target, with a pointer chain). features.cpp.
 std::optional<uintptr_t> native_ref_address(const json& ref, std::string& why);

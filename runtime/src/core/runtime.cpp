@@ -52,6 +52,7 @@ DWORD WINAPI worker(LPVOID)
     log::set_level(log::level_from(s.log_level));
     log::init(paths::file("seer.log").wstring(), s.console);
     log::info("Runtime", "{} on loathe-boilerplate {} ({})", m.mod_name, LOATHE_SDK_VERSION_STR, LOATHE_ARCH_NAME);
+    if (player()) log::info("Runtime", "Exported menu ({}), made {}. {}", pack_section("game").value("display", "?"), m.pack.value("made", "?"), credit());
     log::info("Runtime", "Game: {} ({}), exe {}, build {}", g ? g->display : "unknown", g ? g->engine : "?", paths::exe_name(), game_build());
     log::info("Runtime", "Files go in {}", util::narrow(paths::data_dir().wstring()));
 
@@ -69,7 +70,7 @@ DWORD WINAPI worker(LPVOID)
         features::load();
         features::start();
         if (g) run_ready(g->id);
-        if (s.dashboard) dashboard::start();
+        if (s.dashboard && !player()) dashboard::start();
         self::set_runtime_state("running");
     } catch (const std::exception& e) {
         log::error("Runtime", "Start up failed: {}", e.what());
@@ -103,7 +104,7 @@ void worker_tick(hotkey::Watch& open_key, hotkey::Watch& repair_key, const hotke
                  const std::filesystem::path& flag, bool& env_repair)
 {
     {
-        if (open_key.pressed(k_open)) dashboard::open();
+        if (!player() && open_key.pressed(k_open)) dashboard::open();
         bool want_repair = repair_key.pressed(k_repair) || env_repair;
         std::error_code ec;
         if (std::filesystem::exists(flag, ec)) {

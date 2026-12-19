@@ -6,6 +6,7 @@
 //   none   - nothing can draw in this game (Vulkan, DirectX 12, IL2CPP without the overlay)
 #include "self/self.hpp"
 #include "core/internal.hpp"
+#include <stdexcept>
 #include "features/hotkey.hpp"
 #include "loathe/dashboard.hpp"
 #include "loathe/engine.hpp"
@@ -101,6 +102,15 @@ json clean(const json& in, std::vector<std::string>* problems)
 
 void load()
 {
+    if (detail::player()) {
+        // An exported menu: the layout is in the DLL and is always on.
+        std::vector<std::string> problems;
+        json d = clean(detail::pack_section("menu"), &problems);
+        d["enabled"] = true;
+        std::lock_guard lock(g_mutex);
+        g_layout = d;
+        return;
+    }
     auto path = paths::file(kFile);
     auto text = files::read(path);
     json d = default_layout();
@@ -133,6 +143,7 @@ json resolve(const json& layout)
     auto list = features::snapshot();
     json out = { { "title", layout.value("title", "Mod menu") }, { "hotkey", layout.value("hotkey", "Insert") },
                  { "accent", layout.value("accent", "") }, { "width", layout.value("width", 380) }, { "tabs", json::array() } };
+    if (auto c = detail::credit(); !c.empty()) out["credit"] = c;
     if (out["accent"].get<std::string>().empty()) out["accent"] = settings::get().accent;
     for (auto& t : layout["tabs"]) {
         json tab = { { "name", t["name"] }, { "items", json::array() } };
@@ -208,7 +219,7 @@ void pick_renderer()
         }
     }
     if (r != g_renderer || why != g_reason) {
-        if (r == "none" && !why.empty()) log::info("Menu", "No in-game menu: {}. The browser pop-out still works.", why);
+        if (r == "none" && !why.empty()) log::info("Menu", "No in-game menu: {}.{}", why, detail::player() ? " Feature hotkeys still work." : " The browser pop-out still works.");
         else if (r != "none") log::info("Menu", "In-game menu and status text drawn by {}", r == "unity" ? "Unity IMGUI" : r == "imgui" ? "the ImGui overlay" : g_claimed);
         g_renderer = r;
         g_reason = why;
@@ -226,6 +237,18 @@ json state_hint()
         std::lock_guard lock(g_mutex);
         if (g_state == "failed") { state = "error"; why = g_state_why; }
         else if (g_state == "starting") state = "not-ready";
+    }
+    if (detail::player()) {
+        // Exported menu: no dashboard. The hint names the menu key and the credit.
+        json l = menu::layout();
+        if (state.empty()) state = "ready";
+        std::string key = l.value("hotkey", "Insert");
+        std::string title = l.value("title", "the menu");
+        if (state == "ready") { text = std::format("{} opens {}", key, title); color = "#3FB950"; }
+        else if (state == "not-ready") { text = std::format("{} - the game is still loading", title); color = "#D29922"; }
+        else { text = "Error: " + (why.empty() ? std::string("see seer.log") : why); color = "#F85149"; }
+        return { { "visible", s.hint }, { "key", key }, { "hideKey", s.key_hint }, { "text", text },
+                 { "tip", std::format("{} hides this. {}", s.key_hint, detail::credit()) }, { "state", state }, { "color", color } };
     }
     if (state.empty()) state = ds == "error" ? "error" : ds == "off" ? "off" : "ready";
     if (state == "ready") { text = "Ready"; color = "#3FB950"; }
@@ -412,6 +435,7 @@ std::string renderer()
 namespace self {
 json menu_set(const json& layout_in, bool send)
 {
+    if (detail::player()) throw std::runtime_error("an exported menu cannot be changed");
     std::vector<std::string> problems;
     json d = clean(layout_in, &problems);
     if (send) d["enabled"] = true;

@@ -18,6 +18,12 @@ const kinds: { value: FeatureKind; label: string; help: string; method?: boolean
 ];
 const types = ["float", "double", "int32", "uint32", "int64", "int16", "int8", "uint8", "bool"];
 
+// "m_godMode" -> "God mode", "SetInvincible" -> "Set invincible". Only a starting point the user can change.
+export function niceName(raw: string) {
+  const words = raw.replace(/^(m_|_)/, "").replace(/^get_|^set_/, "").replace(/[_]+/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").trim().toLowerCase();
+  return words ? words[0].toUpperCase() + words.slice(1) : raw;
+}
+
 export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | null; onClose: () => void; onSaved?: () => void }) {
   const { t } = useStore();
   const toast = useToast();
@@ -39,7 +45,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
 
   useEffect(() => {
     if (!picked) return;
-    setName(picked.label.split(/[./]/).filter(Boolean).pop() ?? picked.label);
+    setName(niceName(picked.label.split(/[./]/).filter(Boolean).pop() ?? picked.label));
     setGroup("");
     setKind(picked.isMethod ? (picked.boolArg ? "toggle" : "call") : picked.bytes ? "patch" : picked.valueType === "bool" ? "toggle" : "freeze");
     setOnValue("1");
@@ -121,8 +127,8 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
     >
       <div className="badge accent mono" style={{ alignSelf: "flex-start", height: "auto", padding: "4px 9px", whiteSpace: "normal" }}>{picked?.label}</div>
       <div className="grid2">
-        <label className="field"><span>Name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus /></label>
-        <label className="field"><span>Group (optional)</span><input className="input" value={group} placeholder="Player, Combat, ..." onChange={(e) => setGroup(e.target.value)} /></label>
+        <label className="field"><span>Name shown in menus</span><input className="input" value={name} placeholder="God mode" onChange={(e) => setName(e.target.value)} autoFocus /><small>Only a label. Rename it freely: it does not change what the feature controls.</small></label>
+        <label className="field"><span>Group (optional)</span><input className="input" value={group} placeholder="Player, Combat, ..." onChange={(e) => setGroup(e.target.value)} /><small>The heading it shows under in menus.</small></label>
       </div>
       <div className="field">
         <span>What it does</span>

@@ -139,7 +139,14 @@ namespace Loathe.Bridge
                 // Free the mouse while the menu is open. The game may lock it again next frame.
                 if (G.LockState != null && G.LockMode != null) G.LockState.SetValue(null, Enum.ToObject(G.LockMode, 0), null);
                 if (G.CursorVisible != null) G.CursorVisible.SetValue(null, true, null);
-                if (rect == null) rect = Activator.CreateInstance(G.Rect, 40f, 40f, (float)J.Num(m, "width", 360), 10f);
+                float width = (float)Math.Max(260, Math.Min(640, J.Num(m, "width", 380)));
+                if (rect == null) rect = Activator.CreateInstance(G.Rect, 40f, 40f, width, 10f);
+                else
+                {
+                    // Keep the Menu Builder's width after a drag or an update. Rect is a boxed struct, so this edits our copy.
+                    var wp = G.Rect.GetProperty("width");
+                    if (wp != null && Math.Abs((float)wp.GetValue(rect, null) - width) > 0.5f) wp.SetValue(rect, width, null);
+                }
                 rect = G.Window.Invoke(null, new object[] { 0x10AE, rect, G.WindowFn, J.Str(m, "title", "Menu"), G.NoOpts });
             }
             catch (Exception e)
@@ -202,6 +209,12 @@ namespace Loathe.Bridge
             var cur = tabs[Math.Min(tab, tabs.Count - 1)] as Dictionary<string, object>;
             var items = cur != null && cur.ContainsKey("items") ? cur["items"] as List<object> : null;
             if (items != null) foreach (var o in items) Item(o as Dictionary<string, object>);
+            string credit = J.Str(m, "credit");
+            if (credit.Length > 0)
+            {
+                Call(G.Space, 6f);
+                Call(G.Label, "<size=11><color=#8b949e>" + credit + "</color></size>", G.NoOpts);
+            }
             Call(G.DragWindow);
         }
 

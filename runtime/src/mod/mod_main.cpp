@@ -78,6 +78,7 @@ int pick_game()
         for (auto& e : games[i].exes)
             if (loathe::util::iequals(e, file)) return (int)i;
 #if LOATHE_ANY_GAME
+    if (loathe::detail::player()) return -1;
     // Universal build: any other exe gets a profile made from its name. The engine
     // is detected later on the worker thread. Helper processes only forward.
     static const char* const kSkip[] = { "unitycrashhandler", "crashreportclient", "crashpad_handler", "unrealcefsubprocess",
@@ -106,6 +107,19 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved)
         bind_real();
         register_games();
         auto& m = loathe::detail::mod();
+        // An exported menu only runs in the game it was made for.
+        if (loathe::detail::load_pack(module)) {
+            const auto& g = m.pack["game"];
+            std::vector<std::string> exes;
+            if (g.contains("exes") && g["exes"].is_array())
+                for (auto& e : g["exes"])
+                    if (e.is_string()) exes.push_back(e.get<std::string>());
+            m.games = { { g.value("id", "game"), g.value("display", "Game"), g.value("engine", "detect"), exes } };
+            m.dashboard = false;
+            m.universal = false;
+            const auto& menu = m.pack.contains("menu") ? m.pack["menu"] : loathe::json();
+            m.mod_name = menu.is_object() ? menu.value("title", std::string("Mod menu")) : std::string("Mod menu");
+        }
         m.game = pick_game();
         // Unknown exe (launcher, crash reporter): just forward the exports.
         if (m.game >= 0) loathe::detail::attach(module);

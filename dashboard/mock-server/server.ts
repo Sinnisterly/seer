@@ -45,6 +45,12 @@ const server = createServer((req, res) => {
       })
       .end(page);
   }
+  if (url.pathname === "/export") {
+    // A small stand-in file: the real one is the game's DLL with the menu packed on the end.
+    if (!ok || !originOk(req.headers.origin)) return void res.writeHead(403).end("Not allowed.");
+    const body = Buffer.from("MZ mock export of the menu\n" + JSON.stringify(backend.handle({ id: 0, op: "menu.get", args: {} }).result ?? {}));
+    return void res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": 'attachment; filename="version.dll"', "Cache-Control": "no-store" }).end(body);
+  }
   res.writeHead(404).end("Not found.");
 });
 

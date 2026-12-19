@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LoatheBoilerplate VERSION 0.2.1 LANGUAGES C CXX)
+project(LoatheBoilerplate VERSION 0.3.0 LANGUAGES C CXX)
 
 # The SDK can be built on its own (examples, tests) or pulled into a mod menu
 # repo with FetchContent / add_subdirectory. Mods then call loathe_add_mod().
@@ -51,7 +51,7 @@ if(PROJECT_IS_TOP_LEVEL)
   if(LOATHE_ANY_GAME)
     set(_any ANY_GAME)
   endif()
-  loathe_add_mod(loathe_example
+  loathe_add_mod(seer
     PROXY ${LOATHE_PROXY}
     GAMES ${LOATHE_GAMES}
     ${_managed} ${_any}

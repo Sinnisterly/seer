@@ -75,6 +75,7 @@ export class SelfFind {
         if (this.scan.busy) throw new Error("wait for the scan to finish");
         this.scan = { ...this.scan, round: 0, hits: [], message: "", progress: 0, tooMany: false };
         return this.status();
+      case "export.info": return { file: "version.dll", game: "Mock Game (all engines)", exe: "ExampleGame.exe", features: this.h.features().length, title: this.layout.title, hotkey: this.layout.hotkey, renderer: this.layout.renderer ?? "auto", credit: "Made with Seer" };
       case "menu.get": return { layout: this.layout, status: this.menuStatus(), hint: this.hint() };
       case "menu.set": {
         const l = (a.layout ?? {}) as Args;
