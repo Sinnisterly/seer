@@ -29,27 +29,38 @@ HMODULE wait_module(std::initializer_list<const wchar_t*> names, int seconds)
 
 void start()
 {
-    std::lock_guard lock(g_mutex);
-    if (!g_engines.empty()) return;
+    {
+        std::lock_guard lock(g_mutex);
+        if (!g_engines.empty()) return;
+    }
     const GameInfo* g = current_game();
     std::string kind = g ? util::lower(g->engine) : "native";
 
+    // Waiting for the engine's DLL can take seconds, so do it without the lock.
+    std::vector<std::unique_ptr<Engine>> found;
     if (kind == "unity" || kind == "unity-mono" || kind == "unity-il2cpp" || kind == "auto") {
         int wait = kind == "auto" ? 2 : 60;
+        if (kind != "auto") log::info("Engines", "Waiting up to {} seconds for Unity to load its scripting runtime", wait);
         if (HMODULE il = wait_module({ L"GameAssembly.dll" }, kind == "unity-mono" ? 0 : 1)) {
-            g_engines.push_back(make_unity_il2cpp(il));
+            found.push_back(make_unity_il2cpp(il));
         } else if (HMODULE mono = wait_module({ L"mono-2.0-bdwgc.dll", L"mono-2.0-sgen.dll", L"mono.dll" }, wait)) {
-            g_engines.push_back(make_unity_mono(mono));
+            found.push_back(make_unity_mono(mono));
         } else if (HMODULE il2 = wait_module({ L"GameAssembly.dll" }, kind == "unity-il2cpp" ? wait : 0)) {
-            g_engines.push_back(make_unity_il2cpp(il2));
+            found.push_back(make_unity_il2cpp(il2));
         } else if (kind != "auto") {
             log::warn("Engines", "This should be a Unity game, but neither Mono nor IL2CPP loaded");
         }
     }
-    if (kind == "unreal" || kind == "ue3" || kind == "ue4" || kind == "ue5") g_engines.push_back(make_unreal());
-    if (kind == "godot" || kind == "godot3" || kind == "godot4") g_engines.push_back(make_godot());
-    g_engines.push_back(make_native());
-    for (auto& e : g_engines) log::info("Engines", "{} ready: {}", e->label(), e->ready() ? "yes" : "not yet");
+    if (kind == "unreal" || kind == "ue3" || kind == "ue4" || kind == "ue5") found.push_back(make_unreal());
+    if (kind == "godot" || kind == "godot3" || kind == "godot4") found.push_back(make_godot());
+    found.push_back(make_native());
+
+    std::lock_guard lock(g_mutex);
+    if (!g_engines.empty()) return;
+    for (auto& e : found) {
+        log::info("Engines", "{} ready: {}", e->label(), e->ready() ? "yes" : "not yet");
+        g_engines.push_back(std::move(e));
+    }
 }
 
 Engine* get(const std::string& id)

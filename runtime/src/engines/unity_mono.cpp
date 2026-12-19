@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <thread>
 
@@ -162,12 +163,30 @@ private:
             if (!m_domain) Sleep(100);
         }
         if (!m_domain) return log::warn("Unity", "Mono root domain never appeared");
-        for (int i = 0; i < 1200 && !m_stop; i++) {
-            if (m_api.image_loaded("UnityEngine.CoreModule") && m_api.image_loaded("Assembly-CSharp")) break;
+        for (int i = 0; i < 1200 && !m_stop && !m_api.image_loaded("UnityEngine.CoreModule"); i++) Sleep(100);
+        if (m_stop) return;
+
+        // Wait for the game's own code. Many games keep it in Assembly-CSharp, others
+        // do not (Valheim uses assembly_valheim), so use the assemblies named in the
+        // unity offsets and only wait briefly for the default.
+        std::set<std::string> want;
+        json sec = targets::section("unity");
+        if (sec.is_object())
+            for (auto& [name, e] : sec.items())
+                if (e.is_object() && e.contains("assembly") && e["assembly"].is_string() && !e["assembly"].get<std::string>().empty())
+                    want.insert(e["assembly"].get<std::string>());
+        int limit = want.empty() ? 150 : 600;  // 15 or 60 seconds
+        if (want.empty()) want.insert("Assembly-CSharp");
+        std::vector<std::string> missing;
+        for (int i = 0; i < limit && !m_stop; i++) {
+            missing.clear();
+            for (auto& a : want) if (!m_api.image_loaded(a.c_str())) missing.push_back(a);
+            if (missing.empty()) break;
             Sleep(100);
         }
         if (m_stop) return;
-        Sleep(500);
+        for (auto& a : missing) log::info("Unity", "{} is not loaded yet, starting without waiting for it", a);
+        Sleep(750);  // a loaded image is not always safe to attach to right away
         if (!attach()) return log::error("Unity", "attaching to Mono crashed");
 
         if (m_api.image_loaded("0Harmony")) log::info("Unity", "0Harmony already loaded by another mod, using that copy");

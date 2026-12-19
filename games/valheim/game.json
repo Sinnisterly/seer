@@ -1,0 +1,6 @@
+{
+  "id": "valheim",
+  "display": "Valheim",
+  "engine": "unity-mono",
+  "exes": ["valheim.exe"]
+}

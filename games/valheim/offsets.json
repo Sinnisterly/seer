@@ -1,0 +1,29 @@
+{
+  // Test bindings for Valheim 1.0.32 (Unity Mono). Game code lives in
+  // assembly_valheim, not Assembly-CSharp. Members are the ones Valheaven 3.1.0
+  // uses, so the dashboard results can be checked against its source.
+  "version": 2,
+  "game": "valheim",
+  "game_build": "1.0.32",
+  "unity": {
+    "Player.LocalPlayer":   { "assembly": "assembly_valheim", "ns": "", "class": "Player", "field": "m_localPlayer" },
+    "Player.WalkSpeed":     { "assembly": "assembly_valheim", "ns": "", "class": "Player", "field": "m_walkSpeed", "type": "Single" },
+    "Player.RunSpeed":      { "assembly": "assembly_valheim", "ns": "", "class": "Player", "field": "m_runSpeed", "type": "Single" },
+    "Player.SwimSpeed":     { "assembly": "assembly_valheim", "ns": "", "class": "Player", "field": "m_swimSpeed", "type": "Single" },
+    "Player.JumpForce":     { "assembly": "assembly_valheim", "ns": "", "class": "Player", "field": "m_jumpForce", "type": "Single" },
+    "Player.PlaceDistance": { "assembly": "assembly_valheim", "ns": "", "class": "Player", "field": "m_maxPlaceDistance", "type": "Single" },
+    "Player.IsDebugFlying": { "assembly": "assembly_valheim", "ns": "", "class": "Player", "method": "IsDebugFlying", "params": 0 },
+    "Player.ToggleDebugFly": { "assembly": "assembly_valheim", "ns": "", "class": "Player", "method": "ToggleDebugFly", "params": 0 },
+    "Player.InGodMode":     { "assembly": "assembly_valheim", "ns": "", "class": "Player", "method": "InGodMode", "params": 0 },
+    "Player.SetGodMode":    { "assembly": "assembly_valheim", "ns": "", "class": "Player", "method": "SetGodMode", "params": 1 },
+    "Player.GetMaxHealth":  { "assembly": "assembly_valheim", "ns": "", "class": "Player", "method": "GetMaxHealth", "params": 0 },
+    "EnvMan.DebugTimeOfDay": { "assembly": "assembly_valheim", "ns": "", "class": "EnvMan", "field": "m_debugTimeOfDay", "type": "Boolean" },
+    "EnvMan.DebugTime":     { "assembly": "assembly_valheim", "ns": "", "class": "EnvMan", "field": "m_debugTime", "type": "Single" },
+
+    // Two deliberate test cases for the Health tab:
+    // a misspelled field that should heal to m_runSpeed ("renamed" in the dashboard),
+    "Test.Renamed":         { "assembly": "assembly_valheim", "ns": "", "class": "Player", "field": "m_runSpeeed", "type": "Single" },
+    // and a class that does not exist, which should show as broken.
+    "Test.Broken":          { "assembly": "assembly_valheim", "ns": "", "class": "NotARealValheimClass", "field": "m_value" }
+  }
+}
