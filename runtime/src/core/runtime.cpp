@@ -57,6 +57,7 @@ DWORD WINAPI worker(LPVOID)
     log::info("Runtime", "Files go in {}", util::narrow(paths::data_dir().wstring()));
 
     guard_init();
+    self::overlay_early();
     g_prev_filter = SetUnhandledExceptionFilter(on_crash);
     atexit(on_exit);
 

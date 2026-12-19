@@ -46,8 +46,10 @@ struct OverlayApi
 {
     bool (*install)(std::string* why);   // hooks the game's present call; false with why when it cannot
     void (*uninstall)();
-    const char* (*active_api)();         // "dx11", "opengl" once it has drawn a frame, else ""
+    const char* (*active_api)();         // "DirectX 11", "OpenGL" and so on once it has drawn a frame, else ""
+    void (*early)();                     // at start up: watches DXGI make swap chains, before the game makes one
 };
+void overlay_early();
 void register_overlay(const OverlayApi* api);
 // Saves a layout from the Menu Builder. send turns it on and shows it in game.
 json menu_set(const json& layout, bool send);

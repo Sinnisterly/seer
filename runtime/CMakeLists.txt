@@ -25,7 +25,7 @@ else()
   target_compile_options(loathe_runtime PUBLIC -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-cast-function-type)
 endif()
 
-# The standalone in-game menu (Dear ImGui over DX11 or OpenGL). A separate object
+# The standalone in-game menu (Dear ImGui over DX9, DX11, DX12 or OpenGL). A separate object
 # library so mods that ship their own ImGui can leave it out (NO_OVERLAY) without
 # two copies of ImGui in one DLL. It registers itself with the runtime when linked.
 add_library(loathe_overlay OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/overlay/overlay.cpp)

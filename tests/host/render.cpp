@@ -1,7 +1,11 @@
-// RenderGame.exe: a fake game that draws with DirectX 11 or OpenGL, to test the
-// in-game overlay. Usage: RenderGame.exe dx11|gl <seconds>
+// RenderGame.exe: a fake game that draws with DirectX 9, 11, 12 or OpenGL, to test
+// the in-game overlay. Usage: RenderGame.exe dx9|dx11|dx12|gl <seconds>
+#define WIDL_EXPLICIT_AGGREGATE_RETURNS
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d12.h>
+#include <d3d9.h>
+#include <dxgi1_4.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -13,9 +17,94 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 
+struct Dx12
+{
+    ID3D12Device* dev = nullptr;
+    ID3D12CommandQueue* queue = nullptr;
+    IDXGISwapChain3* sc = nullptr;
+    ID3D12DescriptorHeap* heap = nullptr;
+    ID3D12Resource* back[2] = {};
+    ID3D12CommandAllocator* alloc = nullptr;
+    ID3D12GraphicsCommandList* list = nullptr;
+    ID3D12Fence* fence = nullptr;
+    UINT64 value = 0;
+    HANDLE event = nullptr;
+    UINT step = 0;
+
+    bool init(HWND wnd)
+    {
+        if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), (void**)&dev))) return false;
+        D3D12_COMMAND_QUEUE_DESC qd{};
+        qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        if (FAILED(dev->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), (void**)&queue))) return false;
+        IDXGIFactory2* f = nullptr;
+        if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory2), (void**)&f))) return false;
+        DXGI_SWAP_CHAIN_DESC1 d{};
+        d.BufferCount = 2;
+        d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        d.SampleDesc.Count = 1;
+        IDXGISwapChain1* sc1 = nullptr;
+        if (FAILED(f->CreateSwapChainForHwnd(queue, wnd, &d, nullptr, nullptr, &sc1))) return false;
+        sc1->QueryInterface(__uuidof(IDXGISwapChain3), (void**)&sc);
+        D3D12_DESCRIPTOR_HEAP_DESC hd{};
+        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        hd.NumDescriptors = 2;
+        dev->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), (void**)&heap);
+        step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        for (UINT i = 0; i < 2; i++) {
+            sc->GetBuffer(i, __uuidof(ID3D12Resource), (void**)&back[i]);
+            D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
+            h.ptr += i * step;
+            dev->CreateRenderTargetView(back[i], nullptr, h);
+        }
+        dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void**)&alloc);
+        dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc, nullptr, __uuidof(ID3D12GraphicsCommandList), (void**)&list);
+        list->Close();
+        dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&fence);
+        event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        return sc && list && fence;
+    }
+
+    void barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
+    {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition.pResource = r;
+        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        b.Transition.StateBefore = from;
+        b.Transition.StateAfter = to;
+        list->ResourceBarrier(1, &b);
+    }
+
+    void frame()
+    {
+        UINT i = sc->GetCurrentBackBufferIndex();
+        alloc->Reset();
+        list->Reset(alloc, nullptr);
+        barrier(back[i], D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
+        h.ptr += i * step;
+        float c[4] = { 0.12f, 0.2f, 0.32f, 1 };
+        list->ClearRenderTargetView(h, c, 0, nullptr);
+        barrier(back[i], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+        list->Close();
+        ID3D12CommandList* lists[] = { list };
+        queue->ExecuteCommandLists(1, lists);
+        sc->Present(1, 0);
+        queue->Signal(fence, ++value);
+        if (fence->GetCompletedValue() < value) {
+            fence->SetEventOnCompletion(value, event);
+            WaitForSingleObject(event, 1000);
+        }
+    }
+};
+
 int main(int argc, char** argv)
 {
-    bool gl = argc > 1 && strcmp(argv[1], "gl") == 0;
+    const char* mode = argc > 1 ? argv[1] : "dx11";
+    bool gl = strcmp(mode, "gl") == 0, dx9 = strcmp(mode, "dx9") == 0, dx12 = strcmp(mode, "dx12") == 0;
     int seconds = argc > 2 ? atoi(argv[2]) : 20;
     DWORD h = 0;
     GetFileVersionInfoSizeW(L"kernel32.dll", &h);  // loads version.dll like a real game
@@ -32,7 +121,25 @@ int main(int argc, char** argv)
     ID3D11DeviceContext* ctx = nullptr;
     ID3D11RenderTargetView* rtv = nullptr;
     HDC dc = GetDC(wnd);
-    if (gl) {
+    IDirect3DDevice9* d9 = nullptr;
+    Dx12 d12;
+    if (dx9) {
+        IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION);
+        D3DPRESENT_PARAMETERS pp{};
+        pp.Windowed = TRUE;
+        pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
+        pp.BackBufferFormat = D3DFMT_UNKNOWN;
+        pp.hDeviceWindow = wnd;
+        if (!d3d || FAILED(d3d->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, wnd, D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &d9))) {
+            printf("no d3d9\n");
+            return 1;
+        }
+    } else if (dx12) {
+        if (!d12.init(wnd)) {
+            printf("no d3d12\n");
+            return 1;
+        }
+    } else if (gl) {
         PIXELFORMATDESCRIPTOR pfd{ sizeof(pfd), 1, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER, PFD_TYPE_RGBA, 32 };
         SetPixelFormat(dc, ChoosePixelFormat(dc, &pfd), &pfd);
         wglMakeCurrent(dc, wglCreateContext(dc));
@@ -65,7 +172,14 @@ int main(int argc, char** argv)
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        if (gl) {
+        if (dx9) {
+            d9->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_XRGB(31, 51, 82), 1.0f, 0);
+            d9->BeginScene();
+            d9->EndScene();
+            d9->Present(nullptr, nullptr, nullptr, nullptr);
+        } else if (dx12) {
+            d12.frame();
+        } else if (gl) {
             color(0.12f, 0.2f, 0.32f, 1);
             clear(0x4000);
             SwapBuffers(dc);

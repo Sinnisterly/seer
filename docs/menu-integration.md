@@ -101,7 +101,7 @@ Format: `F5`, `Ctrl+Shift+G`, `Alt+Num1`. Hotkeys only fire while the game windo
 
 ## Menus from the Menu Builder
 
-The Menu Builder saves a layout to `mod_menu.json`. With no mod menu, Seer draws it itself (ImGui on DirectX 11 or OpenGL, Unity IMGUI in Unity Mono games). If your mod has its own menu, take the layout over so there is only one window:
+The Menu Builder saves a layout to `mod_menu.json`. With no mod menu, Seer draws it itself (ImGui on DirectX 9, 11, 12 or OpenGL, Unity IMGUI in Unity Mono games). If your mod has its own menu, take the layout over so there is only one window:
 
 ```cpp
 #include <loathe/menu.hpp>

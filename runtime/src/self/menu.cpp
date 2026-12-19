@@ -3,7 +3,7 @@
 //   unity  - Unity IMGUI through the C# bridge (Unity Mono games)
 //   imgui  - the runtime's own ImGui overlay (DirectX 11 and OpenGL games)
 //   in-tab - the mod's own menu, after menu::claim()
-//   none   - nothing can draw in this game (Vulkan, DirectX 12, IL2CPP without the overlay)
+//   none   - nothing can draw in this game (Vulkan, or a build without the overlay)
 #include "self/self.hpp"
 #include "core/internal.hpp"
 #include <stdexcept>
@@ -188,7 +188,7 @@ void pick_renderer()
     std::string api = graphics();
     std::string r = "none", why;
     bool hint_on = settings::get().hint;
-    std::lock_guard lock(g_mutex);
+    std::unique_lock lock(g_mutex);
     if (!g_claimed.empty()) {
         r = "in-tab";
         why = "drawn inside " + g_claimed;
@@ -200,20 +200,24 @@ void pick_renderer()
         why = "Unity IMGUI needs a Unity Mono game";
     } else if (!g_overlay) {
         why = "this build has no in-game overlay (NO_OVERLAY)";
-    } else if (api == "vulkan" || api == "dx12") {
-        why = std::format("{} games are not supported by the built-in overlay yet", api == "vulkan" ? "Vulkan" : "DirectX 12");
-    } else if (api == "dx9") {
-        why = "DirectX 9 games are not supported by the built-in overlay";
+    } else if (api == "vulkan") {
+        why = "Vulkan games are not supported by the built-in overlay yet";
     } else {
         r = "imgui";
     }
     // The overlay hooks the game's drawing, so only install it when something will be shown.
     bool need = r == "imgui" && (l.value("enabled", false) || hint_on);
-    if (need && !g_overlay_installed) {
+    // install() is cheap once done and adds hooks for graphics DLLs the game loads later.
+    // Not under the lock: the hooks it adds run on the game's render thread and read the
+    // menu state, and making a probe device can wait on that thread.
+    if (need) {
         std::string err;
-        if (g_overlay->install(&err)) {
+        lock.unlock();
+        bool ok = g_overlay->install(&err);
+        lock.lock();
+        if (ok) {
             g_overlay_installed = true;
-        } else {
+        } else if (!g_overlay_installed) {
             r = "none";
             why = err.empty() ? "the overlay could not hook this game's drawing" : err;
         }
@@ -340,6 +344,11 @@ void loop()
 }
 
 void register_overlay(const OverlayApi* api) { g_overlay = api; }
+
+void overlay_early()
+{
+    if (g_overlay && g_overlay->early && !detail::shutting_down()) g_overlay->early();
+}
 
 void set_runtime_state(const std::string& state, const std::string& why)
 {

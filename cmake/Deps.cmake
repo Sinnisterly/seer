@@ -57,8 +57,8 @@ else()
   endif()
 endif()
 
-# Dear ImGui for the standalone in-game menu (DX11 and OpenGL). The DX11 backend's
-# one link-time import (D3DCompile) is rewritten to a runtime-loaded copy, so the
+# Dear ImGui for the standalone in-game menu (DX9, DX11, DX12 and OpenGL). The DX11 and DX12
+# backends' one link-time import (D3DCompile) is rewritten to a runtime-loaded copy, so the
 # proxy DLL never imports d3dcompiler, d3d11 or opengl32 itself.
 FetchContent_Declare(imgui
   GIT_REPOSITORY https://github.com/ocornut/imgui.git
@@ -74,6 +74,17 @@ string(REPLACE "#pragma comment(lib, \"d3dcompiler\")" "" _dx11 "${_dx11}")
 string(REPLACE "D3DCompile(" "loathe_D3DCompile(" _dx11 "${_dx11}")
 string(REPLACE "#include <d3dcompiler.h>" "#include <d3dcompiler.h>\nextern \"C\" HRESULT WINAPI loathe_D3DCompile(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);" _dx11 "${_dx11}")
 file(CONFIGURE OUTPUT ${_imgui_dx11} CONTENT "${_dx11}" @ONLY)
+# The DX12 backend gets the same D3DCompile rewrite. It already loads d3d12.dll at runtime.
+set(_imgui_dx12 ${CMAKE_BINARY_DIR}/loathe_imgui/imgui_impl_dx12.cpp)
+file(READ ${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp _dx12)
+string(REPLACE "#pragma comment(lib, \"d3dcompiler\")" "" _dx12 "${_dx12}")
+string(REPLACE "D3DCompile(" "loathe_D3DCompile(" _dx12 "${_dx12}")
+string(REPLACE "#include <d3dcompiler.h>" "#include <d3dcompiler.h>\nextern \"C\" HRESULT WINAPI loathe_D3DCompile(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);" _dx12 "${_dx12}")
+# MinGW's d3d12.h has no PFN_D3D12_SERIALIZE_ROOT_SIGNATURE typedef.
+string(REPLACE "PFN_D3D12_SERIALIZE_ROOT_SIGNATURE" "loathe_PFN_SERIALIZE_RS" _dx12 "${_dx12}")
+string(REPLACE "#include <d3d12.h>" "#include <d3d12.h>\ntypedef HRESULT(WINAPI* loathe_PFN_SERIALIZE_RS)(const D3D12_ROOT_SIGNATURE_DESC*, D3D_ROOT_SIGNATURE_VERSION, ID3DBlob**, ID3DBlob**);" _dx12 "${_dx12}")
+string(REPLACE "#include \"imgui_impl_dx12.h\"" "#include \"${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.h\"" _dx12 "${_dx12}")
+file(CONFIGURE OUTPUT ${_imgui_dx12} CONTENT "${_dx12}" @ONLY)
 # The Win32 backend calls dwmapi for an optional see-through window helper we never use.
 # Stub it out so the DLL does not import dwmapi.dll.
 set(_imgui_win32 ${CMAKE_BINARY_DIR}/loathe_imgui/imgui_impl_win32.cpp)
@@ -85,9 +96,11 @@ file(CONFIGURE OUTPUT ${_imgui_win32} CONTENT "${_w32}" @ONLY)
 add_library(loathe_imgui STATIC
   ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp ${imgui_SOURCE_DIR}/imgui_tables.cpp
   ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-  ${_imgui_win32} ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp ${_imgui_dx11})
+  ${_imgui_win32} ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp ${_imgui_dx11}
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_dx9.cpp ${_imgui_dx12})
 target_include_directories(loathe_imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
-target_compile_definitions(loathe_imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_IMPL_WIN32_DISABLE_GAMEPAD
+# WIDL_EXPLICIT_AGGREGATE_RETURNS: MinGW's d3d12.h then returns structs the way Windows does.
+target_compile_definitions(loathe_imgui PUBLIC WIDL_EXPLICIT_AGGREGATE_RETURNS IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_IMPL_WIN32_DISABLE_GAMEPAD
   IMGUI_DISABLE_WIN32_DEFAULT_IME_FUNCTIONS)
 set_target_properties(loathe_imgui PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(NOT MSVC)

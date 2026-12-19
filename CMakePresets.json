@@ -80,6 +80,17 @@
       }
     },
     {
+      "name": "win32-universal",
+      "displayName": "x86 universal (any 32-bit game, engine detected at runtime)",
+      "inherits": "mingw-base",
+      "toolchainFile": "${sourceDir}/cmake/mingw-w64-i686.cmake",
+      "cacheVariables": {
+        "LOATHE_GAMES": "",
+        "LOATHE_ANY_GAME": "ON",
+        "LOATHE_WITH_MANAGED": "ON"
+      }
+    },
+    {
       "name": "msvc-base",
       "hidden": true,
       "generator": "Visual Studio 17 2022",
@@ -159,6 +170,10 @@
     {
       "name": "win32-native",
       "configurePreset": "win32-native"
+    },
+    {
+      "name": "win32-universal",
+      "configurePreset": "win32-universal"
     },
     {
       "name": "win64-native-msvc",

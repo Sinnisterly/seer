@@ -41,8 +41,8 @@ Lay out an in-game menu: tabs, single features, *All features* (grouped, new one
 
 - **Save** writes `mod_menu.json`. **Send to game** saves and turns the menu on. Its hotkey (Insert by default) shows or hides it.
 - Once it is in the game, the button reads **Update in game**: press it after changing the look or **Draw with**, and the game switches over. **Remove from game** takes the menu out and keeps it saved.
-- The status card says how the game will draw it: ImGui on DirectX 11 or OpenGL, Unity IMGUI in Unity Mono games, or inside your own mod's menu if it claimed the layout.
-- Vulkan and DirectX 12 games cannot show it. Use **Pop-out window**, a small browser window with the same menu, and give features hotkeys.
+- The status card says how the game will draw it: ImGui on DirectX 9, 11, 12 or OpenGL, Unity IMGUI in Unity Mono games, or inside your own mod's menu if it claimed the layout.
+- Vulkan games cannot show it yet. Use **Pop-out window**, a small browser window with the same menu, and give features hotkeys.
 
 ![Menu Builder](screenshots/24-menu-builder.png)
 
