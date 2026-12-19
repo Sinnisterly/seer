@@ -88,6 +88,8 @@ ImVec4 hex(const std::string& s, float a = 1.f)
 
 void style(const std::string& accent)
 {
+    // The menu can load before the first frame sets ImGui up. init_common applies it then.
+    if (!ImGui::GetCurrentContext()) return;
     ImGui::StyleColorsDark();
     auto& s = ImGui::GetStyle();
     s.WindowRounding = 8;
@@ -292,7 +294,7 @@ bool init_common(HWND hwnd)
         WideCharToMultiByte(CP_UTF8, 0, font.c_str(), -1, u.data(), len, nullptr, nullptr);
         if (io.Fonts->AddFontFromFileTTF(u.c_str(), 17.f)) break;
     }
-    style("");
+    style(g_frame.accent);
     g_wndproc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(wndproc)));
     return g_wndproc != nullptr;
 }

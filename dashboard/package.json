@@ -1,7 +1,7 @@
 {
   "name": "loathe-dashboard",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "description": "Web dashboard embedded in the loathe-boilerplate proxy DLL",
   "license": "GPL-3.0-only",

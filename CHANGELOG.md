@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.1 (2026-12-19)
+
+- Fixed: the ImGui overlay crashed on its first frame when the menu was already turned on at game start. It applied the menu color before ImGui was set up.
 ## 0.3.0 (2026-12-19)
 
 - **Export** in the Menu Builder: saves your menu, features and offsets as a standalone `version.dll` where you choose. It runs only the menu (no dashboard), loads only for its game, keeps the player's choices in `seer_player.json`, and shows "Made with Seer".
