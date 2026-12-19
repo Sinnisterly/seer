@@ -137,7 +137,7 @@ function ActionRow({ expr, type, onFeature, onPin, onWatch, label }: { expr: str
   if (!p) return <span className="faint" style={{ fontSize: 12 }}>Use a module address or target to save this.</span>;
   return (
     <>
-      <IconBtn icon="eye" tip="Watch this value on the Health tab" onClick={() => onWatch(p)} />
+      <IconBtn icon="eye" tip="Watch this value on Offsets & Log" onClick={() => onWatch(p)} />
       {p.pin && <IconBtn icon="pin" tip="Pin to mod_offsets.json (rvas) so it can be checked after updates" onClick={() => onPin(p)} />}
       <IconBtn icon="features" tip="Save as feature" onClick={() => onFeature(p)} />
     </>

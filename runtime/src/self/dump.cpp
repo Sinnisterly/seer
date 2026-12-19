@@ -155,8 +155,12 @@ void native_dump(const fs::path& dir, json& files, json& notes)
     if (files::write_atomic(nd / L"modules.txt", list)) files.push_back("native/modules.txt");
 
     std::string exe = paths::exe_name();
+    // Skip this DLL: its exports are the proxy forwarders, not the game's.
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&dump_start), &self);
     for (auto& m : mods) {
-        if (system_module(m)) continue;
+        if (system_module(m) || m.base == reinterpret_cast<uintptr_t>(self)) continue;
         std::string ex = exports_of(m);
         if (ex.empty()) continue;
         std::string f = "native/exports/" + safe_file(m.name) + ".txt";

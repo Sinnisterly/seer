@@ -1,0 +1,151 @@
+// Home: what game this is, what Seer found by itself, and where to start.
+import type { ReactNode } from "react";
+import type { GameInfo, Hint, MenuStatus, TargetList } from "../protocol";
+import { useEvent, useRequest, useStore } from "../lib/store";
+import { Icon } from "../ui/Icon";
+import { Kbd, Switch } from "../ui/controls";
+import { Term } from "../ui/Term";
+import { Tip } from "../ui/Tooltip";
+
+export type Go = (tab: string) => void;
+
+function Fact({ label, value, tip }: { label: string; value: ReactNode; tip?: string }) {
+  const body = (
+    <div className="fact" tabIndex={tip ? 0 : undefined}>
+      <span className="fact-label">{label}</span>
+      <span className="fact-value">{value || <span className="faint">Unknown</span>}</span>
+    </div>
+  );
+  return tip ? <Tip content={tip}>{body}</Tip> : body;
+}
+
+function Action({ icon, title, text, onClick, primary }: { icon: string; title: string; text: string; onClick: () => void; primary?: boolean }) {
+  return (
+    <button className={`action-card ${primary ? "primary" : ""}`} onClick={onClick}>
+      <span className="action-icon"><Icon name={icon} size={20} /></span>
+      <span className="action-title">{title}</span>
+      <span className="action-text">{text}</span>
+    </button>
+  );
+}
+
+function Step({ n, done, title, children, action }: { n: number; done: boolean; title: string; children: ReactNode; action?: ReactNode }) {
+  return (
+    <li className={`step ${done ? "done" : ""}`}>
+      <span className="step-n" aria-hidden="true">{done ? <Icon name="check" size={14} /> : n}</span>
+      <div className="grow">
+        <div className="step-title">{title}{done && <span className="sr-only"> (done)</span>}</div>
+        <div className="muted">{children}</div>
+      </div>
+      {action}
+    </li>
+  );
+}
+
+export function Home({ go, featCount, problems }: { go: Go; featCount: number; problems: number }) {
+  const { settings, setSettings, hello } = useStore();
+  const info = useRequest<GameInfo>("game.info", {});
+  const menu = useRequest<{ status: MenuStatus; hint: Hint }>("menu.status", {});
+  const targets = useRequest<TargetList>("targets.list", {});
+  useEvent("menu", () => menu.reload());
+  const g = info.data;
+  const st = menu.data?.status;
+  const hint = menu.data?.hint;
+  const hasNames = (hello?.engines ?? []).some((e) => e.id !== "native");
+  const anyFound = (targets.data?.targets.length ?? 0) > 0;
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div className="grow">
+          <h1>Start here</h1>
+          <p>Seer looks inside the running game so you can find values, change them, and turn them into features for your mod menu.</p>
+        </div>
+      </div>
+
+      <section className="card game-card" aria-labelledby="game-h">
+        <div className="card-body">
+          <div className="row" style={{ alignItems: "flex-start", gap: 14 }}>
+            <div className="game-icon" aria-hidden="true"><Icon name="target" size={22} /></div>
+            <div className="grow" style={{ minWidth: 0 }}>
+              <h2 id="game-h" className="game-name">{g?.product || g?.display || hello?.game?.display || hello?.exe}</h2>
+              <div className="muted">
+                {g ? (g.listed ? "This game has a profile in your mod." : "Seer did not know this game, so it worked everything out by itself.") : "Reading the game..."}
+              </div>
+            </div>
+            {g && !g.listed && <span className="badge accent">Found by itself</span>}
+          </div>
+          <div className="facts">
+            <Fact label="Engine" value={g ? `${g.engineName}${g.engineVersion ? " " + g.engineVersion : ""}` : ""} tip="Worked out from the game's files. Unity, Unreal and Godot games show objects by name." />
+            <Fact label="Code" value={g?.scripting || (g ? "Native code" : "")} tip="How the game's own code is built. C# games are the easiest to explore." />
+            <Fact label="Graphics" value={g ? `${g.graphicsName}${g.graphics && !g.graphicsConfirmed ? " (guess)" : ""}` : ""} tip="Decides which in-game menu can be drawn. Confirmed once the overlay draws a frame." />
+            <Fact label="Version" value={g?.version || g?.build} tip="From the exe. Seer re-checks your offsets when this changes." />
+            <Fact label="Exe" value={g ? <span className="mono">{g.exe} ({g.arch})</span> : ""} />
+            <Fact label="Company" value={g?.company} />
+          </div>
+        </div>
+      </section>
+
+      <h2 className="section-title">What do you want to do?</h2>
+      <div className="action-grid">
+        {hasNames && <Action primary icon="bolt" title="Find common cheats" text="Seer looks for health, money, speed and debug switches by name." onClick={() => go("discover")} />}
+        <Action primary={!hasNames} icon="scan" title="Find a value you can see" text="Type a number from the screen, like your gold, then narrow it down." onClick={() => go("scanner")} />
+        <Action icon="explorer" title="Browse the game" text="Look through every object and class, or search for a word." onClick={() => go("explorer")} />
+        <Action icon="layers" title="Build an in-game menu" text="Put your features in a menu and send it to the game." onClick={() => go("menu")} />
+        <Action icon="download" title="Dump the game" text="Write classes, offsets and strings to a dump folder for other tools." onClick={() => go("dump")} />
+      </div>
+
+      <div className="grid2" style={{ marginTop: 18 }}>
+        <section className="card" aria-labelledby="how-h">
+          <div className="card-head"><h3 id="how-h">How it works</h3></div>
+          <ol className="steps">
+            <Step n={1} done={featCount > 0} title="Find a value">
+              Use <button className="link" onClick={() => go(hasNames ? "discover" : "scanner")}>{hasNames ? "Find common cheats" : "Find a value"}</button>, or search in the Explorer.
+            </Step>
+            <Step n={2} done={featCount > 0} title="Try it">Change the number in the dashboard and check the game. Nothing is saved until you say so.</Step>
+            <Step n={3} done={featCount > 0} title="Save it as a feature">
+              A <Term k="feature" /> can <Term k="freeze">freeze</Term>, set or scale the value, with a hotkey.
+            </Step>
+            <Step n={4} done={!!st?.enabled} title="Put it in your menu" action={<button className="btn sm" onClick={() => go("menu")}>Menu Builder</button>}>
+              Arrange features, preview the menu, then send it to the game.
+            </Step>
+          </ol>
+        </section>
+
+        <section className="card" aria-labelledby="ingame-h">
+          <div className="card-head"><h3 id="ingame-h">In the game</h3></div>
+          <div className="card-body col" style={{ gap: 12 }}>
+            <div className="row">
+              <span className="grow">Open this dashboard from the game</span>
+              <Kbd>{settings?.keyDashboard ?? "Ctrl+F8"}</Kbd>
+            </div>
+            <div className="row">
+              <span className="grow">
+                Status text in the game's top left
+                <span className="muted block">{hint?.text ?? "Ctrl+F8 opens the web dashboard - Ready"}. <Kbd>{settings?.keyHint ?? "Ctrl+F7"}</Kbd> also hides it.</span>
+              </span>
+              <Switch checked={settings?.hint ?? true} onChange={(v) => setSettings({ hint: v }).catch(() => {})} label="Show the status text in game" />
+            </div>
+            <div className="row">
+              <span className="grow">
+                In-game menu
+                <span className="muted block">
+                  {st ? (st.available ? `${st.rendererName}. ${st.enabled ? `${st.hotkey} shows it.` : "Not sent yet."}` : `Not possible here: ${st.reason}.`) : "Checking..."}
+                </span>
+              </span>
+              <span className={`badge ${st?.available ? "ok" : "pending"}`}><span className="dot" />{st?.available ? "Can draw" : "Pop-out only"}</span>
+            </div>
+            {problems > 0 && (
+              <div className="row banner-inline">
+                <Icon name="alert" size={15} />
+                <span className="grow">{problems} saved {problems === 1 ? "offset needs" : "offsets need"} a look after a game update.</span>
+                <button className="btn sm" onClick={() => go("health")}>Check</button>
+              </div>
+            )}
+            {!anyFound && !problems && <div className="faint">No saved offsets yet. That is normal for a new game.</div>}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

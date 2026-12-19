@@ -18,6 +18,8 @@ export interface Settings {
   keyDashboard: string;
   keyRepair: string;
   port: number;
+  hint: boolean;      // status text in the game's top left
+  keyHint: string;    // hotkey that shows or hides it
 }
 
 export interface EngineInfo { id: EngineId; label: string; ready: boolean; info: Record<string, unknown> }
@@ -124,3 +126,45 @@ export interface FeatureDef {
 }
 
 export interface ChainStep { address: string; value: string | null }
+
+// ---- self-finding ----
+
+export interface GameInfo {
+  display: string; id: string; listed: boolean; universal: boolean; exe: string; folder: string;
+  product: string; company: string; version: string; build: string;
+  engine: string; engineName: string; engineVersion: string; scripting: string;
+  graphics: string; graphicsName: string; graphicsConfirmed: boolean; arch: string;
+}
+
+export interface SearchResult { group: "object" | "class" | "member"; id: string; title: string; subtitle: string; kind: string; member?: string }
+export interface SearchReply { results: SearchResult[]; query?: string; partial?: boolean; note?: string }
+
+export interface DiscoverItem {
+  category: string; label: string; owner: string; member: string; kind: string; type: string; action: boolean; score: number;
+  ref?: Record<string, Json>; value?: Json; live: boolean; classId?: string; offset?: string;
+}
+export interface DiscoverCategory { id: string; label: string; hint: string; items: DiscoverItem[] }
+export interface DiscoverReply { categories: DiscoverCategory[]; scanned: number; engine?: string; partial?: boolean; note?: string }
+
+export type ScanType = "int8" | "int16" | "int32" | "int64" | "float" | "double";
+export type ScanMode = "exact" | "changed" | "unchanged" | "increased" | "decreased";
+export interface ScanStatus { busy: boolean; progress: number; count: number; round: number; type: ScanType; message: string; tooMany: boolean }
+export interface ScanRow { address: string; value: number; previous: number; live: boolean; static: boolean; module: string }
+export interface ScanResults { total: number; offset: number; rows: ScanRow[]; type: ScanType }
+
+export type MenuItemType = "feature" | "text" | "header" | "separator" | "all-features";
+export interface MenuItem { type: MenuItemType; id?: string; text?: string; style?: string }
+export interface MenuTab { name: string; items: MenuItem[] }
+export interface MenuLayout { version: number; title: string; hotkey: string; accent: string; width: number; renderer: "auto" | "imgui" | "unity" | "off"; enabled: boolean; tabs: MenuTab[] }
+export interface MenuStatus {
+  renderer: "unity" | "imgui" | "in-tab" | "none"; rendererName: string; available: boolean; reason: string; graphics: string;
+  overlayBuilt: boolean; enabled: boolean; visible: boolean; hotkey: string; claimed: string; alternative: string;
+}
+export interface Hint { visible: boolean; key: string; hideKey: string; text: string; tip: string; state: "ready" | "not-ready" | "error" | "off"; color: string }
+export interface ResolvedItem {
+  type: MenuItemType; id?: string; text?: string; style?: string; tip?: string; enabled?: boolean; available?: boolean; reason?: string;
+  hasValue?: boolean; value?: number; min?: number; max?: number; step?: number; hotkey?: string; isAction?: boolean; group?: string;
+}
+export interface ResolvedMenu { title: string; hotkey: string; accent: string; width: number; tabs: { name: string; items: ResolvedItem[] }[] }
+
+export interface DumpStatus { busy: boolean; step?: string; folder: string; files?: string[]; notes?: string[]; errors?: string[]; when?: string }

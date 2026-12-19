@@ -124,7 +124,7 @@ export function Tree({ engine, selected, onSelect, reloadKey }: { engine: Engine
       ) : !kids.has("") ? (
         <div className="col" style={{ padding: 12, gap: 8 }}>{Array.from({ length: 9 }, (_, i) => <div key={i} className="skeleton" style={{ height: 18, width: `${50 + ((i * 37) % 45)}%` }} />)}</div>
       ) : rows.length === 0 ? (
-        <Empty icon="search" title={filter ? "No loaded node matches" : "Nothing here yet"}>{filter ? "Open more branches or try another name. The filter only looks at nodes that are loaded." : "The game has not created anything to show."}</Empty>
+        <Empty icon="search" title={filter ? "No loaded node matches" : "Nothing here yet"}>{filter ? "This filter only checks branches you opened. Use Search at the top to look through the whole game." : "The game has not created anything to show."}</Empty>
       ) : (
         <div ref={scroller} className="tree" role="tree" aria-label="Objects" tabIndex={0} onKeyDown={onKey} aria-activedescendant={selected && rows.some((r) => r.node.id === selected) ? `tn-${cssId(selected)}` : undefined}>
           <div style={{ height: v.getTotalSize(), position: "relative" }}>
@@ -141,8 +141,7 @@ export function Tree({ engine, selected, onSelect, reloadKey }: { engine: Engine
                   aria-level={r.depth + 1}
                   className={`tree-row ${n.active === false ? "inactive" : ""}`}
                   style={{ top: it.start, paddingLeft: 4 + r.depth * 14 }}
-                  onClick={() => onSelect(n.id, n.name)}
-                  onDoubleClick={() => n.children > 0 && toggle(n.id)}
+                  onClick={() => { onSelect(n.id, n.name); if (n.children > 0 && !r.open) toggle(n.id); }}
                 >
                   {n.children > 0 ? (
                     <button className="twisty" aria-expanded={r.open} aria-label={r.open ? "Collapse" : "Expand"} tabIndex={-1} onClick={(e) => { e.stopPropagation(); toggle(n.id); }}>

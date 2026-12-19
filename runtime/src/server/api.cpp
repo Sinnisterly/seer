@@ -340,6 +340,27 @@ std::map<std::string, Handler>& table()
             return r.is_null() ? self::search_generic(*e, a) : r;
         };
 
+        // Discover rows carry an engine ref. These read and change it without the Explorer.
+        h["ref.read"] = [](const json& a) {
+            json r = a.value("ref", json::object());
+            Engine* e = engines::get(r.value("engine", "native"));
+            if (!e) throw Fail("that engine is not running");
+            return json{ { "value", e->read_ref(r) } };
+        };
+        h["ref.write"] = [](const json& a) {
+            json r = a.value("ref", json::object());
+            Engine* e = engines::get(r.value("engine", "native"));
+            if (!e) throw Fail("that engine is not running");
+            if (!e->write_ref(r, a.value("value", json()))) throw Fail("the game did not take that value");
+            return json{ { "value", e->read_ref(r) } };
+        };
+        h["ref.call"] = [](const json& a) {
+            json r = a.value("ref", json::object());
+            Engine* e = engines::get(r.value("engine", "native"));
+            if (!e) throw Fail("that engine is not running");
+            return json{ { "result", e->call_ref(r, a.value("args", json::array())) } };
+        };
+
         // ---- self-finding ----
         h["game.info"] = [](const json&) { return self::game_info(); };
         h["discover"] = [](const json& a) {

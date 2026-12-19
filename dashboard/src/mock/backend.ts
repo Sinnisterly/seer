@@ -4,6 +4,7 @@
 import type { FeatureDef, FeatureView, HookRow, Inspection, Json, LogLine, Reply, Request, Settings, Status, Target, TreeNode } from "../protocol";
 import { makeGodot, makeUnity, makeUnreal, sim, type MockEngine } from "./engines";
 import * as M from "./memory";
+import { SelfFind } from "./selffind";
 
 type Emit = (event: string, data: unknown) => void;
 type Args = Record<string, Json>;
@@ -74,7 +75,7 @@ function initialDoc() {
 interface FeatureState { def: FeatureDef & { id: string }; enabled: boolean; available: boolean; reason: string; base?: number }
 
 export class MockBackend {
-  private settings: Settings = { accent: "#FE0F24", theme: "dark", repairPolicy: "auto", idleMinutes: 10, keyDashboard: "Ctrl+F8", keyRepair: "Ctrl+F9", port: 7777 };
+  private settings: Settings = { accent: "#FE0F24", theme: "dark", repairPolicy: "auto", idleMinutes: 10, keyDashboard: "Ctrl+F8", keyRepair: "Ctrl+F9", port: 7777, hint: true, keyHint: "Ctrl+F7" };
   private targets = initialTargets();
   private doc: Record<string, unknown> = initialDoc();
   private unsaved = true;
@@ -92,10 +93,26 @@ export class MockBackend {
   private featureRev = 1;
   private engines: Record<string, MockEngine>;
   private timer: ReturnType<typeof setInterval>;
+  private self: SelfFind;
   private tick = 0;
 
   constructor(private emit: Emit) {
     this.engines = { unity: makeUnity(), unreal: makeUnreal(), godot: makeGodot(), native: this.makeNative() };
+    this.self = new SelfFind({
+      emit: (ev, d) => this.emit(ev, d),
+      engines: this.engines,
+      features: () => this.features.map((f) => this.view(f)),
+      act: (x) => {
+        const id = String(x.id ?? "");
+        const f = this.features.find((y) => y.def.id === id);
+        if (!f) return;
+        if (x.op === "trigger") this.setEnabled(id, true);
+        else if (x.op === "enabled") this.setEnabled(id, x.on === true);
+        else if (x.op === "value") { f.def.value = Number(x.value); this.featuresChanged(); }
+      },
+      settings: () => this.settings,
+      log: (l, tag, text) => this.log(l, tag, text),
+    });
     const boot: [LogLine["level"], string, string][] = [
       ["info", "Runtime", "loathe_mock on loathe-boilerplate 0.1.0 (x64)"],
       ["info", "Runtime", "Game: Mock Game (all engines), exe ExampleGame.exe, build 1.4.2.0 pe-6578A1F0"],
@@ -340,6 +357,7 @@ export class MockBackend {
           this.settings.accent = a.accent;
         }
         if (a.theme === "dark" || a.theme === "light") this.settings.theme = a.theme;
+        if (typeof a.hint === "boolean") this.settings.hint = a.hint;
         if (a.repairPolicy === "auto" || a.repairPolicy === "ask") {
           this.settings.repairPolicy = a.repairPolicy;
           this.log("info", "Targets", `Repair policy: ${a.repairPolicy === "ask" ? "always ask" : "apply one strong match"}`);
@@ -561,8 +579,11 @@ export class MockBackend {
         this.setEnabled(f.def.id, true);
         return { ok: true };
       }
-      default:
+      default: {
+        const r = this.self.handle(op, a);
+        if (r !== undefined) return r;
         throw new Error("unknown request " + op);
+      }
     }
   }
 }

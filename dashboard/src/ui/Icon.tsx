@@ -13,6 +13,7 @@ const paths: Record<string, string> = {
   search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.4-4.4",
   chevron: "M9 18l6-6-6-6",
   down: "M6 9l6 6 6-6",
+  up: "M18 15l-6-6-6 6",
   pin: "M12 17v5M5 17h14l-1.8-2.6a2 2 0 0 1-.4-1.2V7a5 5 0 0 0-10 0v6.2a2 2 0 0 1-.4 1.2z",
   plus: "M12 5v14M5 12h14",
   x: "M18 6L6 18M6 6l12 12",

@@ -1,30 +1,40 @@
 // App shell: side rail, top bar with the game, unsaved-repairs banner, settings.
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { TargetList } from "./protocol";
+import type { EngineId, TargetList } from "./protocol";
 import { applyTheme, useEvent, useStore } from "./lib/store";
 import { Credits } from "./tabs/Credits";
+import { Discover } from "./tabs/Discover";
+import { Dumper } from "./tabs/Dumper";
+import { Home } from "./tabs/Home";
+import { MenuBuilder } from "./tabs/MenuBuilder";
+import { Scanner } from "./tabs/Scanner";
 import { Explorer } from "./tabs/Explorer";
 import { Features } from "./tabs/Features";
 import { Health } from "./tabs/Health";
 import { PatchDiff } from "./tabs/PatchDiff";
 import { Dialog } from "./ui/Dialog";
 import { Icon } from "./ui/Icon";
-import { Kbd } from "./ui/controls";
+import { Kbd, Switch } from "./ui/controls";
 import { Tip } from "./ui/Tooltip";
 import { useToast } from "./ui/Toast";
 
-type Tab = "explorer" | "health" | "diff" | "features" | "credits";
-const tabs: { id: Tab; label: string; icon: string; tip: string }[] = [
-  { id: "explorer", label: "Live Explorer", icon: "explorer", tip: "Browse the game and find values" },
-  { id: "health", label: "Health & Watches", icon: "health", tip: "Targets, repairs, watches, hooks and the log" },
-  { id: "diff", label: "Patch Diff", icon: "diff", tip: "Compare offsets and export code" },
-  { id: "features", label: "Features", icon: "features", tip: "Features you saved from the Explorer" },
-  { id: "credits", label: "Credits", icon: "credits", tip: "About, links and licenses" },
+type Tab = "home" | "discover" | "scanner" | "explorer" | "features" | "menu" | "health" | "dump" | "diff" | "credits";
+const tabs: { id: Tab; label: string; icon: string; tip: string; group: string }[] = [
+  { id: "home", label: "Start here", icon: "info", tip: "What this game is and what to do first", group: "Start" },
+  { id: "discover", label: "Discover", icon: "bolt", tip: "Likely cheats found by name: health, money, speed, debug", group: "Find" },
+  { id: "scanner", label: "Find a value", icon: "scan", tip: "Search memory for a number you can see in game", group: "Find" },
+  { id: "explorer", label: "Explorer", icon: "explorer", tip: "Browse and search everything in the game", group: "Find" },
+  { id: "features", label: "Features", icon: "features", tip: "The cheats and tweaks you saved", group: "Build" },
+  { id: "menu", label: "Menu Builder", icon: "layers", tip: "Put your features in an in-game menu", group: "Build" },
+  { id: "health", label: "Offsets & Log", icon: "health", tip: "Saved offsets, repairs after updates, watches, hooks and the log", group: "Advanced" },
+  { id: "dump", label: "Dumper", icon: "download", tip: "Save classes, offsets and strings to the dump folder", group: "Advanced" },
+  { id: "diff", label: "Patch Diff", icon: "diff", tip: "Compare offsets between two game versions and export code", group: "Advanced" },
+  { id: "credits", label: "Credits", icon: "credits", tip: "About, links and licenses", group: "Advanced" },
 ];
 const BRAND = "#FE0F24";
 const fromHash = (): Tab => {
   const h = location.hash.slice(1) as Tab;
-  return tabs.some((t) => t.id === h) ? h : "explorer";
+  return tabs.some((t) => t.id === h) ? h : "home";
 };
 
 function SettingsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -58,6 +68,11 @@ function SettingsDialog({ open, onClose }: { open: boolean; onClose: () => void 
         </div>
         <small>{valid ? "Saved to seer.ini. Light mode uses a darker shade of it so text stays readable." : "Use a hex code like #FE0F24."}</small>
       </div>
+      <div className="field">
+        <span>Text in the game</span>
+        <Switch checked={settings?.hint ?? true} onChange={(v) => setSettings({ hint: v }).catch((e) => toast("error", "Could not change it", e instanceof Error ? e.message : String(e)))} label="Show the status text in the top left of the game" />
+        <small>The line that says how to open this dashboard. <Kbd>{settings?.keyHint ?? "Ctrl+F7"}</Kbd> also hides or shows it in game.</small>
+      </div>
       <div className="row" style={{ gap: 8 }}>
         <button className="btn primary sm">Primary</button>
         <span className="badge accent">Badge</span>
@@ -82,7 +97,7 @@ function Screen({ icon, title, children }: { icon: string; title: string; childr
   return (
     <div className="center">
       <div className="card connect">
-        <div className="brand-mark" style={{ width: 44, height: 44, borderRadius: 12 }}><Icon name={icon} size={22} /></div>
+        <div className="screen-icon"><Icon name={icon} size={22} /></div>
         <h2 style={{ margin: 0 }}>{title}</h2>
         <div className="muted">{children}</div>
       </div>
@@ -98,6 +113,12 @@ export function App() {
   const [problems, setProblems] = useState(0);
   const [featCount, setFeatCount] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [jump, setJump] = useState<{ engine: EngineId; id: string; name: string; n: number } | null>(null);
+  const openInExplorer = useCallback((engine: EngineId, id: string, name: string) => {
+    setJump({ engine, id, name, n: Date.now() });
+    setTab("explorer");
+    history.replaceState(null, "", `${location.pathname}${location.search}#explorer`);
+  }, []);
 
   const go = useCallback((id: Tab) => {
     setTab(id);
@@ -110,7 +131,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
       const i = Number(e.key) - 1;
-      if (i >= 0 && i < tabs.length) { e.preventDefault(); go(tabs[i].id); }
+      if (i >= 0 && i < Math.min(9, tabs.length)) { e.preventDefault(); go(tabs[i].id); }
     };
     addEventListener("keydown", onKey);
     return () => { removeEventListener("hashchange", onHash); removeEventListener("keydown", onKey); };
@@ -156,10 +177,15 @@ export function App() {
   const game = hello.game?.display ?? hello.exe;
   const page = (
     <>
-      {tab === "explorer" && <Explorer />}
+      {tab === "home" && <Home go={(id) => go(id as Tab)} featCount={featCount} problems={problems} />}
+      {tab === "discover" && <Discover openInExplorer={openInExplorer} go={(id) => go(id as Tab)} />}
+      {tab === "scanner" && <Scanner />}
+      {tab === "explorer" && <Explorer initial={jump} />}
+      {tab === "features" && <Features goExplorer={() => go("discover")} />}
+      {tab === "menu" && <MenuBuilder goFeatures={() => go("discover")} />}
       {tab === "health" && <Health onSave={save} unsaved={unsaved} />}
+      {tab === "dump" && <Dumper />}
       {tab === "diff" && <PatchDiff />}
-      {tab === "features" && <Features goExplorer={() => go("explorer")} />}
       {tab === "credits" && <Credits />}
     </>
   );
@@ -168,14 +194,13 @@ export function App() {
     <div className="shell">
       <nav className="rail" aria-label="Sections">
         <div className="brand">
-          <div className="brand-mark" aria-hidden="true">L</div>
-          <div>
-            <div className="brand-name">Loathe</div>
-            <div className="brand-sub">Modding dashboard</div>
-          </div>
+          <div className="wordmark">Seer</div>
+          <div className="brand-sub">Game modding, made plain</div>
         </div>
         {tabs.map((x, i) => (
-          <Tip key={x.id} side="right" content={<>{x.tip} <kbd>Alt+{i + 1}</kbd></>}>
+          <div key={x.id} className="nav-item">
+          {(i === 0 || tabs[i - 1].group !== x.group) && <div className="nav-group">{x.group}</div>}
+          <Tip side="right" content={<>{x.tip}{i < 9 && <> <kbd>Alt+{i + 1}</kbd></>}</>}>
             <button className="nav-btn" aria-current={tab === x.id ? "page" : undefined} onClick={() => go(x.id)}>
               <Icon name={x.icon} size={17} />
               {x.label}
@@ -183,6 +208,7 @@ export function App() {
               {x.id === "features" && featCount > 0 && <span className="nav-count">{featCount}</span>}
             </button>
           </Tip>
+          </div>
         ))}
         <div className="rail-foot">
           <Tip side="right" content={hello.mock ? "Demo data from the built-in mock game. Open the dashboard from a game to go live." : "Connected to the running game"}>
@@ -198,7 +224,9 @@ export function App() {
           <div className="game-meta ellipsis mono">{hello.exe} / {hello.build} / {hello.arch} / pid {hello.pid}</div>
         </div>
         <select className="select sm mobile-nav" value={tab} onChange={(e) => go(e.target.value as Tab)} aria-label="Section">
-          {tabs.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+          {[...new Set(tabs.map((x) => x.group))].map((g) => (
+            <optgroup key={g} label={g}>{tabs.filter((x) => x.group === g).map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</optgroup>
+          ))}
         </select>
         {conn !== "open" && <Tip content="Lost the connection. Retrying on its own."><span className="badge broken" tabIndex={0}><span className="dot" />Reconnecting</span></Tip>}
         <Tip content={theme === "dark" ? "Light mode" : "Dark mode"}>
@@ -206,7 +234,7 @@ export function App() {
             <Icon name={theme === "dark" ? "sun" : "moon"} size={17} />
           </button>
         </Tip>
-        <Tip content="Accent color and info">
+        <Tip content="Accent color, in-game text and info">
           <button className="btn ghost icon" aria-label="Settings" onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17} /></button>
         </Tip>
         <Tip content="Read everything again from the game">

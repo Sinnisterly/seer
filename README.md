@@ -4,14 +4,17 @@ A modding SDK that builds into one proxy DLL (`version.dll` by default). Drop it
 
 - **Export forwarding.** The game still gets the real `version.dll` functions. Unknown exes only forward and do nothing else.
 - **Self-healing offsets.** Targets are found by several anchors (signatures, string refs, RTTI). When an update moves something, the runtime finds it again, re-binds it live, and writes a dated dump you can review and save.
-- **A local web dashboard.** Browse the game live (Unity, Unreal, Godot or plain native memory), watch values, test edits, and save what works as features.
+- **Seer, a local web dashboard.** Finds the game's engine, version and graphics API by itself. Discover lists likely cheats by name, Find a value scans memory for a number you can see, and the Explorer browses and searches the whole game. Save what works as features.
+- **An in-game menu builder.** Lay out your features, preview them, and send the menu to the game. Drawn with ImGui on DirectX 11 and OpenGL, or Unity IMGUI in Unity Mono games. Where neither works (Vulkan, DirectX 12), Seer says so and offers a pop-out window and hotkeys instead.
+- **Dumpers.** Unity Mono, IL2CPP (with `global-metadata.dat` recovery for simple cases), Unreal (Dumper-7 style SDK headers), Godot, and a native scan for any game: modules, exports, RTTI classes, strings and an offsets scaffold. Written to a `dump` folder next to the DLL.
+- **In-game status text.** The top left of the game shows the dashboard key and whether it is ready. Ctrl+F7 hides it.
 - **User-made features.** Freeze, set, scale, clamp, byte patch or call. Saved in `mod_features.json` with hotkeys. They show up in your in-game menu's "Self-found" tab.
 - **Hooks.** MinHook (default) or SafetyHook.
 - **Unity Mono support.** A C# bridge plus Harmony, embedded in the DLL.
 
 By loathe. GPL-3.0.
 
-![Explorer](docs/screenshots/1-explorer-unity.png)
+![Start here](docs/screenshots/20-start-here.png)
 
 ## Quick start
 
@@ -31,27 +34,31 @@ Copy `build/win64-native/out/version.dll` next to the game exe and start the gam
 | `win32-native` | x86 build |
 | `win64-unity` | x64 with the C# bridge and Harmony (needs `mcs` or `dotnet`) |
 | `win64-bundle` | all example games in one DLL |
+| `win64-universal` | x64 for any game: detects the engine itself, includes the C# bridge and the ImGui overlay |
 | `*-msvc` | the same with Visual Studio |
 
 ## Files next to the game
 
 | File | What it is |
 | --- | --- |
-| `seer.ini` | Settings: accent color, port, idle timeout, repair policy, hotkeys, log level |
+| `seer.ini` | Settings: accent color, port, idle timeout, repair policy, hotkeys, in-game text, log level. An old `loathe.ini` is renamed to this once |
 | `seer.log` | This run's log. The last run is kept as `seer.prev.log` |
 | `mod_offsets.json` | Your offsets. Overrides the defaults built into the DLL |
 | `mod_offsets(YYYY-MM-DD_HH-MM-SS).json` | A dump written after a repair. Not loaded until you press Save |
 | `mod_features.json` | Features you made in the dashboard |
+| `mod_menu.json` | The in-game menu layout from the Menu Builder |
+| `dump/` | Output of the Dumper page. Safe to delete |
 
 Any of these can be deleted or hand-edited. A missing file means defaults. A broken file is moved to `*.broken.<date>.*`, a clean one is written from what still loaded, and the last good copy stays as `.bak`.
 
 ## Docs
 
-- [User guide](docs/user-guide.md): the dashboard, tab by tab
+- [User guide](docs/user-guide.md): Seer, page by page
 - [Adding a game](docs/adding-a-game.md): `games/<name>/`, offsets, hooks
 - [Offsets format](docs/offsets-format.md): `mod_offsets.json` and how repair works
 - [Use it in your menu](docs/use-in-your-menu.md): the SDK as a dependency, `loathe_add_mod()`
 - [Menu integration](docs/menu-integration.md): the Self-found tab for ImGui, other native menus and Unity C#
+- [Beginner review](docs/beginner-review.md): pain points from a first-time user and what changed
 - [Security](docs/security.md): what the dashboard server allows
 - [CHANGELOG](CHANGELOG.md), [CONTRIBUTING](CONTRIBUTING.md)
 

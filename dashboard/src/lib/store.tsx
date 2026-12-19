@@ -37,8 +37,8 @@ export function applyTheme(theme: "dark" | "light", accent: string) {
   root.setProperty("--user-accent", accent);
   root.setProperty("--on-accent", onAccent(accent));
   try {
-    localStorage.setItem("loathe.theme", theme);
-    localStorage.setItem("loathe.accent", accent);
+    localStorage.setItem("seer.theme", theme);
+    localStorage.setItem("seer.accent", accent);
   } catch {
     /* storage blocked: the theme still applies for this visit */
   }
@@ -66,7 +66,7 @@ export function StoreProvider({ t, children }: { t: Transport; children: ReactNo
   // Another tab changed the theme.
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
-      if (e.key === "loathe.theme" && (e.newValue === "light" || e.newValue === "dark")) setLocal((s) => (s ? { ...s, theme: e.newValue as "dark" | "light" } : s));
+      if (e.key === "seer.theme" && (e.newValue === "light" || e.newValue === "dark")) setLocal((s) => (s ? { ...s, theme: e.newValue as "dark" | "light" } : s));
     };
     addEventListener("storage", onStorage);
     return () => removeEventListener("storage", onStorage);

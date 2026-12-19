@@ -1,7 +1,7 @@
 // Live Explorer: pick an engine, browse its objects, edit values, call methods,
 // then pin what you found or save it as a feature.
 import { useEffect, useState } from "react";
-import type { ClassRow, EngineId } from "../protocol";
+import type { ClassRow, EngineId, SearchReply, SearchResult } from "../protocol";
 import { useStore } from "../lib/store";
 import type { Picked } from "../lib/refs";
 import { Dialog } from "../ui/Dialog";
@@ -60,15 +60,87 @@ function ClassesDialog({ engine, open, onClose, onOpen }: { engine: EngineId; op
   );
 }
 
-export function Explorer() {
+const groupTitle: Record<SearchResult["group"], string> = { object: "Things in the game", class: "Classes", member: "Fields and methods" };
+const groupTip: Record<SearchResult["group"], string> = {
+  object: "Live objects you can open and change",
+  class: "Types the game is built from. Open one to see its static values and members.",
+  member: "A field or method by name. Opens the class it belongs to.",
+};
+
+function SearchDialog({ engine, open, onClose, onOpen }: { engine: EngineId; open: boolean; onClose: () => void; onOpen: (id: string, name: string) => void }) {
+  const { t } = useStore();
+  const [q, setQ] = useState("");
+  const [reply, setReply] = useState<SearchReply | null>(null);
+  const [err, setErr] = useState("");
+  const [all, setAll] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    if (!open) return;
+    setAll({});
+    if (q.trim().length < 2) { setReply(null); setErr(""); return; }
+    let alive = true;
+    const id = setTimeout(() => {
+      t.request<SearchReply>("explorer.search", { engine, query: q.trim(), limit: 200 })
+        .then((r) => { if (alive) { setReply(r); setErr(""); } })
+        .catch((e) => { if (alive) { setReply({ results: [] }); setErr(e instanceof Error ? e.message : String(e)); } });
+    }, 220);
+    return () => { alive = false; clearTimeout(id); };
+  }, [t, engine, q, open]);
+  // Fields and classes first: they are what a feature is made from. Objects
+  // often repeat (one per enemy), so they come last.
+  const groups = (["member", "class", "object"] as const).map((g) => ({ g, rows: (reply?.results ?? []).filter((r) => r.group === g) })).filter((x) => x.rows.length);
+  const pick = (r: SearchResult) => { onOpen(r.id, r.title); onClose(); };
+  return (
+    <Dialog open={open} onClose={onClose} wide title={<span className="row"><Icon name="search" size={18} /> Search the game</span>}>
+      <label className="search">
+        <Icon name="search" size={14} />
+        <span className="sr-only">Search for</span>
+        <input className="input" autoFocus placeholder="health, gold, player, speed..." value={q} onChange={(e) => setQ(e.target.value)} />
+      </label>
+      <p className="faint" style={{ margin: "6px 0 10px" }}>Searches object names, class names and every field and method. Try a plain word for what you want to change.</p>
+      <div style={{ maxHeight: 420, overflow: "auto" }} aria-live="polite">
+        {q.trim().length < 2 ? null : reply === null ? <div className="skeleton" style={{ height: 120 }} /> : err ? <Empty icon="alert" title="Search failed">{err}</Empty> : groups.length === 0 ? (
+          <Empty icon="search" title="Nothing found">{reply.note || "Try a shorter word, or use Discover for a list of likely things to change."}</Empty>
+        ) : (
+          <>
+            {reply.note && <p className="faint">{reply.note}</p>}
+            {groups.map(({ g, rows }) => (
+              <section key={g} className="search-group">
+                <h4><Tip content={groupTip[g]}><span tabIndex={0}>{groupTitle[g]}</span></Tip> <span className="faint">{rows.length}</span></h4>
+                <ul>
+                  {rows.slice(0, all[g] ? 200 : 8).map((r, i) => (
+                    <li key={`${r.id}:${r.member ?? ""}:${i}`}>
+                      <button className="search-hit" onClick={() => pick(r)}>
+                        <span className="search-kind">{r.kind}</span>
+                        <span className="grow">
+                          <strong>{r.title}</strong>
+                          {r.subtitle && <small className="mono">{r.subtitle}</small>}
+                        </span>
+                        <Icon name="chevron" size={14} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                {rows.length > 8 && !all[g] && <button className="btn ghost sm" onClick={() => setAll((x) => ({ ...x, [g]: true }))}>Show all {rows.length}</button>}
+              </section>
+            ))}
+            {reply.partial && <p className="faint">Showing the first matches. Type more to narrow it down.</p>}
+          </>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+export function Explorer({ initial }: { initial?: { engine: EngineId; id: string; name: string; n: number } | null }) {
   const { t, hello } = useStore();
   const toast = useToast();
   const engines = (hello?.engines ?? []).map((e) => e.id);
   const list: EngineId[] = (["unity", "unreal", "godot", "native"] as EngineId[]).filter((e) => e === "native" || engines.includes(e));
-  const [engine, setEngine] = useState<EngineId>(() => (sessionStorage.getItem("loathe.engine") as EngineId) || list[0] || "native");
+  const [engine, setEngine] = useState<EngineId>(() => (sessionStorage.getItem("seer.engine") as EngineId) || list[0] || "native");
   const [history, setHistory] = useState<{ id: string; name: string }[]>([]);
   const [reloadKey, setReloadKey] = useState(0);
   const [classes, setClasses] = useState(false);
+  const [search, setSearch] = useState(false);
   const [feature, setFeature] = useState<Picked | null>(null);
   const [pin, setPin] = useState<Picked | null>(null);
   const [tool, setTool] = useState<Tool>("memory");
@@ -80,12 +152,29 @@ export function Explorer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hello]);
   useEffect(() => {
-    sessionStorage.setItem("loathe.engine", engine);
+    sessionStorage.setItem("seer.engine", engine);
     setHistory([]);
   }, [engine]);
   useEffect(() => {
     if (hello?.exe) setExpr((e) => e.replace("ExampleGame.exe", hello.exe));
   }, [hello?.exe]);
+
+  // Opened from another page (Discover, Search): jump straight to it.
+  useEffect(() => {
+    if (!initial) return;
+    setEngine(initial.engine);
+    setTimeout(() => { setHistory([{ id: initial.id, name: initial.name }]); if (initial.engine === "native") setNativeView("inspect"); }, 0);
+  }, [initial]);
+
+  // Ctrl+K or / opens the search.
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      const typing = e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+      if ((e.key === "k" && (e.ctrlKey || e.metaKey)) || (e.key === "/" && !typing)) { e.preventDefault(); setSearch(true); }
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, []);
 
   const current = history[history.length - 1];
   const open = (id: string, name: string, reset = false) => {
@@ -97,7 +186,7 @@ export function Explorer() {
     try {
       const isNative = p.engine === "native";
       await t.request("watches.add", isNative ? { label: p.label, expr: refExpr(p), type: p.valueType } : { label: p.label, type: p.valueType, engineRef: p.ref });
-      toast("success", `Watching ${p.label}`, "See it on the Health tab.");
+      toast("success", `Watching ${p.label}`, "See it on the Offsets & Log page.");
     } catch (e) {
       toast("error", "Could not add the watch", e instanceof Error ? e.message : String(e));
     }
@@ -119,8 +208,8 @@ export function Explorer() {
     <div className="page fill">
       <div className="page-head">
         <div className="grow">
-          <h1>Live Explorer</h1>
-          <p>Browse the running game, change values, then pin or save what works.</p>
+          <h1>Explorer</h1>
+          <p>Browse the running game, change values, then pin or save what works. Not sure where to look? Use Search or start on Discover.</p>
         </div>
         <Seg<EngineId>
           label="Engine"
@@ -128,7 +217,10 @@ export function Explorer() {
           onChange={setEngine}
           options={list.map((e) => ({ value: e, label: engineLabel[e], tip: engineTip[e] }))}
         />
-        <Tip content="Search every class the engine knows">
+        <Tip content={<>Search objects, classes, fields and methods by name. Shortcut: <kbd>Ctrl</kbd>+<kbd>K</kbd></>}>
+          <button className="btn primary" onClick={() => setSearch(true)}><Icon name="search" size={14} /> Search</button>
+        </Tip>
+        <Tip content="Browse every class the engine knows">
           <button className="btn" onClick={() => setClasses(true)}><Icon name="code" size={14} /> Classes</button>
         </Tip>
         <Tip content="Reload the tree">
@@ -166,6 +258,7 @@ export function Explorer() {
           </div>
         </div>
       </div>
+      <SearchDialog engine={engine} open={search} onClose={() => setSearch(false)} onOpen={(id, name) => open(id, name, true)} />
       <ClassesDialog engine={engine} open={classes} onClose={() => setClasses(false)} onOpen={(id, name) => open(id, name, true)} />
       <FeatureDialog picked={feature} onClose={() => setFeature(null)} />
       <PinDialog picked={pin} onClose={() => setPin(null)} />

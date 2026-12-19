@@ -175,7 +175,7 @@ export function Inspector({
                           )}
                         </td>
                         <td className="m-act">
-                          {picked && !picked.isMethod && <IconBtn icon="eye" tip="Watch this value on the Health tab" onClick={() => onWatch(picked)} />}
+                          {picked && !picked.isMethod && <IconBtn icon="eye" tip="Watch this value on Offsets & Log" onClick={() => onWatch(picked)} />}
                           {picked?.pin && <IconBtn icon="pin" tip="Pin to mod_offsets.json so it heals after updates" onClick={() => onPin(picked)} />}
                           {picked && <IconBtn icon="features" tip={picked.isMethod ? "Save as a feature that calls this" : "Save as feature (freeze, set, scale or clamp)"} onClick={() => onFeature(picked)} />}
                         </td>

@@ -1,4 +1,4 @@
-# User guide
+# User guide: Seer
 
 ## Opening the dashboard
 
@@ -6,16 +6,70 @@ Start the game with `version.dll` next to the exe. Press **Ctrl+F8**, or open th
 
 The server stops on its own when the game closes or crashes, or after 10 minutes with nothing happening. Ctrl+F8 starts it again.
 
-Shortcuts: **Alt+1** to **Alt+5** switch tabs. Every button has a tooltip on hover.
+Shortcuts: **Alt+1** to **Alt+9** switch pages. Every button has a tooltip on hover, and dotted words like *offset* explain themselves.
+
+In game, the top left shows "Ctrl+F8 opens the web dashboard - Ready". It says *Not ready* while the game is still loading and *Error* with a reason if the server could not start. **Ctrl+F7** hides it, or turn it off in Settings.
+
+## Start here
+
+Shows the game Seer found (name, engine, version, graphics API, exe) and the next steps. Start with **Find common cheats** if the game has class names (Unity, Unreal, Godot), or **Find a value** if it does not.
+
+![Start here](screenshots/20-start-here.png)
+
+## Discover
+
+Seer looks through the game's classes for names like health, gold, speed, god mode and debug, and lists the best matches per category. Switches can be flipped and numbers changed right there. Test in game, then **Save as feature**. Actions (methods with no arguments) have a **Run** button.
+
+![Discover](screenshots/21-discover.png)
+
+## Find a value
+
+For any game, even with no names to go on.
+
+1. Pick the kind of number. Whole numbers for counts like gold, decimals for health bars and speed.
+2. Type the number you see and press **Search**.
+3. Change it in game, then pick what happened (*It is now...*, *It went down*, *It did not change*) and press **Search again**.
+4. When a few are left, change one in the table. If the game follows, you found it. **Save as a feature** or **Watch** it.
+
+*Every run* means the address is inside the game's exe and stays the same each time you start it. *This run* means it is on the heap and moves every start: fine for testing, and a good hint of what to look for in the Explorer.
+
+![Find a value](screenshots/22-find-a-value.png)
+
+## Menu Builder
+
+Lay out an in-game menu: tabs, single features, *All features* (grouped, new ones show up on their own), headings, text and lines. The preview on the right works for real.
+
+- **Save** writes `mod_menu.json`. **Send to game** saves and turns the menu on. Its hotkey (Insert by default) shows or hides it.
+- The status card says how the game will draw it: ImGui on DirectX 11 or OpenGL, Unity IMGUI in Unity Mono games, or inside your own mod's menu if it claimed the layout.
+- Vulkan and DirectX 12 games cannot show it. Use **Pop-out window**, a small browser window with the same menu, and give features hotkeys.
+
+![Menu Builder](screenshots/24-menu-builder.png)
+
+## Dumper
+
+Writes to the `dump` folder next to the DLL. **Open the dump folder** opens it.
+
+| Part | Output |
+| --- | --- |
+| Unity Mono | `mono/dump.cs`, `mono/assemblies.txt` |
+| Unity IL2CPP | `il2cpp/dump.cs`, `il2cpp/methods.csv` with RVAs |
+| IL2CPP metadata | `il2cpp/global-metadata.dat`, fixed only when the fix is simple and checks out: bad magic, a 4 byte XOR, or a copy from memory. `metadata.txt` says what was done |
+| Unreal | `unreal/objects.txt`, `enums.txt`, `sdk/<Package>.hpp` with sizes and offsets |
+| Native (any game) | `native/modules.txt`, `exports/`, `rtti_classes.txt`, `classes.hpp`, `strings.txt`, `offsets_scaffold.json` |
+
+`README.txt` in the folder explains each file.
+
+![Dumper](screenshots/25-dumper.png)
 
 ## Explorer
 
 Pick the engine at the top: Unity, Unreal, Godot or Native (always there).
 
-- **Tree** on the left. Type to filter, arrow keys to move.
+- **Search** (Ctrl+K or /) finds fields, methods, classes and objects by name across the whole game.
+- **Tree** on the left. Click a node to open it and show its children. Type to filter, arrow keys to move.
 - **Inspector** on the right. Edit a value and press Enter. Turn on **Live** to refresh every second.
 - Row actions:
-  - **Watch** adds it to the Health tab with a sparkline.
+  - **Watch** adds it to Offsets & Log with a sparkline.
   - **Pin** adds it to `mod_offsets.json` (after Save).
   - **Save as feature** makes it a feature with an optional hotkey.
 
@@ -33,7 +87,7 @@ Pick the engine at the top: Unity, Unreal, Godot or Native (always there).
 
 ![Native](screenshots/4-explorer-native.png)
 
-## Signature Health and Watches
+## Offsets & Log
 
 - Every target with its status: **ok**, **healed**, **pending** (needs you) or **broken**.
 - **Rescan** runs the anchors again. **Pending** targets list their candidates; click **Approve** on the right one.

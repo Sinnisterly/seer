@@ -6,6 +6,7 @@ import { Icon } from "../ui/Icon";
 // Our own logo file, recolored to follow the accent.
 const logo = creditSvg
   .replace(/fill="#FE0F24"/gi, 'fill="currentColor"')
+  .replace(/<title>[^<]*<\/title>/g, "")
   .replace(/<svg ([^>]*?)width="\d+" height="\d+"/, '<svg $1class="logo" role="img" aria-label="by loathe"');
 
 const libs = [
@@ -26,7 +27,7 @@ export function Credits() {
         <div className="card hero">
           <span dangerouslySetInnerHTML={{ __html: logo }} />
           <p className="muted" style={{ position: "relative", margin: "14px 0 0" }}>
-            loathe-boilerplate {hello?.sdk ? `v${hello.sdk}` : ""}. One proxy DLL for Unity, Unreal, Godot and native games.
+            Seer, part of loathe-boilerplate {hello?.sdk ? `v${hello.sdk}` : ""}. One proxy DLL for Unity, Unreal, Godot and native games.
           </p>
         </div>
         <div className="grid2">

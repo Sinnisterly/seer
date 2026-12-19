@@ -1,0 +1,320 @@
+// Mock answers for the self-finding ops: game info, search, discover, the value
+// scanner, the in-game menu and the dumper. Kept apart from backend.ts so the
+// shapes are easy to compare with runtime/src/self/*.cpp.
+import type { FeatureView, Json } from "../protocol";
+import type { MockEngine } from "./engines";
+import { sim } from "./engines";
+import * as M from "./memory";
+
+type Args = Record<string, Json>;
+type Emit = (event: string, data: unknown) => void;
+
+interface Hooks {
+  emit: Emit;
+  engines: Record<string, MockEngine>;
+  features: () => FeatureView[];
+  act: (a: Args) => void;
+  settings: () => { keyDashboard: string; hint: boolean; keyHint: string };
+  log: (level: "info" | "warn" | "error", tag: string, text: string) => void;
+}
+
+const categories: { id: string; label: string; hint: string }[] = [
+  { id: "health", label: "Health", hint: "Freeze it to stop taking damage" },
+  { id: "stamina", label: "Stamina and energy", hint: "Freeze it to never get tired" },
+  { id: "speed", label: "Movement speed", hint: "Raise it to move faster" },
+  { id: "jump", label: "Jumping", hint: "Raise it to jump higher" },
+  { id: "money", label: "Money", hint: "Set it to what you want" },
+  { id: "damage", label: "Damage", hint: "Scale it to hit harder" },
+  { id: "cheats", label: "Built-in cheats and debug", hint: "Developers often leave these in" },
+  { id: "time", label: "Time of day", hint: "Change the time or stop it" },
+];
+
+export class SelfFind {
+  private scan = { busy: false, progress: 0, round: 0, type: "int32", message: "", tooMany: false, hits: [] as { addr: number; last: number; real: boolean }[] };
+  private layout: Args = {
+    version: 1, title: "Mod menu", hotkey: "Insert", accent: "", width: 380, renderer: "auto", enabled: false,
+    tabs: [{ name: "Self-found", items: [{ type: "all-features" }] }],
+  };
+  private visible = false;
+  private claimed = "";
+  private dump: Args = { busy: false, files: [], notes: [], errors: [], folder: "C:\\Games\\Mock\\dump", step: "" };
+
+  constructor(private h: Hooks) {}
+
+  handle(op: string, a: Args): unknown | undefined {
+    switch (op) {
+      case "game.info": return this.gameInfo();
+      case "ref.read": {
+        const r = (a.ref ?? {}) as Args;
+        return { value: this.h.engines[String(r.engine ?? "unity")]?.read(r) ?? null };
+      }
+      case "ref.write": {
+        const r = (a.ref ?? {}) as Args;
+        const e = this.h.engines[String(r.engine ?? "unity")];
+        if (!e || !e.write(r, a.value ?? null)) throw new Error("the game did not take that value");
+        return { value: e.read(r) };
+      }
+      case "ref.call": return { result: null };
+      case "explorer.search": return this.search(a);
+      case "discover": return this.discover(a);
+      case "scan.first": return this.first(a);
+      case "scan.next": return this.next(a);
+      case "scan.status": return this.status();
+      case "scan.results": return this.results(a);
+      case "scan.reset":
+        if (this.scan.busy) throw new Error("wait for the scan to finish");
+        this.scan = { ...this.scan, round: 0, hits: [], message: "", progress: 0, tooMany: false };
+        return this.status();
+      case "menu.get": return { layout: this.layout, status: this.menuStatus(), hint: this.hint() };
+      case "menu.set": {
+        const l = (a.layout ?? {}) as Args;
+        this.layout = { ...this.layout, ...l, enabled: a.send ? true : (l.enabled ?? this.layout.enabled) };
+        if (a.send) {
+          this.visible = true;
+          this.h.log("info", "Menu", `Menu sent to the game. ${this.layout.hotkey} shows or hides it.`);
+        }
+        this.h.emit("menu", { revision: Date.now() });
+        return { layout: this.layout, status: this.menuStatus(), problems: [] };
+      }
+      case "menu.status": return { status: this.menuStatus(), hint: this.hint() };
+      case "menu.resolved": return { menu: this.resolved(), revision: Date.now() };
+      case "menu.act":
+        if (a.op === "close") this.visible = false;
+        else this.h.act(a);
+        return { ok: true };
+      case "menu.visible":
+        this.visible = a.visible !== false;
+        return this.menuStatus();
+      case "dump.run": return this.runDump(a);
+      case "dump.status": return this.dump;
+      case "dump.open": return { ok: true };
+      default: return undefined;
+    }
+  }
+
+  private gameInfo() {
+    return {
+      display: "Mock Game (all engines)", id: "mock", listed: true, universal: false, exe: "ExampleGame.exe", folder: "C:\\Games\\Mock",
+      product: "Example Game", company: "Mock Studio", version: "1.4.2.0", build: "1.4.2.0 pe-6578A1F0",
+      engine: "unity-mono", engineName: "Unity (Mono)", engineVersion: "2022.3.21f1", scripting: "Mono (C#)",
+      graphics: "dx11", graphicsName: "DirectX 11", graphicsConfirmed: true, arch: "x64",
+    };
+  }
+
+  // ---- search ----
+  private search(a: Args) {
+    const q = String(a.query ?? "").trim().toLowerCase();
+    if (q.length < 2) throw new Error("type at least 2 letters");
+    const engine = String(a.engine ?? "unity");
+    const e = this.h.engines[engine];
+    const results: Args[] = [];
+    if (!e) return { results, query: q };
+    // Objects: walk the mock tree.
+    const walk = (parent: string, path: string, depth: number) => {
+      if (depth > 6 || results.length > 60) return;
+      for (const n of e.tree(parent, "")) {
+        const p = path ? `${path}/${n.name}` : n.name;
+        if (n.name.toLowerCase().includes(q)) results.push({ group: "object", id: n.id, title: n.name, subtitle: p, kind: n.kind });
+        if (n.children > 0) walk(n.id, p, depth + 1);
+      }
+    };
+    walk("", "", 0);
+    for (const c of e.classes("")) {
+      if (c.name.toLowerCase().includes(q)) results.push({ group: "class", id: c.id, title: c.name, subtitle: [c.ns, c.assembly].filter(Boolean).join(" in "), kind: "class" });
+      const info = e.classInfo(c.id) as { fields?: { name: string; type: string }[]; methods?: { name: string }[] } | null;
+      for (const f of info?.fields ?? []) if (f.name.toLowerCase().includes(q)) results.push({ group: "member", id: c.id, member: f.name, title: `${c.name}.${f.name}`, subtitle: f.type, kind: "field" });
+      for (const m of info?.methods ?? []) if (m.name.toLowerCase().includes(q)) results.push({ group: "member", id: c.id, member: m.name, title: `${c.name}.${m.name}`, subtitle: "method", kind: "method" });
+    }
+    return { results: results.slice(0, 200), query: q };
+  }
+
+  // ---- discover ----
+  private discover(a: Args) {
+    const engine = String(a.engine ?? "unity");
+    if (engine === "native") return { categories: [], scanned: 0, note: "This game has no class names to go on. Use Find a value instead." };
+    const item = (category: string, owner: string, member: string, type: string, ref: Args, value: Json, score: number, action = false) => ({
+      category, label: plain(member), owner, member, kind: action ? "method" : "field", type, action, score, ref: { engine: "unity", ...ref }, value, live: value != null,
+    });
+    const items: Record<string, Args[]> = {
+      health: [
+        item("health", "PlayerHealth", "currentHealth", "Single", { class: "PlayerHealth", field: "currentHealth", instance: "first" }, sim.unityHealth, 92),
+        item("health", "PlayerHealth", "maxHealth", "Single", { class: "PlayerHealth", field: "maxHealth", instance: "first" }, sim.unityMax, 85),
+        item("health", "PlayerHealth", "regenRate", "Single", { class: "PlayerHealth", field: "regenRate", instance: "first" }, 1.5, 60),
+        item("health", "EnemyAI", "health", "Single", { class: "EnemyAI", field: "health", instance: "first" }, 40, 31),
+      ],
+      speed: [
+        item("speed", "PlayerMovement", "walkSpeed", "Single", { class: "PlayerMovement", field: "walkSpeed", instance: "first" }, 4.5, 88),
+        item("speed", "PlayerMovement", "sprintMultiplier", "Single", { class: "PlayerMovement", field: "sprintMultiplier", instance: "first" }, 1.6, 74),
+      ],
+      jump: [item("jump", "PlayerMovement", "jumpHeight", "Single", { class: "PlayerMovement", field: "jumpHeight", instance: "first" }, 1.2, 86)],
+      money: [
+        item("money", "Wallet", "Gold", "Int32", { ns: "Game.Economy", class: "Wallet", property: "Gold", instance: "first" }, sim.gold, 95),
+        item("money", "Wallet", "lifetimeEarned", "Int32", { ns: "Game.Economy", class: "Wallet", field: "lifetimeEarned", instance: "first" }, 12840, 52),
+      ],
+      damage: [item("damage", "EnemyAI", "damage", "Single", { class: "EnemyAI", field: "damage", instance: "first" }, 8, 40)],
+      cheats: [
+        item("cheats", "PlayerHealth", "isInvincible", "Boolean", { class: "PlayerHealth", field: "isInvincible", instance: "first" }, false, 90),
+        item("cheats", "PlayerHealth", "Kill", "action", { class: "PlayerHealth", method: "Kill", params: 0, instance: "first" }, null, 55, true),
+      ],
+      time: [item("time", "GameManager", "timeScale", "Single", { class: "GameManager", field: "timeScale", instance: "first" }, 1, 70)],
+      stamina: [],
+    };
+    return {
+      engine,
+      scanned: 214,
+      categories: categories.map((c) => ({ ...c, items: items[c.id] ?? [] })),
+    };
+  }
+
+  // ---- value scanner ----
+  private status() {
+    const s = this.scan;
+    return { busy: s.busy, progress: s.progress, count: s.hits.length, round: s.round, type: s.type, message: s.message, tooMany: s.tooMany };
+  }
+
+  // The real value: the native mock player's health (float) or ammo (int32).
+  private realAddr(type: string) {
+    return type === "float" ? M.PLAYER + 0x10 : M.PLAYER + 0x18;
+  }
+
+  private run(work: () => void) {
+    if (this.scan.busy) throw new Error("a scan is already running");
+    this.scan.busy = true;
+    this.scan.progress = 0;
+    let p = 0;
+    const tick = setInterval(() => {
+      p += 20;
+      this.scan.progress = Math.min(p, 100);
+      this.h.emit("scan", { busy: true, progress: this.scan.progress });
+      if (p >= 100) {
+        clearInterval(tick);
+        work();
+        this.scan.busy = false;
+        this.h.emit("scan", this.status());
+      }
+    }, 120);
+    return this.status();
+  }
+
+  private first(a: Args) {
+    const type = String(a.type ?? "int32");
+    const want = Number(a.value);
+    if (!a.unknown && Number.isNaN(want)) throw new Error("type the value you see in game");
+    return this.run(() => {
+      const real = this.realAddr(type);
+      const cur = Number(M.readValue(real, type));
+      const hits: { addr: number; last: number; real: boolean }[] = [];
+      const n = a.unknown ? 2_000_000 : 4813;
+      for (let i = 0; i < Math.min(n, 5000); i++) hits.push({ addr: M.HEAP_BASE + 0x40000 + i * 0x34, last: want, real: false });
+      if (a.unknown || Math.abs(cur - want) < (type === "float" ? 0.5 : 0.0001)) hits.splice(1717, 0, { addr: real, last: cur, real: true });
+      this.scan = { ...this.scan, type, round: 1, hits, tooMany: !!a.unknown, message: a.unknown ? "Stopped at 2000000 results. Change the value in game and scan again to narrow it down." : `Found ${hits.length} places.` };
+    });
+  }
+
+  private next(a: Args) {
+    if (this.scan.round === 0) throw new Error("start with a first scan");
+    const mode = String(a.mode ?? "exact");
+    const want = Number(a.value);
+    return this.run(() => {
+      const keepFake = Math.floor(this.scan.hits.filter((x) => !x.real).length / 11);
+      const real = this.scan.hits.find((x) => x.real);
+      const out: { addr: number; last: number; real: boolean }[] = this.scan.hits.filter((x) => !x.real).slice(0, keepFake);
+      if (real) {
+        const cur = Number(M.readValue(real.addr, this.scan.type));
+        const ok = mode === "exact" ? Math.abs(cur - want) < (this.scan.type === "float" ? 0.5 : 0.0001)
+          : mode === "changed" ? cur !== real.last : mode === "unchanged" ? cur === real.last : mode === "increased" ? cur > real.last : cur < real.last;
+        if (ok) out.push({ addr: real.addr, last: cur, real: true });
+      }
+      const n = out.length;
+      this.scan = { ...this.scan, hits: out, round: this.scan.round + 1, tooMany: false,
+        message: n === 0 ? "Nothing left. The value may be stored in a different type, or it moved. Start a new scan." : n <= 10 ? `${n} left. Try changing each one to see which is the real one.` : `${n} left. Change the value in game and scan again.` };
+    });
+  }
+
+  private results(a: Args) {
+    const off = Number(a.offset ?? 0), lim = Math.min(Number(a.limit ?? 100), 500);
+    const rows = this.scan.hits.slice(off, off + lim).map((h) => {
+      const v = h.real ? Number(M.readValue(h.addr, this.scan.type)) : h.last;
+      const inExe = h.addr >= M.EXE_BASE && h.addr < M.EXE_BASE + M.EXE_SIZE;
+      return { address: M.hex(h.addr), value: v, previous: h.last, live: true, static: inExe, module: inExe ? `ExampleGame.exe+${M.hex(h.addr - M.EXE_BASE)}` : "" };
+    });
+    return { total: this.scan.hits.length, offset: off, rows, type: this.scan.type };
+  }
+
+  // ---- menu ----
+  private resolved() {
+    const feats = this.h.features();
+    const tabs = ((this.layout.tabs as Args[]) ?? []).map((t) => {
+      const items: Args[] = [];
+      for (const it of (t.items as Args[]) ?? []) {
+        if (it.type === "all-features") {
+          let group = "\u0001";
+          for (const f of feats) {
+            if (f.group !== group && f.group) items.push({ type: "header", text: f.group });
+            group = f.group;
+            items.push(featureItem(f, {}));
+          }
+          if (!feats.length) items.push({ type: "text", text: "No features yet. Make some in the web dashboard." });
+        } else if (it.type === "feature") {
+          const f = feats.find((x) => x.id === it.id);
+          items.push(f ? featureItem(f, it) : { type: "feature", id: it.id ?? "", text: it.text ?? String(it.id), available: false, reason: "this feature was deleted" });
+        } else items.push(it);
+      }
+      return { name: t.name, items };
+    });
+    return { title: this.layout.title, hotkey: this.layout.hotkey, accent: this.layout.accent || "#FE0F24", width: this.layout.width, tabs };
+  }
+
+  private menuStatus() {
+    const r = this.claimed ? "in-tab" : this.layout.renderer === "off" ? "none" : "unity";
+    return {
+      renderer: r, rendererName: r === "unity" ? "Unity IMGUI (drawn by the game)" : r === "in-tab" ? `Inside ${this.claimed}` : "None",
+      available: r !== "none", reason: r === "none" ? "turned off in the Menu Builder" : "", graphics: "dx11", overlayBuilt: true,
+      enabled: this.layout.enabled, visible: this.visible, hotkey: this.layout.hotkey, claimed: this.claimed,
+      alternative: r === "none" ? "Use the pop-out menu window from the dashboard, and give features hotkeys so they work in game." : "",
+    };
+  }
+
+  private hint() {
+    const s = this.h.settings();
+    return { visible: s.hint, key: s.keyDashboard, hideKey: s.keyHint, text: `${s.keyDashboard} opens the web dashboard - Ready`, tip: `${s.keyHint} hides this`, state: "ready", color: "#3FB950" };
+  }
+
+  // ---- dumper ----
+  private runDump(a: Args) {
+    if (this.dump.busy) throw new Error("a dump is already running");
+    const parts = (a.parts as string[] | undefined) ?? ["engine", "metadata", "native"];
+    const steps = ["Game info", ...(parts.includes("engine") ? ["Dumping Unity (Mono)"] : []), ...(parts.includes("native") ? ["Native dump", "Finding C++ classes (RTTI)", "Collecting strings", "Building an offsets scaffold"] : [])];
+    this.dump = { ...this.dump, busy: true, step: steps[0] };
+    let i = 0;
+    const tick = setInterval(() => {
+      i++;
+      if (i < steps.length) {
+        this.dump.step = steps[i];
+        this.h.emit("dump", { busy: true, step: steps[i] });
+        return;
+      }
+      clearInterval(tick);
+      const files = ["game.json", ...(parts.includes("engine") ? ["mono/assemblies.txt", "mono/dump.cs"] : []),
+        ...(parts.includes("native") ? ["native/modules.txt", "native/exports/ExampleGame.exe.txt", "native/rtti_classes.txt", "native/classes.hpp", "native/strings.txt", "native/offsets_scaffold.json"] : []), "README.txt"];
+      const notes = [...(parts.includes("engine") ? ["214 game types, 3911 members", "The game's own DLLs are already readable: open the Managed folder in dnSpy or ILSpy for the full code."] : []),
+        ...(parts.includes("native") ? ["38 C++ classes with vtables", "5120 strings", "12 functions in the offsets scaffold. Copy the ones you want into mod_offsets.json."] : [])];
+      this.dump = { busy: false, step: "", folder: "C:\\Games\\Mock\\dump", files, notes, errors: [], when: new Date().toISOString().slice(0, 19) };
+      this.h.log("info", "Dump", `Dump finished: ${files.length} files in C:\\Games\\Mock\\dump`);
+      this.h.emit("dump", this.dump);
+    }, 350);
+    return this.dump;
+  }
+}
+
+function featureItem(f: FeatureView, it: Args) {
+  return {
+    type: "feature", id: f.id, text: (it.text as string) || f.name, style: it.style ?? "", tip: f.description, enabled: f.enabled, available: f.available,
+    reason: f.reason, hasValue: f.hasValue, value: f.value, min: f.min, max: f.max, step: f.step, hotkey: f.hotkey, isAction: f.isAction, group: f.group,
+  };
+}
+
+// "m_maxHealth" -> "max health"
+export function plain(name: string) {
+  return name.replace(/^m_/, "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " ").toLowerCase().trim();
+}

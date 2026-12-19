@@ -131,10 +131,10 @@ export function CopyButton({ text, label = "Copy" }: { text: string; label?: str
   );
 }
 
-export function IconBtn({ icon, tip, onClick, disabled, danger, size = "sm" }: { icon: string; tip: string; onClick: () => void; disabled?: boolean; danger?: boolean; size?: "sm" | "md" }) {
+export function IconBtn({ icon, tip, onClick, disabled, danger, size = "sm", focusKey }: { icon: string; tip: string; onClick: () => void; disabled?: boolean; danger?: boolean; size?: "sm" | "md"; focusKey?: string }) {
   return (
     <Tip content={tip}>
-      <button className={`btn ghost icon ${size === "sm" ? "sm" : ""} ${danger ? "danger" : ""}`} aria-label={tip} disabled={disabled} onClick={onClick}>
+      <button className={`btn ghost icon ${size === "sm" ? "sm" : ""} ${danger ? "danger" : ""}`} aria-label={tip} disabled={disabled} onClick={onClick} data-focus={focusKey}>
         <Icon name={icon} size={size === "sm" ? 14 : 16} />
       </button>
     </Tip>

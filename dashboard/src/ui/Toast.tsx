@@ -1,6 +1,6 @@
 // Toasts live in one labelled region in the top layer. Errors stay until
 // closed; other toasts close after a few seconds unless focus is inside them.
-// Everything shown here is also written to the live log on the Health tab.
+// Everything shown here is also written to the live log on the Offsets & Log page.
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./Icon";
 

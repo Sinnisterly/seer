@@ -98,3 +98,22 @@ foreach (var f in rows)
 ## Hotkeys
 
 Format: `F5`, `Ctrl+Shift+G`, `Alt+Num1`. Hotkeys only fire while the game window is focused.
+
+## Menus from the Menu Builder
+
+The Menu Builder saves a layout to `mod_menu.json`. With no mod menu, Seer draws it itself (ImGui on DirectX 11 or OpenGL, Unity IMGUI in Unity Mono games). If your mod has its own menu, take the layout over so there is only one window:
+
+```cpp
+#include <loathe/menu.hpp>
+
+loathe::menu::claim("My menu");        // stops Seer's own window
+// each frame:
+static uint64_t seen = 0;
+static json menu;
+if (loathe::menu::revision() != seen) { seen = loathe::menu::revision(); menu = loathe::menu::resolved(); }
+// draw menu["tabs"][i]["items"]: type is feature, header, text or separator.
+// a feature item has id, text, enabled, available, reason, hasValue, value, min, max, isAction
+loathe::menu::act({ { "op", "enabled" }, { "id", id }, { "on", true } });   // or "value" / "trigger"
+```
+
+From C or C#, use `Loathe_MenuClaim`, `Loathe_MenuRevision`, `Loathe_MenuJson` and `Loathe_MenuAct` from `c_api.h`. The dashboard then shows "Inside My menu" as the renderer.
