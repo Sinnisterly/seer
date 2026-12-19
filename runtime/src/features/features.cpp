@@ -29,7 +29,7 @@ namespace loathe::features {
 namespace {
 
 const char* kFile = "mod_features.json";
-const std::set<std::string> kKinds = { "freeze", "set", "patch", "call", "scale", "clamp" };
+const std::set<std::string> kKinds = { "toggle", "freeze", "set", "patch", "call", "scale", "clamp" };
 
 struct State
 {
@@ -41,6 +41,8 @@ struct State
     mem::Patch patch;
     bool has_base = false;
     double base = 0, last_written = 0;
+    bool toggled = false;        // a toggle's on value has been written (or its method called)
+    uint64_t retry_at = 0;       // next try for a toggle that is waiting for the game
     hotkey::Key key;
     hotkey::Watch watch;
 };
@@ -211,7 +213,14 @@ json call_once(State& s, std::string& why)
 {
     const json& ref = ref_of(s);
     json args = s.def.value("args", json::array());
-    if (auto* e = engine_of(ref)) return e->call_ref(ref, args);
+    if (auto* e = engine_of(ref)) {
+        try {
+            return e->call_ref(ref, args);
+        } catch (const std::exception& ex) {
+            why = ex.what();
+            return nullptr;
+        }
+    }
     auto a = native_address(ref, why);
     if (!a) return nullptr;
     // Native calls take up to 6 integer or pointer arguments.
@@ -232,23 +241,47 @@ json call_once(State& s, std::string& why)
     return util::hex(result);
 }
 
+// A method or engine function target: toggled by calling it, not by writing a value.
+bool calls_method(const State& s)
+{
+    const json& ref = ref_of(s);
+    return ref.contains("method") || ref.contains("function");
+}
+
+// "toggle": on writes on_value (or calls with on_args, default [true]),
+// off writes off_value (or calls with off_args, default [false]).
+bool do_toggle(State& s, bool on, std::string& why)
+{
+    if (calls_method(s)) {
+        json saved = s.def.contains("args") ? s.def["args"] : json();
+        s.def["args"] = s.def.value(on ? "on_args" : "off_args", json::array({ on }));
+        call_once(s, why);
+        if (saved.is_null()) s.def.erase("args");
+        else s.def["args"] = saved;
+        return why.empty();
+    }
+    return write_num(s, s.def.value(on ? "on_value" : "off_value", on ? 1.0 : 0.0), why);
+}
+
 bool apply_enabled(State& s, bool on)
 {
     std::string why;
     std::string k = kind_of(s);
     if (on && !check(s)) {
         // Value features may wait for a pointer chain to fill in; broken targets may not.
-        bool waiting = s.reason.find("right now") != std::string::npos && k != "patch" && k != "call";
+        bool waiting = s.reason.find("right now") != std::string::npos && k != "patch" && k != "call" && k != "toggle";
         if (!waiting) return false;
     }
     bool ok = true;
     if (k == "patch") ok = do_patch(s, on, why);
+    else if (k == "toggle") ok = do_toggle(s, on, why);
     else if (k == "scale" && !on && s.has_base) ok = write_num(s, s.base, why);
     if (!ok) {
         log::warn("Features", "{}: {}", s.def.value("name", "?"), why);
         return false;
     }
     s.enabled = on;
+    s.toggled = on && k == "toggle";
     s.has_base = false;
     log::info("Features", "{} {}", s.def.value("name", "?"), on ? "on" : "off");
     return true;
@@ -267,7 +300,21 @@ void tick(State& s)
             changed();
         }
     };
-    if (k == "freeze") {
+    if (k == "toggle") {
+        if (!s.toggled) {
+            // Turned on from the saved file before the game was ready: try again every second.
+            uint64_t now = GetTickCount64();
+            if (now < s.retry_at) return;
+            s.retry_at = now + 1000;
+            if (check(s) && do_toggle(s, true, why)) {
+                s.toggled = true;
+                log::info("Features", "{} on", s.def.value("name", "?"));
+            }
+            return;
+        }
+        // "hold": keep writing the on value, for games that reset it (respawn, level load).
+        if (s.def.value("hold", false) && !calls_method(s) && !write_num(s, s.def.value("on_value", 1.0), why)) fail();
+    } else if (k == "freeze") {
         if (!write_num(s, s.def.value("value", 0.0), why)) fail();
         else if (!s.available) check(s);
     } else if (k == "scale") {
@@ -320,11 +367,14 @@ bool valid(const json& f, std::string& why)
     if (!f.contains("name") || !f["name"].is_string() || f["name"].get<std::string>().empty()) { why = "missing name"; return false; }
     if (f["name"].get<std::string>().size() > 80) { why = "name is longer than 80 characters"; return false; }
     if (!f.contains("kind") || !f["kind"].is_string() || !kKinds.count(f["kind"].get<std::string>())) {
-        why = "kind must be freeze, set, patch, call, scale or clamp";
+        why = "kind must be toggle, freeze, set, patch, call, scale or clamp";
         return false;
     }
     if (!f.contains("target") || !f["target"].is_object()) { why = "missing target"; return false; }
-    for (const char* k : { "value", "min", "max", "step", "clamp_min", "clamp_max" })
+    for (const char* k : { "on_args", "off_args" })
+        if (f.contains(k) && (!f[k].is_array() || f[k].size() > 6)) { why = std::string(k) + " must be a list of up to 6 values"; return false; }
+    if (f.contains("hold") && !f["hold"].is_boolean()) { why = "hold must be true or false"; return false; }
+    for (const char* k : { "value", "min", "max", "step", "clamp_min", "clamp_max", "on_value", "off_value" })
         if (f.contains(k) && !f[k].is_number()) { why = std::string(k) + " must be a number"; return false; }
     for (const char* k : { "group", "description", "hotkey", "value_type", "id" })
         if (f.contains(k) && !f[k].is_string()) { why = std::string(k) + " must be text"; return false; }
@@ -393,6 +443,15 @@ void loop()
 }
 
 }
+
+}
+
+// The native engine reads and writes refs the same way features do.
+namespace loathe::detail {
+std::optional<uintptr_t> native_ref_address(const json& ref, std::string& why) { return features::native_address(ref, why); }
+}
+
+namespace loathe::features {
 
 uint64_t revision() { return g_rev.load(); }
 

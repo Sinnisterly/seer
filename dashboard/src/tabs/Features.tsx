@@ -5,13 +5,16 @@ import type { FeatureDef, FeatureView } from "../protocol";
 import { useEvent, useRequest, useStore } from "../lib/store";
 import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
-import { Empty, HotkeyInput, IconBtn, Switch } from "../ui/controls";
+import { Empty, HotkeyInput, IconBtn, Slider, Switch } from "../ui/controls";
+import { CustomTargetDialog, FeatureDialog } from "./dialogs";
+import type { Picked } from "../lib/refs";
 import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const kindText: Record<string, string> = { freeze: "Freeze", set: "Set", scale: "Scale", clamp: "Clamp", patch: "Patch", call: "Call" };
+const kindText: Record<string, string> = { toggle: "Toggle", freeze: "Freeze", set: "Set", scale: "Scale", clamp: "Clamp", patch: "Patch", call: "Call" };
 const kindTip: Record<string, string> = {
+  toggle: "On sets it, off sets it back",
   freeze: "Holds the value while on",
   set: "Writes the value once",
   scale: "Multiplies the starting value",
@@ -30,37 +33,64 @@ function describe(target: Record<string, unknown>): string {
   return `${target.address}${offs}`;
 }
 
+const fmt = (n: number) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 1000) / 1000));
+
 function ValueSlider({ f, onCommit }: { f: FeatureView; onCommit: (v: number) => void }) {
   const [v, setV] = useState(f.value);
+  const [text, setText] = useState(fmt(f.value));
   const dragging = useRef(false);
-  useEffect(() => { if (!dragging.current) setV(f.value); }, [f.value]);
-  const commit = (x: number) => { dragging.current = false; if (x !== f.value) onCommit(x); };
+  useEffect(() => {
+    if (dragging.current) return;
+    setV(f.value);
+    setText(fmt(f.value));
+  }, [f.value]);
+  const step = f.step || 1;
+  const commit = (x: number) => {
+    dragging.current = false;
+    setText(fmt(x));
+    if (x !== f.value) onCommit(x);
+  };
+  const nudge = (dir: number) => {
+    const x = Math.min(f.max, Math.max(f.min, Math.round((v + dir * step) / step) * step));
+    setV(x);
+    commit(Number(x.toFixed(6)));
+  };
   return (
-    <div className="row" style={{ gap: 10 }}>
-      <input
-        type="range"
-        className="slider grow"
+    <div className="vs">
+      <div className="vs-head">
+        <span className="vs-label">{f.kind === "scale" ? "Multiplier" : f.kind === "clamp" ? "Start value" : "Value"}</span>
+        <div className="stepper">
+          <IconBtn icon="minus" tip={`Lower by ${fmt(step)}`} onClick={() => nudge(-1)} disabled={!f.available || v <= f.min} />
+          <input
+            className="input sm mono vs-num"
+            value={text}
+            inputMode="decimal"
+            aria-label={`${f.name} exact value`}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()}
+            onBlur={() => {
+              const x = Number(text);
+              if (text.trim() === "" || !Number.isFinite(x)) return setText(fmt(v));
+              setV(x);
+              commit(x);
+            }}
+            disabled={!f.available}
+          />
+          <IconBtn icon="plus" tip={`Raise by ${fmt(step)}`} onClick={() => nudge(1)} disabled={!f.available || v >= f.max} />
+        </div>
+      </div>
+      <Slider
+        value={v}
         min={f.min}
         max={f.max}
-        step={f.step || 1}
-        value={v}
-        aria-label={`${f.name} value`}
-        onPointerDown={() => (dragging.current = true)}
-        onChange={(e) => setV(Number(e.target.value))}
-        onPointerUp={() => commit(v)}
-        onKeyUp={() => commit(v)}
+        step={step}
+        label={`${f.name} value`}
+        valueText={fmt(v)}
         disabled={!f.available}
+        onChange={(x) => { dragging.current = true; setV(x); setText(fmt(x)); }}
+        onCommit={commit}
       />
-      <input
-        className="input sm mono"
-        style={{ width: 84, textAlign: "right" }}
-        value={v}
-        aria-label={`${f.name} exact value`}
-        onChange={(e) => setV(Number(e.target.value) || 0)}
-        onKeyDown={(e) => e.key === "Enter" && commit(v)}
-        onBlur={() => commit(v)}
-        disabled={!f.available}
-      />
+      <div className="vs-scale" aria-hidden="true"><span>{fmt(f.min)}</span><span>{fmt(f.max)}</span></div>
     </div>
   );
 }
@@ -117,6 +147,8 @@ export function Features({ goExplorer }: { goExplorer: () => void }) {
   const { data, reload } = useRequest<{ features: FeatureView[]; defs: FeatureDef[]; revision: number }>("features.list", {});
   const [edit, setEdit] = useState<FeatureDef | null>(null);
   const [confirm, setConfirm] = useState<FeatureView | null>(null);
+  const [custom, setCustom] = useState(false);
+  const [picked, setPicked] = useState<Picked | null>(null);
   useEvent("features", () => reload());
 
   const run = async (op: string, args: Record<string, unknown>, fail: string) => {
@@ -138,15 +170,16 @@ export function Features({ goExplorer }: { goExplorer: () => void }) {
       <div className="page-head">
         <div className="grow">
           <h1>Features</h1>
-          <p>Saved from the Explorer into mod_features.json. Your menus show these in their Self-found tab.</p>
+          <p>Saved into mod_features.json from the Explorer, Discover, Find a value or Add custom. Your menus show these in their Self-found tab.</p>
         </div>
         <span className="badge">{onCount} on / {data.features.length}</span>
-        <button className="btn primary" onClick={goExplorer}><Icon name="plus" size={14} /> New from Explorer</button>
+        <Tip content="Type a class and member, or a memory address, and turn it into a feature"><button className="btn" onClick={() => setCustom(true)}><Icon name="edit" size={14} /> Add custom</button></Tip>
+        <Tip content="Find a value in the Explorer, then press Feature on its row"><button className="btn primary" onClick={goExplorer}><Icon name="plus" size={14} /> New from Explorer</button></Tip>
       </div>
       {data.features.length === 0 ? (
         <div className="card">
           <Empty icon="features" title="No features yet" action={<button className="btn primary" onClick={goExplorer}><Icon name="explorer" size={14} /> Open the Explorer</button>}>
-            Find a value in the Explorer, test it, then press the star to save it as a feature. It shows up here and in game.
+            Find a value in the Explorer and press Feature on its row, or use Add custom if you already know the class and member or the address. It shows up here and in game.
           </Empty>
         </div>
       ) : (
@@ -195,6 +228,8 @@ export function Features({ goExplorer }: { goExplorer: () => void }) {
         ))
       )}
       <EditDialog def={edit} onClose={() => setEdit(null)} />
+      <CustomTargetDialog open={custom} onClose={() => setCustom(false)} onPick={(p) => { setCustom(false); setPicked(p); }} />
+      <FeatureDialog picked={picked} onClose={() => setPicked(null)} onSaved={reload} />
       <Dialog
         open={!!confirm}
         onClose={() => setConfirm(null)}

@@ -1,6 +1,6 @@
 // Live Explorer: pick an engine, browse its objects, edit values, call methods,
 // then pin what you found or save it as a feature.
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { ClassRow, EngineId, SearchReply, SearchResult } from "../protocol";
 import { useStore } from "../lib/store";
 import type { Picked } from "../lib/refs";
@@ -67,7 +67,11 @@ const groupTip: Record<SearchResult["group"], string> = {
   member: "A field or method by name. Opens the class it belongs to.",
 };
 
-function SearchDialog({ engine, open, onClose, onOpen }: { engine: EngineId; open: boolean; onClose: () => void; onOpen: (id: string, name: string) => void }) {
+// Values first (what a feature is made from), then methods. Keeps the bridge's order otherwise.
+const kindRank: Record<string, number> = { field: 0, property: 1, method: 2 };
+const rank = (rows: SearchResult[]) => rows.map((r, i) => ({ r, i })).sort((a, b) => (kindRank[a.r.kind] ?? 1) - (kindRank[b.r.kind] ?? 1) || a.i - b.i).map((x) => x.r);
+
+function SearchDialog({ engine, open, onClose, onOpen }: { engine: EngineId; open: boolean; onClose: () => void; onOpen: (r: SearchResult) => void }) {
   const { t } = useStore();
   const [q, setQ] = useState("");
   const [reply, setReply] = useState<SearchReply | null>(null);
@@ -87,8 +91,8 @@ function SearchDialog({ engine, open, onClose, onOpen }: { engine: EngineId; ope
   }, [t, engine, q, open]);
   // Fields and classes first: they are what a feature is made from. Objects
   // often repeat (one per enemy), so they come last.
-  const groups = (["member", "class", "object"] as const).map((g) => ({ g, rows: (reply?.results ?? []).filter((r) => r.group === g) })).filter((x) => x.rows.length);
-  const pick = (r: SearchResult) => { onOpen(r.id, r.title); onClose(); };
+  const groups = (["member", "class", "object"] as const).map((g) => ({ g, rows: rank((reply?.results ?? []).filter((r) => r.group === g)) })).filter((x) => x.rows.length);
+  const pick = (r: SearchResult) => { onOpen(r); onClose(); };
   return (
     <Dialog open={open} onClose={onClose} wide title={<span className="row"><Icon name="search" size={18} /> Search the game</span>}>
       <label className="search">
@@ -131,7 +135,9 @@ function SearchDialog({ engine, open, onClose, onOpen }: { engine: EngineId; ope
   );
 }
 
-export function Explorer({ initial }: { initial?: { engine: EngineId; id: string; name: string; n: number } | null }) {
+export type Jump = { engine: EngineId; id: string; name: string; member?: string; n: number };
+
+export function Explorer({ initial, searchSignal = 0 }: { initial?: Jump | null; searchSignal?: number }) {
   const { t, hello } = useStore();
   const toast = useToast();
   const engines = (hello?.engines ?? []).map((e) => e.id);
@@ -141,6 +147,8 @@ export function Explorer({ initial }: { initial?: { engine: EngineId; id: string
   const [reloadKey, setReloadKey] = useState(0);
   const [classes, setClasses] = useState(false);
   const [search, setSearch] = useState(false);
+  const [highlight, setHighlight] = useState<string | undefined>();
+  useEffect(() => { if (searchSignal) setSearch(true); }, [searchSignal]);
   const [feature, setFeature] = useState<Picked | null>(null);
   const [pin, setPin] = useState<Picked | null>(null);
   const [tool, setTool] = useState<Tool>("memory");
@@ -159,18 +167,35 @@ export function Explorer({ initial }: { initial?: { engine: EngineId; id: string
     if (hello?.exe) setExpr((e) => e.replace("ExampleGame.exe", hello.exe));
   }, [hello?.exe]);
 
-  // Opened from another page (Discover, Search): jump straight to it.
+  // A class member opens on the live object it belongs to (Player.m_godMode opens your player),
+  // with that row highlighted. Falls back to the class when nothing is loaded yet.
+  const goTo = useCallback(async (eng: EngineId, id: string, name: string, member?: string) => {
+    let target = { id, name };
+    if (member) {
+      try {
+        const r = await t.request<{ id: string; name: string; live: boolean; note?: string }>("explorer.locate", { engine: eng, id, member });
+        target = { id: r.id, name: r.name };
+        if (r.note) toast("info", "Showing the class", r.note);
+      } catch (e) {
+        toast("warn", "Showing the class", e instanceof Error ? e.message : String(e));
+      }
+    }
+    setHighlight(member);
+    setTimeout(() => { setHistory([target]); if (eng === "native") setNativeView("inspect"); }, 0);
+  }, [t, toast]);
+
+  // Opened from another page (Discover): jump straight to it.
   useEffect(() => {
     if (!initial) return;
     setEngine(initial.engine);
-    setTimeout(() => { setHistory([{ id: initial.id, name: initial.name }]); if (initial.engine === "native") setNativeView("inspect"); }, 0);
-  }, [initial]);
+    goTo(initial.engine, initial.id, initial.name, initial.member);
+  }, [initial, goTo]);
 
-  // Ctrl+K or / opens the search.
+  // / opens the search here. Ctrl+K works on every page (App.tsx).
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       const typing = e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
-      if ((e.key === "k" && (e.ctrlKey || e.metaKey)) || (e.key === "/" && !typing)) { e.preventDefault(); setSearch(true); }
+      if (e.key === "/" && !typing) { e.preventDefault(); setSearch(true); }
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
@@ -217,9 +242,11 @@ export function Explorer({ initial }: { initial?: { engine: EngineId; id: string
           onChange={setEngine}
           options={list.map((e) => ({ value: e, label: engineLabel[e], tip: engineTip[e] }))}
         />
-        <Tip content={<>Search objects, classes, fields and methods by name. Shortcut: <kbd>Ctrl</kbd>+<kbd>K</kbd></>}>
-          <button className="btn primary" onClick={() => setSearch(true)}><Icon name="search" size={14} /> Search</button>
-        </Tip>
+        <button className="search-trigger" onClick={() => setSearch(true)} aria-keyshortcuts="Control+K">
+          <Icon name="search" size={15} />
+          <span className="grow">Search the game: health, gold, player...</span>
+          <kbd>Ctrl K</kbd>
+        </button>
         <Tip content="Browse every class the engine knows">
           <button className="btn" onClick={() => setClasses(true)}><Icon name="code" size={14} /> Classes</button>
         </Tip>
@@ -228,7 +255,7 @@ export function Explorer({ initial }: { initial?: { engine: EngineId; id: string
         </Tip>
       </div>
       <div className="explorer">
-        <Tree engine={engine} selected={current?.id ?? ""} onSelect={(id, name) => open(id, name, true)} reloadKey={reloadKey} />
+        <Tree engine={engine} selected={current?.id ?? ""} onSelect={(id, name) => { setHighlight(undefined); open(id, name, true); }} reloadKey={reloadKey} />
         <div className="pane card" style={{ overflow: "hidden" }}>
           {engine === "native" && nativeView === "inspect" && (
             <div className="row" style={{ padding: "8px 12px 0" }}>
@@ -249,6 +276,7 @@ export function Explorer({ initial }: { initial?: { engine: EngineId; id: string
                 onFeature={setFeature}
                 onPin={setPin}
                 onWatch={watch}
+                highlight={highlight}
               />
             ) : (
               <Empty icon="explorer" title="Pick something on the left">
@@ -258,7 +286,8 @@ export function Explorer({ initial }: { initial?: { engine: EngineId; id: string
           </div>
         </div>
       </div>
-      <SearchDialog engine={engine} open={search} onClose={() => setSearch(false)} onOpen={(id, name) => open(id, name, true)} />
+      <SearchDialog engine={engine} open={search} onClose={() => setSearch(false)}
+        onOpen={(r) => (r.group === "member" ? goTo(engine, r.id, r.title, r.member) : (setHighlight(undefined), open(r.id, r.title, true)))} />
       <ClassesDialog engine={engine} open={classes} onClose={() => setClasses(false)} onOpen={(id, name) => open(id, name, true)} />
       <FeatureDialog picked={feature} onClose={() => setFeature(null)} />
       <PinDialog picked={pin} onClose={() => setPin(null)} />

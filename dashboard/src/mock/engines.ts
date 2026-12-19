@@ -135,11 +135,25 @@ class Base implements MockEngine {
     return { name: c.ns ? `${c.ns}.${c.name}` : c.name, base: c.base, fields: c.fields, methods: c.methods };
   }
 
-  read(_ref: Record<string, Json>): Json {
+  // Any class member ref: the first object of that class, like the runtime's "first".
+  private byClass(ref: Record<string, Json>) {
+    const m = String(ref.field ?? ref.property ?? "");
+    const cls = String(ref.class ?? "");
+    if (!m || !cls) return null;
+    for (const o of this.objs.values())
+      if (o.type === cls || o.type.endsWith("." + cls))
+        for (const s of o.sections) for (const f of s.fields ?? []) if (f.name === m) return f;
     return null;
   }
-  write(_ref: Record<string, Json>, _v: Json): boolean {
-    return false;
+  read(ref: Record<string, Json>): Json {
+    return this.byClass(ref)?.get() ?? null;
+  }
+  write(ref: Record<string, Json>, v: Json): boolean {
+    const f = this.byClass(ref);
+    if (!f?.set) return false;
+    const cur = f.get();
+    f.set(typeof cur === "number" ? num(v) : typeof cur === "boolean" ? v === true || v === 1 : v);
+    return true;
   }
 }
 
@@ -252,13 +266,13 @@ export function makeUnity(): MockEngine {
     const m = ref.field ?? ref.property;
     if (ref.class === "PlayerHealth" && m === "currentHealth") return sim.unityHealth;
     if (ref.class === "Wallet" && m === "Gold") return sim.gold;
-    return null;
+    return Base.prototype.read.call(e, ref);
   };
   e.write = (ref, v) => {
     const m = ref.field ?? ref.property;
     if (ref.class === "PlayerHealth" && m === "currentHealth") return (sim.unityHealth = num(v)), true;
     if (ref.class === "Wallet" && m === "Gold") return (sim.gold = Math.trunc(num(v))), true;
-    return false;
+    return Base.prototype.write.call(e, ref, v);
   };
   return e;
 }

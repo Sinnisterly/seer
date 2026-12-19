@@ -1,5 +1,6 @@
 #pragma once
 // Runtime internals shared between source files. Not part of the public SDK.
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -28,6 +29,9 @@ std::optional<std::string> resource(const std::string& name);  // RCDATA bytes
 // Pushes an event to connected dashboards.
 void emit(const std::string& event, const json& data);
 void set_emitter(std::function<void(const std::string&, const json&)> fn);
+
+// Resolves a native ref (address, module+rva or target, with a pointer chain). features.cpp.
+std::optional<uintptr_t> native_ref_address(const json& ref, std::string& why);
 
 // Runtime lifecycle (runtime.cpp).
 void attach(void* self);

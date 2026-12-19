@@ -55,7 +55,21 @@ namespace Loathe.Bridge
                 case "layouts": return Bindings.Layouts(J.Sub(a, "bindings"));
                 case "ref.read": return Refs.Read(J.Sub(a, "ref"));
                 case "ref.write": return J.Obj("ok", Refs.Write(J.Sub(a, "ref"), a.ContainsKey("value") ? a["value"] : null));
-                case "ref.call": return Refs.Call(J.Sub(a, "ref"));
+                case "ref.call": return Refs.Call(J.Sub(a, "ref"), a.ContainsKey("args") ? a["args"] as List<object> : null);
+                case "locate": return Refs.Locate(a);
+                case "ref.many":
+                {
+                    var outp = new List<object>();
+                    var refs = a.ContainsKey("refs") ? a["refs"] as List<object> : null;
+                    if (refs != null)
+                        foreach (var r in refs)
+                        {
+                            try { outp.Add(Refs.Read(r as Dictionary<string, object>)); }
+                            catch { outp.Add(null); }
+                        }
+                    return outp;
+                }
+                case "info": return GameInfo.Read();
                 case "ref.skip": return J.Obj("ok", Skips.Set(J.Sub(a, "ref"), J.Bool(a, "on")));
                 case "search": return Discover.Search(a);
                 case "discover": return Discover.Run(a);

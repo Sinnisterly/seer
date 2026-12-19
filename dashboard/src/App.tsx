@@ -8,7 +8,7 @@ import { Dumper } from "./tabs/Dumper";
 import { Home } from "./tabs/Home";
 import { MenuBuilder } from "./tabs/MenuBuilder";
 import { Scanner } from "./tabs/Scanner";
-import { Explorer } from "./tabs/Explorer";
+import { Explorer, type Jump } from "./tabs/Explorer";
 import { Features } from "./tabs/Features";
 import { Health } from "./tabs/Health";
 import { PatchDiff } from "./tabs/PatchDiff";
@@ -77,7 +77,7 @@ function SettingsDialog({ open, onClose }: { open: boolean; onClose: () => void 
         <button className="btn primary sm">Primary</button>
         <span className="badge accent">Badge</span>
         <span className="switch" role="presentation" aria-checked="true" />
-        <input type="range" className="slider" defaultValue={60} aria-label="Preview slider" style={{ width: 120 }} />
+        <input type="range" className="slider" defaultValue={60} aria-label="Preview slider" style={{ width: 120, ["--fill" as string]: "60%" }} />
       </div>
       {hello && (
         <table className="table" style={{ fontSize: 12.5 }}>
@@ -113,9 +113,10 @@ export function App() {
   const [problems, setProblems] = useState(0);
   const [featCount, setFeatCount] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [jump, setJump] = useState<{ engine: EngineId; id: string; name: string; n: number } | null>(null);
-  const openInExplorer = useCallback((engine: EngineId, id: string, name: string) => {
-    setJump({ engine, id, name, n: Date.now() });
+  const [jump, setJump] = useState<Jump | null>(null);
+  const [searchSignal, setSearchSignal] = useState(0);
+  const openInExplorer = useCallback((engine: EngineId, id: string, name: string, member?: string) => {
+    setJump({ engine, id, name, member, n: Date.now() });
     setTab("explorer");
     history.replaceState(null, "", `${location.pathname}${location.search}#explorer`);
   }, []);
@@ -129,6 +130,8 @@ export function App() {
     const onHash = () => setTab(fromHash());
     addEventListener("hashchange", onHash);
     const onKey = (e: KeyboardEvent) => {
+      // Ctrl+K searches from any page.
+      if (e.key.toLowerCase() === "k" && (e.ctrlKey || e.metaKey) && !e.altKey) { e.preventDefault(); go("explorer"); setSearchSignal(Date.now()); return; }
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
       const i = Number(e.key) - 1;
       if (i >= 0 && i < Math.min(9, tabs.length)) { e.preventDefault(); go(tabs[i].id); }
@@ -180,7 +183,7 @@ export function App() {
       {tab === "home" && <Home go={(id) => go(id as Tab)} featCount={featCount} problems={problems} />}
       {tab === "discover" && <Discover openInExplorer={openInExplorer} go={(id) => go(id as Tab)} />}
       {tab === "scanner" && <Scanner />}
-      {tab === "explorer" && <Explorer initial={jump} />}
+      {tab === "explorer" && <Explorer initial={jump} searchSignal={searchSignal} />}
       {tab === "features" && <Features goExplorer={() => go("discover")} />}
       {tab === "menu" && <MenuBuilder goFeatures={() => go("discover")} />}
       {tab === "health" && <Health onSave={save} unsaved={unsaved} />}
@@ -228,6 +231,11 @@ export function App() {
             <optgroup key={g} label={g}>{tabs.filter((x) => x.group === g).map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</optgroup>
           ))}
         </select>
+        <Tip content={<>Search the whole game for a word <kbd>Ctrl K</kbd></>}>
+          <button className="btn topbar-search" aria-label="Search the game" onClick={() => { go("explorer"); setSearchSignal(Date.now()); }}>
+            <Icon name="search" size={15} /><span>Search</span>
+          </button>
+        </Tip>
         {conn !== "open" && <Tip content="Lost the connection. Retrying on its own."><span className="badge broken" tabIndex={0}><span className="dot" />Reconnecting</span></Tip>}
         <Tip content={theme === "dark" ? "Light mode" : "Dark mode"}>
           <button className="btn ghost icon" aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} onClick={() => setSettings({ theme: theme === "dark" ? "light" : "dark" }).catch(() => {})}>

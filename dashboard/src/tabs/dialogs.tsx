@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import type { FeatureDef, FeatureKind, Json } from "../protocol";
 import { useStore } from "../lib/store";
-import type { Picked } from "../lib/refs";
+import { refFromExpr, type Picked } from "../lib/refs";
 import { Dialog } from "../ui/Dialog";
 import { HotkeyInput } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 import { useToast } from "../ui/Toast";
 
 const kinds: { value: FeatureKind; label: string; help: string; method?: boolean }[] = [
+  { value: "toggle", label: "On / off", help: "A switch. On writes the on value, off writes the off value. Good for god mode and other true or false settings." },
   { value: "freeze", label: "Freeze", help: "Keeps the value at what you set, every 50 ms, while the feature is on." },
   { value: "set", label: "Set once", help: "Writes the value one time when you press its button or hotkey." },
   { value: "scale", label: "Scale", help: "Multiplies the value it had when you turned the feature on." },
@@ -29,6 +30,9 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
   const [max, setMax] = useState("100");
   const [bytes, setBytes] = useState("90 90 90 90 90");
   const [hotkey, setHotkey] = useState("");
+  const [onValue, setOnValue] = useState("1");
+  const [offValue, setOffValue] = useState("0");
+  const [hold, setHold] = useState(false);
   const [busy, setBusy] = useState(false);
   const isMethod = !!picked?.isMethod;
   const native = picked?.engine === "native";
@@ -37,7 +41,10 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
     if (!picked) return;
     setName(picked.label.split(/[./]/).filter(Boolean).pop() ?? picked.label);
     setGroup("");
-    setKind(picked.isMethod ? "call" : picked.bytes ? "patch" : "freeze");
+    setKind(picked.isMethod ? (picked.boolArg ? "toggle" : "call") : picked.bytes ? "patch" : picked.valueType === "bool" ? "toggle" : "freeze");
+    setOnValue("1");
+    setOffValue(typeof picked.value === "number" && picked.valueType !== "bool" ? String(picked.value) : "0");
+    setHold(false);
     setValueType(picked.valueType);
     const v = picked.value;
     setValue(typeof v === "number" ? String(v) : typeof v === "boolean" ? (v ? "1" : "0") : "0");
@@ -47,8 +54,36 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
     setHotkey("");
   }, [picked]);
 
-  const allowed = kinds.filter((k) => (isMethod ? k.method || (k.value === "patch" && native) : !k.method && (k.value !== "patch" || native)));
+  const boolArg = !!picked?.boolArg;
+  const allowed = kinds.filter((k) =>
+    isMethod
+      ? k.method || (k.value === "toggle" && boolArg) || (k.value === "patch" && native)
+      : !k.method && (k.value !== "patch" || native));
+  const isBool = valueType === "bool";
+  const num = (x: string) => (isBool ? Number(x) !== 0 : Number(x));
   const hasValue = ["freeze", "set", "scale", "clamp"].includes(kind);
+
+  // Writes the value (or calls the method) once, so the user sees it work before saving.
+  const canTest = isMethod ? (kind === "call" && !Number(picked?.ref.params ?? 0)) || kind === "toggle" : ["toggle", "freeze", "set", "clamp"].includes(kind);
+  async function test() {
+    if (!picked) return;
+    setBusy(true);
+    try {
+      if (isMethod) {
+        await t.request("ref.call", { ref: picked.ref, args: kind === "toggle" ? [true] : [] });
+        toast("success", kind === "toggle" ? "Called it with true" : "Called it once", "Check the game to see what it did.");
+      } else {
+        const v = kind === "toggle" ? num(onValue) : num(value);
+        const ref = native ? { ...picked.ref, value_type: valueType } : picked.ref;
+        const r = await t.request<{ value: Json }>("ref.write", { ref, value: v });
+        toast("success", "Wrote it once", `The game now reads ${JSON.stringify(r.value)}. Save it if it did what you wanted.`);
+      }
+    } catch (e) {
+      toast("error", "The test did not work", e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function save() {
     if (!picked) return;
@@ -56,6 +91,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
     if (hasValue) Object.assign(def, { value: Number(value), min: Number(min), max: Number(max), step: valueType.includes("int") ? 1 : kind === "scale" ? 0.1 : 0.5 });
     if (kind === "clamp") Object.assign(def, { clamp_min: Number(min), clamp_max: Number(max) });
     if (kind === "patch") def.bytes = bytes.trim();
+    if (kind === "toggle" && !isMethod) Object.assign(def, { on_value: Number(isBool ? Number(onValue) !== 0 : onValue), off_value: Number(isBool ? Number(offValue) !== 0 : offValue), hold });
     if (!def.name) return toast("warn", "Give the feature a name");
     setBusy(true);
     try {
@@ -78,6 +114,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
       footer={
         <>
           <button className="btn" onClick={onClose}>Cancel</button>
+          {canTest && <button className="btn" disabled={busy} onClick={test} title="Write the value once in the game, without saving"><Icon name="play" size={14} /> Test once</button>}
           <button className="btn primary" disabled={busy} onClick={save}><Icon name="save" size={14} /> Save feature</button>
         </>
       }
@@ -111,6 +148,35 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
           <label className="field"><span>Max</span><input className="input mono" value={max} onChange={(e) => setMax(e.target.value)} /></label>
         </div>
       )}
+      {kind === "toggle" && isMethod && (
+        <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>On calls <span className="mono">{picked?.label}(true)</span>. Off calls it with <span className="mono">false</span>.</p>
+      )}
+      {kind === "toggle" && !isMethod && (
+        <div style={{ display: "grid", gridTemplateColumns: "110px repeat(2, minmax(0, 1fr))", gap: 10, alignItems: "end" }}>
+          <label className="field"><span>Type</span>
+            <select className="select" value={valueType} onChange={(e) => setValueType(e.target.value)} disabled={!native && picked?.engine !== "godot"}>
+              {types.map((x) => <option key={x}>{x}</option>)}
+            </select>
+          </label>
+          {isBool ? (
+            <>
+              <label className="field"><span>When on</span><select className="select" value={onValue} onChange={(e) => setOnValue(e.target.value)}><option value="1">true</option><option value="0">false</option></select></label>
+              <label className="field"><span>When off</span><select className="select" value={offValue} onChange={(e) => setOffValue(e.target.value)}><option value="1">true</option><option value="0">false</option></select></label>
+            </>
+          ) : (
+            <>
+              <label className="field"><span>Value when on</span><input className="input mono" inputMode="decimal" value={onValue} onChange={(e) => setOnValue(e.target.value)} /></label>
+              <label className="field"><span>Value when off</span><input className="input mono" inputMode="decimal" value={offValue} onChange={(e) => setOffValue(e.target.value)} /></label>
+            </>
+          )}
+        </div>
+      )}
+      {kind === "toggle" && !isMethod && (
+        <label className="row" style={{ gap: 8, fontSize: 13 }}>
+          <input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} />
+          <span>Keep it on <span className="muted">(writes the on value again every 50 ms, for games that reset it on respawn or level load)</span></span>
+        </label>
+      )}
       {kind === "patch" && (
         <label className="field"><span>Bytes</span><input className="input mono" value={bytes} onChange={(e) => setBytes(e.target.value)} /><small>Hex bytes written at the address. 90 is NOP, C3 is RET. The original bytes come back when the feature is off.</small></label>
       )}
@@ -118,6 +184,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
         <span className="field grow"><span>Hotkey (optional)</span><small>Toggles the feature in game. Menus can change it too.</small></span>
         <HotkeyInput value={hotkey} onChange={setHotkey} size="md" />
       </div>
+      <RiskNote />
     </Dialog>
   );
 }
@@ -157,6 +224,124 @@ export function PinDialog({ picked, onClose }: { picked: Picked | null; onClose:
       <p className="muted" style={{ margin: 0 }}>Pinned entries are checked and healed after every game update like the built-in offsets. Code can read them by name.</p>
       <label className="field"><span>Name</span><input className="input mono" value={name} onChange={(e) => setName(e.target.value)} /></label>
       <div className="field"><span>Entry in "{pin.section}"</span><pre className="code" style={{ borderRadius: 8 }}>{JSON.stringify(pin.entry, null, 2)}</pre></div>
+    </Dialog>
+  );
+}
+
+export function RiskNote() {
+  return (
+    <div className="banner-inline risk" role="note">
+      <Icon name="alert" size={15} />
+      <span>Changing values the game does not expect can crash it or break a save. Try it on a spare save first, and keep a backup of your saves.</span>
+    </div>
+  );
+}
+
+const unityTypeName: Record<string, string> = { float: "Single", double: "Double", int32: "Int32", uint32: "UInt32", int64: "Int64", int16: "Int16", int8: "SByte", uint8: "Byte", bool: "Boolean" };
+
+// "Add custom" on the Features page: build a target by hand, check it reads, then open the feature dialog.
+export function CustomTargetDialog({ open, onClose, onPick }: { open: boolean; onClose: () => void; onPick: (p: Picked) => void }) {
+  const { t, hello } = useStore();
+  const toast = useToast();
+  const hasUnity = !!hello?.engines.some((e) => e.id === "unity");
+  const [where, setWhere] = useState<"unity" | "native">(hasUnity ? "unity" : "native");
+  const [cls, setCls] = useState("");
+  const [member, setMember] = useState("");
+  const [kind, setKind] = useState<"field" | "property" | "method">("field");
+  const [expr, setExpr] = useState("");
+  const [valueType, setValueType] = useState("float");
+  const [read, setRead] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    setWhere(hasUnity ? "unity" : "native");
+    setRead(null);
+  }, [open, hasUnity]);
+
+  function build(): Picked | null {
+    if (where === "native") {
+      const ref = refFromExpr(expr);
+      return ref ? { engine: "native", label: expr.trim(), ref, valueType } : null;
+    }
+    const full = cls.trim();
+    const name = member.trim();
+    if (!full || !name) return null;
+    const dot = full.lastIndexOf(".");
+    const entry: Record<string, Json> = { ns: dot > 0 ? full.slice(0, dot) : "", class: dot > 0 ? full.slice(dot + 1) : full, [kind]: name };
+    if (kind === "method") entry.params = 0;
+    else entry.type = unityTypeName[valueType] ?? "Single";
+    return { engine: "unity", label: `${entry.class}.${name}`, ref: { engine: "unity", ...entry, instance: "first" }, valueType, isMethod: kind === "method" };
+  }
+
+  async function check() {
+    const p = build();
+    if (!p) return toast("warn", where === "native" ? "That address does not look right" : "Fill in the class and the member");
+    if (p.isMethod) return toast("info", "Methods cannot be read", "Press Next and use Test once to call it.");
+    setBusy(true);
+    try {
+      const r = await t.request<{ value: Json }>("ref.read", { ref: p.engine === "native" ? { ...p.ref, value_type: valueType } : p.ref });
+      setRead(JSON.stringify(r.value));
+    } catch (e) {
+      setRead(null);
+      toast("error", "Could not read it", e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function next() {
+    const p = build();
+    if (!p) return toast("warn", where === "native" ? "That address does not look right" : "Fill in the class and the member");
+    onPick(p);
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={<span className="row"><Icon name="edit" size={18} /> Add a custom feature</span>}
+      footer={
+        <>
+          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn" disabled={busy} onClick={check}><Icon name="eye" size={14} /> Check it reads</button>
+          <button className="btn primary" onClick={next}>Next <Icon name="chevron" size={14} /></button>
+        </>
+      }
+    >
+      <div className="seg" role="radiogroup" aria-label="Where the value lives" style={{ alignSelf: "flex-start" }}>
+        {hasUnity && <button role="radio" aria-checked={where === "unity"} onClick={() => { setWhere("unity"); setRead(null); }}>Unity class member</button>}
+        <button role="radio" aria-checked={where === "native"} onClick={() => { setWhere("native"); setRead(null); }}>Memory address</button>
+      </div>
+      {where === "unity" ? (
+        <>
+          <div className="grid2">
+            <label className="field"><span>Class</span><input className="input mono" value={cls} placeholder="Player" onChange={(e) => { setCls(e.target.value); setRead(null); }} autoFocus /><small>Add the namespace if it has one: Game.Player</small></label>
+            <label className="field"><span>Member</span><input className="input mono" value={member} placeholder="m_maxFoods" onChange={(e) => { setMember(e.target.value); setRead(null); }} /></label>
+          </div>
+          <div className="grid2">
+            <label className="field"><span>Kind</span>
+              <select className="select" value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
+                <option value="field">Field</option><option value="property">Property</option><option value="method">Method (no arguments)</option>
+              </select>
+            </label>
+            {kind !== "method" && (
+              <label className="field"><span>Type</span>
+                <select className="select" value={valueType} onChange={(e) => setValueType(e.target.value)}>{types.map((x) => <option key={x}>{x}</option>)}</select>
+              </label>
+            )}
+          </div>
+          <small className="muted">It uses the game's own copy when there is one (like the local player), otherwise the first live object of that class.</small>
+        </>
+      ) : (
+        <div className="grid2">
+          <label className="field"><span>Address or pointer chain</span><input className="input mono" value={expr} placeholder="[[Game.exe+0xC030]+0x8]+0x10" onChange={(e) => { setExpr(e.target.value); setRead(null); }} autoFocus /><small>Game.exe+0x1234, a raw address, or a chain from Find a value</small></label>
+          <label className="field"><span>Type</span>
+            <select className="select" value={valueType} onChange={(e) => setValueType(e.target.value)}>{types.map((x) => <option key={x}>{x}</option>)}</select>
+          </label>
+        </div>
+      )}
+      {read !== null && <div className="badge accent mono" style={{ alignSelf: "flex-start" }}>Reads {read} right now</div>}
+      <RiskNote />
     </Dialog>
   );
 }

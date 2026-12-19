@@ -2,6 +2,8 @@
 // scripting backend, graphics API and the exe's own product details.
 #include "self/self.hpp"
 #include "core/internal.hpp"
+#include "loathe/engine.hpp"
+#include "loathe/files.hpp"
 #include "loathe/game.hpp"
 #include "loathe/image.hpp"
 #include "loathe/paths.hpp"
@@ -121,7 +123,7 @@ std::string detect_engine()
              exe.find("-shipping.exe") != std::string::npos || exe.find("-win64-") != std::string::npos) {
         std::string pv = version_string(paths::exe_path(), L"ProductVersion");  // "++UE5+Release-5.3-CL-..."
         if (pv.find("UE4") != std::string::npos || pv.find("Release-4.") != std::string::npos) e = "ue4";
-        else if (pv.find("UE3") != std::string::npos || path.find("\\binaries\\win32\\") != std::string::npos && pv.empty()) e = "ue3";
+        else if (pv.find("UE3") != std::string::npos || (path.find("\\binaries\\win32\\") != std::string::npos && pv.empty())) e = "ue3";
         else e = "ue5";
     } else if (file_exists(dir / (exe_stem() + L".pck")) || exe_has_string("Godot Engine")) {
         e = "godot";
@@ -153,6 +155,38 @@ void set_graphics(const std::string& api, bool confirmed)
     g_api_confirmed = confirmed;
 }
 
+namespace {
+// Unity writes "company\nproduct" into <exe>_Data/app.info. Reliable for Mono and IL2CPP alike.
+std::pair<std::string, std::string> unity_app_info()
+{
+    auto text = files::read(exe_dir() / (exe_stem() + L"_Data") / L"app.info");
+    if (!text) return {};
+    auto lines = util::split(*text, '\n');
+    auto line = [&](size_t i) { return i < lines.size() ? util::trim(lines[i]) : std::string(); };
+    return { line(0), line(1) };
+}
+
+// Asked once the engine can answer, then kept: the game's version and name do not change while it runs.
+json runtime_info()
+{
+    static std::mutex m;
+    static json cached;
+    std::lock_guard lock(m);
+    if (!cached.is_null()) return cached;
+    for (const char* id : { "unity", "unreal", "godot" }) {
+        Engine* e = engines::get(id);
+        if (!e || !e->ready()) continue;
+        json r = e->info();
+        if (!r.is_object()) continue;
+        cached = r;
+        std::string api = r.value("graphics", "");
+        if (!api.empty()) set_graphics(api, true);
+        break;
+    }
+    return cached.is_null() ? json::object() : cached;
+}
+}
+
 json game_info()
 {
     auto& m = detail::mod();
@@ -176,6 +210,25 @@ json game_info()
         { "ue5", "Unreal Engine 5" }, { "godot", "Godot" }, { "native", "Custom or unknown engine" } };
     static const std::map<std::string, std::string> kApiNames = {
         { "dx11", "DirectX 11" }, { "dx12", "DirectX 12" }, { "vulkan", "Vulkan" }, { "opengl", "OpenGL" }, { "dx9", "DirectX 9" } };
+    json rt = runtime_info();
+    std::string product = version_string(paths::exe_path(), L"ProductName");
+    std::string company = version_string(paths::exe_path(), L"CompanyName");
+    std::string version = version_string(paths::exe_path(), L"ProductVersion");
+    std::string version_from = version.empty() ? "" : "the exe's file details";
+    if (engine.rfind("unity", 0) == 0) {
+        // Unity games carry Unity's own details in the exe. They say nothing about the game.
+        auto [co, pr] = unity_app_info();
+        product = pr;
+        company = co;
+        version.clear();
+        version_from.clear();
+    }
+    if (!rt.value("product", "").empty()) product = rt.value("product", "");
+    if (!rt.value("company", "").empty()) company = rt.value("company", "");
+    if (!rt.value("version", "").empty()) {
+        version = rt.value("version", "");
+        version_from = rt.value("versionFrom", "");
+    }
     std::string api = graphics();
     bool confirmed;
     {
@@ -184,15 +237,16 @@ json game_info()
     }
     auto name_of = [](const auto& map, const std::string& k) { auto it = map.find(k); return it != map.end() ? it->second : k; };
     return {
-        { "display", g ? g->display : paths::exe_name() },
+        { "display", !product.empty() && m.detected ? product : g ? g->display : paths::exe_name() },
         { "id", g ? g->id : "" },
         { "listed", !m.detected },
         { "universal", m.universal },
         { "exe", paths::exe_name() },
         { "folder", util::narrow(dir.wstring()) },
-        { "product", version_string(paths::exe_path(), L"ProductName") },
-        { "company", version_string(paths::exe_path(), L"CompanyName") },
-        { "version", version_string(paths::exe_path(), L"ProductVersion") },
+        { "product", product },
+        { "company", company },
+        { "version", version },
+        { "versionFrom", version_from },
         { "build", detail::game_build() },
         { "engine", engine },
         { "engineName", name_of(kEngineNames, engine) },

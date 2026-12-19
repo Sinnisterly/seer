@@ -1,4 +1,5 @@
 // Native explorer: modules, targets, registered structs and raw addresses.
+#include "core/internal.hpp"
 #include "engines/factories.hpp"
 #include "loathe/image.hpp"
 #include "loathe/memory.hpp"
@@ -7,6 +8,7 @@
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
 
+#include <cmath>
 #include <format>
 #include <stdexcept>
 
@@ -98,6 +100,26 @@ public:
     }
 
     json class_info(const json& a) override { return inspect(a); }
+
+    // A memory address or pointer chain, read as "value_type" (float by default).
+    json read_ref(const json& ref) override
+    {
+        std::string why;
+        auto a = detail::native_ref_address(ref, why);
+        if (!a) return nullptr;
+        auto t = symbols::type_from(ref.value("value_type", "float")).value_or(symbols::Type::F32);
+        return symbols::read_value(*a, t);
+    }
+    bool write_ref(const json& ref, const json& v) override
+    {
+        std::string why;
+        auto a = detail::native_ref_address(ref, why);
+        if (!a) return false;
+        auto t = symbols::type_from(ref.value("value_type", "float")).value_or(symbols::Type::F32);
+        double d = v.is_boolean() ? (v.get<bool>() ? 1.0 : 0.0) : v.is_number() ? v.get<double>() : 0.0;
+        json out = (t == symbols::Type::F32 || t == symbols::Type::F64) ? json(d) : t == symbols::Type::Bool ? json(d != 0) : json((int64_t)std::llround(d));
+        return symbols::write_value(*a, t, out);
+    }
 
 private:
     static json node(const std::string& id, const std::string& name, const std::string& kind, int children, const std::string& note = "")

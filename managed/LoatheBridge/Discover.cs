@@ -62,7 +62,8 @@ namespace Loathe.Bridge
             if (objects != null) results.AddRange(objects);
 
             // Classes and members (any thread).
-            int classes = 0, members = 0;
+            // Values (fields and properties) get their own budget so a long list of methods cannot push them out.
+            int classes = 0, values = 0, methods = 0;
             foreach (var t in GameTypes())
             {
                 if (classes < 60 && t.Name.ToLowerInvariant().Contains(ql))
@@ -71,14 +72,15 @@ namespace Loathe.Bridge
                     results.Add(J.Obj("group", "class", "id", "t:" + t.AssemblyQualifiedName, "title", t.Name,
                                       "subtitle", Where(t), "kind", Kind(t)));
                 }
-                if (members >= 150) continue;
+                if (values >= 120 && methods >= 80) continue;
                 foreach (var m in t.GetMembers(Unity.All))
                 {
-                    if (members >= 150) break;
+                    bool isMethod = m is MethodInfo;
+                    if (isMethod ? methods >= 80 : values >= 120) continue;
                     if (m.Name.Contains("<") || m.Name.StartsWith("get_") || m.Name.StartsWith("set_") || m.Name.StartsWith("add_") || m.Name.StartsWith("remove_")) continue;
                     if (!(m is FieldInfo || m is PropertyInfo || m is MethodInfo)) continue;
                     if (!m.Name.ToLowerInvariant().Contains(ql)) continue;
-                    members++;
+                    if (isMethod) methods++; else values++;
                     results.Add(J.Obj("group", "member", "id", "t:" + t.AssemblyQualifiedName, "member", m.Name, "title", t.Name + "." + m.Name,
                                       "subtitle", MemberText(m), "kind", m is MethodInfo ? "method" : m is PropertyInfo ? "property" : "field"));
                 }
@@ -155,7 +157,7 @@ namespace Loathe.Bridge
             new Cat { Id = "xp", Label = "Experience and skills", Hint = "Raise it to level up", Words = new[] { "xp", "experience", "exp", "skill", "level" } },
             new Cat { Id = "ammo", Label = "Ammo", Hint = "Freeze it for unlimited ammo", Words = new[] { "ammo", "bullets", "magazine", "clip" } },
             new Cat { Id = "cooldown", Label = "Cooldowns", Hint = "Set to 0 for no waiting", Words = new[] { "cooldown", "recharge" } },
-            new Cat { Id = "cheats", Label = "Built-in cheats and debug", Hint = "Developers often leave these in", Words = new[] { "god", "invincible", "invulnerable", "immortal", "noclip", "fly", "debug", "cheat", "nocost", "ghost" }, Actions = true },
+            new Cat { Id = "cheats", Label = "Built-in cheats and debug", Hint = "Developers often leave these in", Words = new[] { "god", "invincible", "invulnerable", "immortal", "noclip", "fly", "debug", "cheat", "nocost", "ghostmode" }, Actions = true },
             new Cat { Id = "time", Label = "Time of day", Hint = "Change the time or stop it", Words = new[] { "timeofday", "daytime", "daylength", "dayfraction" } },
             new Cat { Id = "gravity", Label = "Gravity", Hint = "Lower it to float", Words = new[] { "gravity" } },
         };
@@ -194,6 +196,16 @@ namespace Loathe.Bridge
             return false;
         }
 
+        // Unity and engine callbacks. Calling them from outside does nothing useful or breaks state.
+        static readonly string[] Lifecycle = { "Update", "Setup", "Awake", "Start", "On", "Fixed", "Late", "RPC_", "Reset", "Init", "Load", "Save", "Destroy", "Create" };
+
+        static bool IsLifecycle(string n)
+        {
+            foreach (var p in Lifecycle)
+                if (n.StartsWith(p) && (n.Length == p.Length || p.EndsWith("_") || char.IsUpper(n[p.Length]))) return true;
+            return false;
+        }
+
         public static string Plain(string name)
         {
             return string.Join(" ", Words(name).ToArray());
@@ -216,7 +228,7 @@ namespace Loathe.Bridge
         }
 
         // How to reach a live object of type t: a static "instance" style member, or the first one in the scene.
-        static string InstanceHow(Type t)
+        public static string InstanceHow(Type t)
         {
             for (var b = t; b != null && b != typeof(object); b = b.BaseType)
             {
@@ -228,6 +240,15 @@ namespace Loathe.Bridge
                     if (g != null && g.IsStatic && t.IsAssignableFrom(p.PropertyType) && LooksSingleton(p.Name)) return "static:" + p.Name;
                 }
             }
+            // Character has no "local" member, but Player (a Character) has m_localPlayer: use that one,
+            // not whichever character Unity finds first.
+            foreach (var sub in GameTypes())
+            {
+                if (sub == t || !t.IsAssignableFrom(sub)) continue;
+                foreach (var f in sub.GetFields(Unity.All))
+                    if (f.IsStatic && f.DeclaringType == sub && sub.IsAssignableFrom(f.FieldType) && LooksSingleton(f.Name))
+                        return "static:" + sub.AssemblyQualifiedName + "::" + f.Name;
+            }
             return Unity.UObject != null && Unity.UObject.IsAssignableFrom(t) ? "first" : null;
         }
 
@@ -235,6 +256,37 @@ namespace Loathe.Bridge
         {
             string l = n.ToLowerInvariant();
             return l.Contains("instance") || l.Contains("local") || l.Contains("singleton") || l == "current" || l == "m_current" || l == "main";
+        }
+
+        // GetHealth() with SetHealth(float): the value the game really uses, even when no field shows it.
+        static void Accessors(Type t, bool playerish, Dictionary<Type, string> how, List<Dictionary<string, object>> hits)
+        {
+            foreach (var get in t.GetMethods(Unity.All))
+            {
+                if (!get.Name.StartsWith("Get") || get.Name.Length < 4 || get.IsSpecialName || get.IsGenericMethod || get.GetParameters().Length != 0) continue;
+                if (!Numeric(get.ReturnType) || get.DeclaringType != t) continue;
+                string name = get.Name.Substring(3);
+                var cat = Match(name);
+                if (cat == null || cat.Id == "cheats") continue;
+                MethodInfo set = null;
+                foreach (var x in t.GetMethods(Unity.All))
+                    if (x.Name == "Set" + name && x.GetParameters().Length == 1 && x.GetParameters()[0].ParameterType == get.ReturnType) { set = x; break; }
+                if (set == null) continue;
+                string inst = "static";
+                if (!get.IsStatic)
+                {
+                    if (!how.TryGetValue(t, out inst)) { inst = InstanceHow(t); how[t] = inst; }
+                    if (inst == null) continue;
+                }
+                int score = (playerish ? 40 : 0) + (inst.StartsWith("static:") ? 25 : 0) + 22 - Words(name).Count;
+                var r = new Dictionary<string, object>
+                {
+                    { "assembly", t.Assembly.GetName().Name }, { "ns", t.Namespace ?? "" }, { "class", t.Name },
+                    { "getter", get.Name }, { "setter", set.Name }, { "type", get.ReturnType.Name }, { "instance", inst },
+                };
+                hits.Add(J.Obj("category", cat.Id, "label", Plain(name), "owner", t.Name, "member", get.Name + " / " + set.Name, "kind", "accessor",
+                               "type", Unity.Friendly(get.ReturnType), "action", false, "score", (long)score, "ref", r, "argType", "", "_t", t));
+            }
         }
 
         public static object Run(Dictionary<string, object> a)
@@ -269,6 +321,7 @@ namespace Loathe.Bridge
                         if (ps.Length > 1 || ps.Length == 1 && ps[0].ParameterType != typeof(bool)) continue;
                         // IsDebugFlying() and friends only report a state. Calling them does nothing.
                         if (ps.Length == 0 && mi.ReturnType != typeof(void) && Getter(mi.Name)) continue;
+                        if (IsLifecycle(mi.Name)) continue;
                         action = true;
                         isStatic = mi.IsStatic;
                     }
@@ -281,8 +334,10 @@ namespace Loathe.Bridge
                         if (!how.TryGetValue(t, out inst)) { inst = InstanceHow(t); how[t] = inst; }
                         if (inst == null) continue;  // nothing to reach a live one with
                     }
+                    // A switch you can flip (m_godMode) beats a method that does the same (SetGodMode).
                     int score = (playerish ? 40 : 0) + (inst != null && inst.StartsWith("static:") ? 25 : 0) + (isStatic ? 5 : 0) +
-                                (vt == typeof(float) || vt == typeof(int) ? 10 : 0) + (action ? 15 : 0) - Words(m.Name).Count;
+                                (vt == typeof(float) || vt == typeof(int) ? 10 : 0) + (action ? 10 : 0) +
+                                (cat.Id == "cheats" && vt == typeof(bool) ? 20 : 0) - Words(m.Name).Count;
                     string kind = f != null ? "field" : p != null ? "property" : "method";
                     var r = new Dictionary<string, object>
                     {
@@ -294,8 +349,9 @@ namespace Loathe.Bridge
                     else r["instance"] = "static";
                     hits.Add(J.Obj("category", cat.Id, "label", Plain(m.Name), "owner", t.Name, "member", m.Name, "kind", kind,
                                    "type", vt != null ? Unity.Friendly(vt) : "action", "action", action, "score", (long)score, "ref", r,
-                                   "_t", t));
+                                   "argType", mi != null && mi.GetParameters().Length == 1 ? "bool" : "", "_t", t));
                 }
+                Accessors(t, playerish, how, hits);
             }
             hits.Sort((x, y) => ((long)y["score"]).CompareTo((long)x["score"]));
 

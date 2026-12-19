@@ -8,6 +8,7 @@ export interface Picked {
   valueType: string;       // float, int32, bool, ...
   value?: Json;
   isMethod?: boolean;
+  boolArg?: boolean;        // a method that takes one bool: SetGodMode(bool)
   bytes?: string;          // default bytes for a patch feature
   pin?: { section: string; name: string; entry: Record<string, Json> };
 }
@@ -35,6 +36,7 @@ export function pickMember(engine: EngineId, insp: Inspection, m: Member): Picke
     return {
       engine, label: `${cls}.${m.name}`, ref: { engine: "unity", ...entry, instance: m.static ? "static" : "first" },
       valueType: valueTypeOf(engine, m.type), value: m.value, isMethod: kind === "method",
+      boolArg: kind === "method" && Array.isArray(m.params) && m.params.length === 1 && /bool/i.test(String(m.params[0])),
       pin: { section: "unity", name: `${cls}.${m.name}`, entry },
     };
   }

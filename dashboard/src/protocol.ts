@@ -84,7 +84,7 @@ export interface Watch { id: number; label: string; expr: string; type: string; 
 
 export interface HookRow { name: string; target: string; enabled: boolean; error: string }
 
-export type FeatureKind = "freeze" | "set" | "patch" | "call" | "scale" | "clamp";
+export type FeatureKind = "toggle" | "freeze" | "set" | "patch" | "call" | "scale" | "clamp";
 
 export interface FeatureView {
   id: string;
@@ -122,6 +122,11 @@ export interface FeatureDef {
   clamp_min?: number;
   clamp_max?: number;
   args?: Json[];
+  on_value?: number;
+  off_value?: number;
+  hold?: boolean;
+  on_args?: Json[];
+  off_args?: Json[];
   target: Record<string, Json>;
 }
 
@@ -131,7 +136,7 @@ export interface ChainStep { address: string; value: string | null }
 
 export interface GameInfo {
   display: string; id: string; listed: boolean; universal: boolean; exe: string; folder: string;
-  product: string; company: string; version: string; build: string;
+  product: string; company: string; version: string; versionFrom?: string; build: string;
   engine: string; engineName: string; engineVersion: string; scripting: string;
   graphics: string; graphicsName: string; graphicsConfirmed: boolean; arch: string;
 }
@@ -141,7 +146,7 @@ export interface SearchReply { results: SearchResult[]; query?: string; partial?
 
 export interface DiscoverItem {
   category: string; label: string; owner: string; member: string; kind: string; type: string; action: boolean; score: number;
-  ref?: Record<string, Json>; value?: Json; live: boolean; classId?: string; offset?: string;
+  ref?: Record<string, Json>; value?: Json; live: boolean; classId?: string; offset?: string; argType?: string;
 }
 export interface DiscoverCategory { id: string; label: string; hint: string; items: DiscoverItem[] }
 export interface DiscoverReply { categories: DiscoverCategory[]; scanned: number; engine?: string; partial?: boolean; note?: string }

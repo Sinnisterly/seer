@@ -10,7 +10,7 @@ FetchContent:
 include(FetchContent)
 FetchContent_Declare(loathe
   GIT_REPOSITORY https://github.com/Sinnisterly/loathe-boilerplate.git
-  GIT_TAG v0.1.0)
+  GIT_TAG v0.2.1)
 FetchContent_MakeAvailable(loathe)
 ```
 

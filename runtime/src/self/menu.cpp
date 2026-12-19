@@ -245,20 +245,31 @@ void loop()
     bool unity_failed = false;
     while (g_run) {
         try {
+            // Keys are read every 50 ms like the other hotkeys: a quick tap is shorter than 250 ms.
             auto s = settings::get();
             json l = menu::layout();
+            bool changed = false;
             if (hint_key.pressed(hotkey::parse(s.key_hint))) {
                 s.hint = !s.hint;
                 settings::update(s);
                 log::info("Menu", "Status text {}. {} brings it back.", s.hint ? "shown" : "hidden", s.key_hint);
                 g_rev++;
                 pick_renderer();
+                changed = true;
             }
             if (l.value("enabled", false) && menu_key.pressed(hotkey::parse(l.value("hotkey", "Insert")))) {
                 g_visible = !g_visible;
                 g_rev++;
+                changed = true;
             }
-            if (tick++ % 20 == 0) pick_renderer();  // the graphics API and the bridge can show up late
+            if (tick % 40 == 0) pick_renderer();  // the graphics API and the bridge can show up late
+            // The bridge is fed every 250 ms, or every 50 ms while the menu is open or right after a key.
+            bool feed = changed || g_visible || tick % 5 == 0;
+            tick++;
+            if (!feed) {
+                Sleep(50);
+                continue;
+            }
 
             std::string r;
             {
@@ -266,6 +277,13 @@ void loop()
                 r = g_renderer;
             }
             Engine* unity = engines::get("unity");
+            if (r != "unity" && !last_sent.empty() && unity && unity->ready()) {
+                // Another renderer took over (or the menu was removed): clear what Unity was drawing.
+                json off = { { "op", "update" }, { "menu", { { "enabled", false }, { "visible", false } } },
+                             { "hint", { { "visible", false } } } };
+                unity->menu(off);
+                last_sent.clear();
+            }
             if (r == "unity" && unity && unity->ready() && !unity_failed) {
                 json m = menu::resolved();
                 m["enabled"] = l.value("enabled", false);
@@ -293,7 +311,7 @@ void loop()
             log::debug("Menu", "{}", e.what());
         } catch (...) {
         }
-        Sleep(g_visible ? 50 : 250);
+        Sleep(50);
     }
 }
 }
@@ -382,6 +400,11 @@ json status()
 }
 
 json hint() { return self::state_hint(); }
+std::string renderer()
+{
+    std::lock_guard lock(self::g_mutex);
+    return self::g_renderer;
+}
 
 }
 
@@ -392,6 +415,7 @@ json menu_set(const json& layout_in, bool send)
     std::vector<std::string> problems;
     json d = clean(layout_in, &problems);
     if (send) d["enabled"] = true;
+    if (!d.value("enabled", false)) g_visible = false;  // removed from the game
     {
         std::lock_guard lock(g_mutex);
         g_layout = d;

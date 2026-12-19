@@ -46,15 +46,25 @@ export class SelfFind {
       case "game.info": return this.gameInfo();
       case "ref.read": {
         const r = (a.ref ?? {}) as Args;
-        return { value: this.h.engines[String(r.engine ?? "unity")]?.read(r) ?? null };
+        return { value: this.h.engines[String(r.engine ?? "native")]?.read(r) ?? null };
       }
       case "ref.write": {
         const r = (a.ref ?? {}) as Args;
-        const e = this.h.engines[String(r.engine ?? "unity")];
+        const e = this.h.engines[String(r.engine ?? "native")];
         if (!e || !e.write(r, a.value ?? null)) throw new Error("the game did not take that value");
         return { value: e.read(r) };
       }
-      case "ref.call": return { result: null };
+      case "ref.call": {
+        const r = (a.ref ?? {}) as Args;
+        const args = (a.args as Json[]) ?? [];
+        this.h.log("info", "Explorer", `Called ${r.method}(${args.map((x) => JSON.stringify(x)).join(", ")})`);
+        return { result: null };
+      }
+      case "ref.many": {
+        const refs = (a.refs as Args[]) ?? [];
+        return { values: refs.map((r) => this.h.engines[String(r.engine ?? "native")]?.read(r) ?? null) };
+      }
+      case "explorer.locate": return this.locate(a);
       case "explorer.search": return this.search(a);
       case "discover": return this.discover(a);
       case "scan.first": return this.first(a);
@@ -69,6 +79,7 @@ export class SelfFind {
       case "menu.set": {
         const l = (a.layout ?? {}) as Args;
         this.layout = { ...this.layout, ...l, enabled: a.send ? true : (l.enabled ?? this.layout.enabled) };
+        if (!this.layout.enabled) this.visible = false;
         if (a.send) {
           this.visible = true;
           this.h.log("info", "Menu", `Menu sent to the game. ${this.layout.hotkey} shows or hides it.`);
@@ -128,6 +139,19 @@ export class SelfFind {
     return { results: results.slice(0, 200), query: q };
   }
 
+  // A class member opens on its live object when there is one.
+  private locate(a: Args) {
+    const id = String(a.id ?? "");
+    const e = this.h.engines[String(a.engine ?? "unity")];
+    if (!e) return { id, name: String(a.member ?? ""), live: false };
+    const cls = id.replace(/^t:/, "").split(",")[0].split(".").pop() ?? "";
+    const objs = (e as unknown as { objs?: Map<string, { id: string; title: string; type: string }> }).objs;
+    for (const o of objs?.values() ?? []) {
+      if (o.type === cls || o.type.endsWith("." + cls)) return { id: o.id, name: `${o.title} (${cls})`, live: true };
+    }
+    return { id, name: cls, live: false, note: `There is no live ${cls} right now, so this shows the class.` };
+  }
+
   // ---- discover ----
   private discover(a: Args) {
     const engine = String(a.engine ?? "unity");
@@ -154,6 +178,7 @@ export class SelfFind {
       damage: [item("damage", "EnemyAI", "damage", "Single", { class: "EnemyAI", field: "damage", instance: "first" }, 8, 40)],
       cheats: [
         item("cheats", "PlayerHealth", "isInvincible", "Boolean", { class: "PlayerHealth", field: "isInvincible", instance: "first" }, false, 90),
+        { ...item("cheats", "PlayerHealth", "SetInvincible", "action", { class: "PlayerHealth", method: "SetInvincible", params: 1, instance: "first" }, null, 70, true), argType: "bool" },
         item("cheats", "PlayerHealth", "Kill", "action", { class: "PlayerHealth", method: "Kill", params: 0, instance: "first" }, null, 55, true),
       ],
       time: [item("time", "GameManager", "timeScale", "Single", { class: "GameManager", field: "timeScale", instance: "first" }, 1, 70)],

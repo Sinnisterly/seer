@@ -1,7 +1,7 @@
 #pragma once
 // Build-wide settings and small macros shared by every SDK header.
 
-#define LOATHE_VERSION "0.1.0"
+#define LOATHE_VERSION "0.2.1"
 
 #if defined(_WIN64)
 #define LOATHE_ARCH_NAME "x64"

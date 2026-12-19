@@ -126,8 +126,9 @@ namespace Loathe.Bridge
     public static class Refs
     {
         static readonly Dictionary<Type, WeakReference> Cache = new Dictionary<Type, WeakReference>();
+        static readonly Dictionary<Type, string> HowCache = new Dictionary<Type, string>();
 
-        static object Instance(Type t, Dictionary<string, object> r)
+        public static object Instance(Type t, Dictionary<string, object> r)
         {
             string how = J.Str(r, "instance", "first");
             if (how == "static") return null;
@@ -135,6 +136,14 @@ namespace Loathe.Bridge
             if (how.StartsWith("static:"))
             {
                 string n = how.Substring(7);
+                int sep = n.IndexOf("::", StringComparison.Ordinal);
+                if (sep > 0)
+                {
+                    var sub = Type.GetType(n.Substring(0, sep), false);
+                    if (sub == null) return null;
+                    t = sub;
+                    n = n.Substring(sep + 2);
+                }
                 for (var b = t; b != null; b = b.BaseType)
                 {
                     var f = b.GetField(n, Unity.All);
@@ -150,6 +159,19 @@ namespace Loathe.Bridge
                 var go = Unity.CallStatic(Unity.GameObject, "Find", how.Substring(5));
                 if (!Unity.Alive(go)) return null;
                 return Unity.Component != null && Unity.Component.IsAssignableFrom(t) ? Unity.Call(go, "GetComponent", t) : go;
+            }
+            // "first": prefer the game's own singleton (Player.m_localPlayer) over whichever object Unity finds first.
+            string auto;
+            lock (HowCache)
+                if (!HowCache.TryGetValue(t, out auto))
+                {
+                    try { auto = Discover.InstanceHow(t); } catch { auto = null; }
+                    HowCache[t] = auto;
+                }
+            if (auto != null && auto.StartsWith("static:"))
+            {
+                var single = Instance(t, new Dictionary<string, object> { { "instance", auto } });
+                if (single != null) return single;
             }
             WeakReference w;
             if (Cache.TryGetValue(t, out w) && w.Target != null && Unity.Alive(w.Target)) return w.Target;
@@ -183,10 +205,33 @@ namespace Loathe.Bridge
             return inst != null;
         }
 
+        // A value reached through a getter and setter pair, like GetHealth() and SetHealth(float).
+        // Games often keep the real value somewhere a field does not show (Valheim keeps health in
+        // network data), so these read and write what the game itself uses.
+        static bool Accessor(Dictionary<string, object> r, out MethodInfo get, out MethodInfo set, out object inst)
+        {
+            get = set = null;
+            inst = null;
+            var t = Bindings.FindType(r);
+            if (t == null) throw new ArgumentException("class " + J.Str(r, "class") + " was not found");
+            get = Bindings.Member(t, "method", J.Str(r, "getter"), 0) as MethodInfo;
+            set = J.Has(r, "setter") ? Bindings.Member(t, "method", J.Str(r, "setter"), 1) as MethodInfo : null;
+            if (get == null) throw new ArgumentException(J.Str(r, "getter") + " was not found on " + t.Name);
+            if (get.IsStatic) return true;
+            inst = Instance(t, r);
+            return inst != null;
+        }
+
         public static object Read(Dictionary<string, object> r)
         {
             MemberInfo m;
             object inst;
+            if (J.Has(r, "getter"))
+            {
+                MethodInfo get, set;
+                if (!Accessor(r, out get, out set, out inst)) return null;
+                return Explorer.Describe(get.Invoke(inst, null));
+            }
             if (!Target(r, out m, out inst)) return null;
             var f = m as FieldInfo;
             if (f != null) return Explorer.Describe(f.GetValue(inst));
@@ -198,6 +243,13 @@ namespace Loathe.Bridge
         {
             MemberInfo m;
             object inst;
+            if (J.Has(r, "getter"))
+            {
+                MethodInfo get, set;
+                if (!Accessor(r, out get, out set, out inst) || set == null) return false;
+                set.Invoke(inst, new[] { Unity.Convert(value, set.GetParameters()[0].ParameterType) });
+                return true;
+            }
             if (!Target(r, out m, out inst)) return false;
             var f = m as FieldInfo;
             if (f != null) { f.SetValue(inst, Unity.Convert(value, f.FieldType)); return true; }
@@ -206,14 +258,48 @@ namespace Loathe.Bridge
             return false;
         }
 
-        public static object Call(Dictionary<string, object> r)
+        // Calls a method with simple arguments (numbers, true or false, text). Says why when it cannot.
+        public static object Call(Dictionary<string, object> r, List<object> args)
         {
-            MemberInfo m;
-            object inst;
-            if (!Target(r, out m, out inst)) return null;
-            var mi = m as MethodInfo;
-            if (mi == null || mi.GetParameters().Length != 0) return null;
-            return Explorer.Describe(mi.Invoke(inst, null));
+            var t = Bindings.FindType(r);
+            if (t == null) throw new ArgumentException("class " + J.Str(r, "class") + " was not found");
+            int n = args != null ? args.Count : 0;
+            var mi = Bindings.Member(t, "method", J.Str(r, "method"), (int)J.Num(r, "params", n)) as MethodInfo;
+            if (mi == null) throw new ArgumentException(J.Str(r, "method") + " was not found on " + t.Name);
+            var ps = mi.GetParameters();
+            if (ps.Length != n) throw new ArgumentException(mi.Name + " needs " + ps.Length + " value" + (ps.Length == 1 ? "" : "s"));
+            object inst = null;
+            if (!mi.IsStatic)
+            {
+                inst = Instance(t, r);
+                if (inst == null) throw new InvalidOperationException("there is no live " + t.Name + " yet. Load into the game world first.");
+            }
+            var conv = new object[n];
+            for (int i = 0; i < n; i++) conv[i] = Unity.Convert(args[i], ps[i].ParameterType);
+            return Explorer.Describe(mi.Invoke(inst, conv));
+        }
+
+        // The live object a member belongs to, for opening it in the Explorer.
+        public static object Locate(Dictionary<string, object> a)
+        {
+            string id = J.Str(a, "id");
+            var t = id.StartsWith("t:") ? Type.GetType(id.Substring(2), false) : null;
+            if (t == null) throw new ArgumentException("class not found");
+            string member = J.Str(a, "member");
+            MemberInfo m = null;
+            for (var b = t; b != null && m == null; b = b.BaseType)
+                foreach (var x in b.GetMember(member, Unity.All)) { m = x; break; }
+            bool isStatic = m == null || Static(m);
+            if (!isStatic)
+            {
+                string how = Discover.InstanceHow(t);
+                var inst = how != null ? Instance(t, J.Obj("instance", how) as Dictionary<string, object>) : null;
+                if (inst != null)
+                    return J.Obj("id", Explorer.Id(inst), "name", Unity.IsUnityObject(inst) ? Unity.Name(inst) + " (" + t.Name + ")" : t.Name, "live", true);
+                return J.Obj("id", id, "name", t.Name, "live", false,
+                             "note", "There is no live " + t.Name + " right now, so this shows the class. Load into the game world and search again.");
+            }
+            return J.Obj("id", id, "name", t.Name, "live", true);
         }
     }
 

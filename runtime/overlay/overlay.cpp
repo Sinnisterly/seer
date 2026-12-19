@@ -63,7 +63,6 @@ WNDPROC g_wndproc = nullptr;
 ID3D11Device* g_dev = nullptr;
 ID3D11DeviceContext* g_ctx = nullptr;
 ID3D11RenderTargetView* g_rtv = nullptr;
-HGLRC g_glrc = nullptr;
 bool g_inited = false;
 
 // What to draw, refreshed from the menu module a few times a second (not every frame).
@@ -74,6 +73,7 @@ struct Frame
     json menu;
     json hint;
     bool visible = false;
+    bool mine = false;  // this overlay is the active renderer
     std::string accent;
 };
 Frame g_frame;
@@ -121,8 +121,9 @@ void refresh()
     uint64_t rev = menu::revision();
     if (rev != g_frame.rev) {
         g_frame.rev = rev;
-        g_frame.menu = menu::layout().value("enabled", false) ? menu::resolved() : json();
-        g_frame.visible = menu::visible();
+        g_frame.mine = menu::renderer() == "imgui";  // Unity or the mod's own menu may have taken over
+        g_frame.menu = g_frame.mine && menu::layout().value("enabled", false) ? menu::resolved() : json();
+        g_frame.visible = g_frame.mine && menu::visible();
         std::string accent = g_frame.menu.is_object() ? g_frame.menu.value("accent", "") : "";
         if (accent != g_frame.accent) {
             g_frame.accent = accent;
@@ -131,7 +132,7 @@ void refresh()
         g_frame.hint_at = 0;
     }
     if (now - g_frame.hint_at > 500) {
-        g_frame.hint = menu::hint();
+        g_frame.hint = g_frame.mine ? menu::hint() : json();
         g_frame.hint_at = now;
     }
 }

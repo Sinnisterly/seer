@@ -18,7 +18,7 @@ Shows the game Seer found (name, engine, version, graphics API, exe) and the nex
 
 ## Discover
 
-Seer looks through the game's classes for names like health, gold, speed, god mode and debug, and lists the best matches per category. Switches can be flipped and numbers changed right there. Test in game, then **Save as feature**. Actions (methods with no arguments) have a **Run** button.
+Seer looks through the game's classes for names like health, gold, speed, god mode and debug, and lists the best matches per category. Switches can be flipped and numbers changed right there, and values refresh every 2 seconds. Test in game, then **Save as feature**. Actions (methods with no arguments) have a **Run** button. Methods that take one true or false value, like `SetGodMode(bool)`, get **On** and **Off** buttons. Get and Set pairs such as `GetHealth()` and `SetHealth(float)` show as one value: some games keep the real value there, not in a field.
 
 ![Discover](screenshots/21-discover.png)
 
@@ -40,6 +40,7 @@ For any game, even with no names to go on.
 Lay out an in-game menu: tabs, single features, *All features* (grouped, new ones show up on their own), headings, text and lines. The preview on the right works for real.
 
 - **Save** writes `mod_menu.json`. **Send to game** saves and turns the menu on. Its hotkey (Insert by default) shows or hides it.
+- Once it is in the game, the button reads **Update in game**: press it after changing the look or **Draw with**, and the game switches over. **Remove from game** takes the menu out and keeps it saved.
 - The status card says how the game will draw it: ImGui on DirectX 11 or OpenGL, Unity IMGUI in Unity Mono games, or inside your own mod's menu if it claimed the layout.
 - Vulkan and DirectX 12 games cannot show it. Use **Pop-out window**, a small browser window with the same menu, and give features hotkeys.
 
@@ -65,13 +66,13 @@ Writes to the `dump` folder next to the DLL. **Open the dump folder** opens it.
 
 Pick the engine at the top: Unity, Unreal, Godot or Native (always there).
 
-- **Search** (Ctrl+K or /) finds fields, methods, classes and objects by name across the whole game.
+- **Search** (the search bar, the Search button at the top, Ctrl+K or /) finds fields, methods, classes and objects by name across the whole game. Values come first, then methods. Clicking a field or method opens the live object (the local player when there is one) and highlights that row.
 - **Tree** on the left. Click a node to open it and show its children. Type to filter, arrow keys to move.
 - **Inspector** on the right. Edit a value and press Enter. Turn on **Live** to refresh every second.
 - Row actions:
   - **Watch** adds it to Offsets & Log with a sparkline.
   - **Pin** adds it to `mod_offsets.json` (after Save).
-  - **Save as feature** makes it a feature with an optional hotkey.
+  - **Feature** (on every row you can change) makes it a feature with an optional hotkey. **Test once** in that dialog writes the value or calls the method without saving, so you can see it work first.
 
 ![Explorer](screenshots/1-explorer-unity.png)
 
@@ -109,14 +110,17 @@ Try it with `examples/offsets/mod_offsets_v1.0.json` and `mod_offsets_v1.1.json`
 
 ## Features
 
-Everything you saved with **Save as feature**:
+Everything you saved from the Explorer, Discover or Find a value. **Add custom** makes one by hand: type a Unity class and member (for example `Player` and `m_maxFoods`), or a memory address or pointer chain, press **Check it reads**, then **Next**.
 
 - Turn features on or off.
-- Drag value sliders.
+- Change values with the slider, the - and + buttons, or by typing the number.
 - Set hotkeys, edit, or delete.
+
+> Changing values the game does not expect can crash it or break a save. Try new features on a spare save, and keep a backup of your saves.
 
 | Kind | Does |
 | --- | --- |
+| toggle | On / off. On writes the on value (or calls a method with `true`), off writes the off value (or calls it with `false`). **Keep it on** writes the on value again every 50 ms |
 | freeze | Keeps writing a value |
 | set | Writes a value once (a button) |
 | scale | Multiplies the value, puts the original back when turned off |

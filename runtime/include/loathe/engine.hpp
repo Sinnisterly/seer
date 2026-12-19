@@ -36,10 +36,21 @@ public:
     virtual bool write_ref(const json& ref, const json& value) { return false; }
     virtual json call_ref(const json& ref, const json& args) { return nullptr; }
     virtual bool skip_method(const json& ref, bool on) { return false; }
+    // Many reads at once (Discover keeps its values live). Default: one by one.
+    virtual json read_refs(const json& refs)
+    {
+        json out = json::array();
+        for (auto& r : refs) out.push_back(read_ref(r));
+        return out;
+    }
+    // The live object a class member belongs to, so the Explorer can open it. {id, member} -> {id, name, live, note?}
+    virtual json locate(const json& args) { return nullptr; }
 
     // Self-finding. Returning null means "use the generic version", which works from classes().
     virtual json search(const json& args) { return nullptr; }    // {query} -> {results:[{group,id,title,subtitle,kind,member?}]}
     virtual json discover(const json& args) { return nullptr; }  // -> {categories:[{id,label,hint,items:[...]}]}
+    // What the game says about itself at runtime: {version, versionFrom, product, company, graphics}. Null if unknown.
+    virtual json info() { return nullptr; }
     // Writes everything this engine knows into dir. Returns {files:[...], notes:[...]}, or null when it has nothing.
     virtual json dump(const std::filesystem::path& dir) { return nullptr; }
     // In-game menu drawn by the engine itself (Unity IMGUI). {op:"update", menu} or {op:"poll"}.

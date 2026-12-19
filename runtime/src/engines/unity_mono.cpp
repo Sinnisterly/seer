@@ -122,7 +122,22 @@ public:
     {
         return ready() && ok(soft("ref.write", { { "ref", expand_binding(r, "unity") }, { "value", v } }));
     }
-    json call_ref(const json& r, const json& args) override { return ready() ? soft("ref.call", { { "ref", expand_binding(r, "unity") }, { "args", args } }) : json(); }
+    json read_refs(const json& refs) override
+    {
+        json list = json::array();
+        for (auto& r : refs) list.push_back(expand_binding(r, "unity"));
+        json out = ready() ? soft("ref.many", { { "refs", list } }) : json();
+        return out.is_array() ? out : json::array();
+    }
+    json locate(const json& args) override { return ready() ? call("locate", args) : json(); }
+    json info() override { return ready() ? soft("info", json::object()) : json(); }
+
+    // Throws with the bridge's reason, so the dashboard can say why a call did nothing.
+    json call_ref(const json& r, const json& args) override
+    {
+        if (!ready()) throw std::runtime_error("Unity is not ready yet");
+        return call("ref.call", { { "ref", expand_binding(r, "unity") }, { "args", args } });
+    }
     bool skip_method(const json& r, bool on) override
     {
         return ready() && ok(soft("ref.skip", { { "ref", expand_binding(r, "unity") }, { "on", on } }));

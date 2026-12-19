@@ -167,9 +167,22 @@ void native_dump(const fs::path& dir, json& files, json& notes)
         if (files::write_atomic(dir / util::widen(f), "# rva name, for " + m.name + "\n" + ex)) files.push_back(f);
     }
 
+    // In Unity games the exe is a tiny launcher. The game's native code lives in
+    // GameAssembly.dll (IL2CPP) or the engine in UnityPlayer.dll (Mono), so scan that.
+    std::string target = exe;
     const scan::Module* main = nullptr;
-    for (auto& m : mods)
-        if (util::iequals(m.name, exe)) main = &m;
+    for (const char* pick : { "GameAssembly.dll", "UnityPlayer.dll" }) {
+        for (auto& m : mods)
+            if (util::iequals(m.name, pick)) main = &m;
+        if (main) {
+            target = main->name;
+            notes.push_back(std::format("Scanned {} instead of {}: the exe is only a launcher in Unity games", target, exe));
+            break;
+        }
+    }
+    if (!main)
+        for (auto& m : mods)
+            if (util::iequals(m.name, exe)) main = &m;
     if (!main) return;
     auto img = Image::open(*main);
     if (!img) return;
@@ -177,19 +190,19 @@ void native_dump(const fs::path& dir, json& files, json& notes)
     step("Finding C++ classes (RTTI)");
     auto classes = rtti_classes(*img);
     std::string rt = "# class | vtable rva | virtual functions\n";
-    std::string hdr = "// C++ classes found through RTTI in " + exe + ". Virtual function RVAs, nothing else is known.\n#pragma once\n\n";
+    std::string hdr = "// C++ classes found through RTTI in " + target + ". Virtual function RVAs, nothing else is known.\n#pragma once\n\n";
     std::set<std::string> done;
     for (auto& c : classes) {
         rt += std::format("{} | 0x{:X} | {}\n", c.name, c.vtable_rva, c.funcs);
         if (!done.insert(c.name).second) continue;  // a class with several bases has several vtables
-        hdr += std::format("// vtable at {}+0x{:X}\nstruct {} {{\n", exe, c.vtable_rva, c.name.find("::") == std::string::npos ? c.name : c.name.substr(c.name.rfind("::") + 2));
+        hdr += std::format("// vtable at {}+0x{:X}\nstruct {} {{\n", target, c.vtable_rva, c.name.find("::") == std::string::npos ? c.name : c.name.substr(c.name.rfind("::") + 2));
         const uintptr_t* vt = reinterpret_cast<const uintptr_t*>(img->at(c.vtable_rva));
-        for (int i = 0; i < c.funcs && i < 200; i++) hdr += std::format("    virtual void vf{}(); // {}+0x{:X}\n", i, exe, img->rva(vt[i]));
+        for (int i = 0; i < c.funcs && i < 200; i++) hdr += std::format("    virtual void vf{}(); // {}+0x{:X}\n", i, target, img->rva(vt[i]));
         hdr += "};\n\n";
     }
     if (files::write_atomic(nd / L"rtti_classes.txt", rt)) files.push_back("native/rtti_classes.txt");
     if (!classes.empty() && files::write_atomic(nd / L"classes.hpp", hdr)) files.push_back("native/classes.hpp");
-    notes.push_back(classes.empty() ? std::string("No MSVC RTTI found in the exe (it may be stripped or built with another compiler)")
+    notes.push_back(classes.empty() ? std::string("No MSVC RTTI found in " + target + " (it may be stripped or built with another compiler)")
                                     : std::format("{} C++ classes with vtables", done.size()));
 
     step("Collecting strings");
@@ -233,7 +246,7 @@ void native_dump(const fs::path& dir, json& files, json& notes)
             std::string name = "Uses." + text.substr(0, 40);
             for (char& c : name)
                 if (!isalnum((unsigned char)c) && c != '.') c = '_';
-            targets.push_back({ { "name", name }, { "module", exe },
+            targets.push_back({ { "name", name }, { "module", target },
                                 { "anchors", json::array({ { { "kind", "string_xref" }, { "string", text } } }) },
                                 { "seen", { { "build", detail::game_build() }, { "func", util::hex(img->rva(*f)) } } },
                                 { "note", "Function that uses the string \"" + text + "\". Rename it once you know what it does." } });

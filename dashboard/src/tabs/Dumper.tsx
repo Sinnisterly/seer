@@ -110,9 +110,16 @@ export function Dumper() {
               </div>
             )}
             {(st.notes?.length ?? 0) > 0 && <ul className="dump-notes">{st.notes!.map((n) => <li key={n}>{n}</li>)}</ul>}
-            <ul className="dump-files">
-              {st.files!.map((f) => <li key={f} className="mono"><Icon name="code" size={13} /> {f}</li>)}
-            </ul>
+            <div className="dump-folders">
+              {groupFiles(st.files!).map(([dir, names]) => (
+                <div key={dir} className="dump-folder">
+                  <h4><Icon name="folder" size={13} /> {dir || "dump"}</h4>
+                  <ul className="dump-files">
+                    {names.map((n) => <li key={n} className="mono"><Icon name="code" size={13} /> <span>{n}</span></li>)}
+                  </ul>
+                </div>
+              ))}
+            </div>
           </div>
         </section>
       )}
@@ -127,4 +134,17 @@ export function Dumper() {
       </section>
     </div>
   );
+}
+
+// Splits "mono/dump.cs" style paths into folders so long names do not run into each other.
+function groupFiles(files: string[]): [string, string[]][] {
+  const out = new Map<string, string[]>();
+  for (const f of files) {
+    const i = f.lastIndexOf("/");
+    const dir = i < 0 ? "" : f.slice(0, i);
+    const list = out.get(dir) ?? [];
+    list.push(i < 0 ? f : f.slice(i + 1));
+    out.set(dir, list);
+  }
+  return [...out.entries()].sort((a, b) => a[0].localeCompare(b[0]));
 }

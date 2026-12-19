@@ -354,6 +354,32 @@ std::map<std::string, Handler>& table()
             if (!e->write_ref(r, a.value("value", json()))) throw Fail("the game did not take that value");
             return json{ { "value", e->read_ref(r) } };
         };
+        h["ref.many"] = [](const json& a) {
+            json refs = a.value("refs", json::array());
+            if (!refs.is_array() || refs.size() > 200) throw Fail("refs must be a list of up to 200");
+            // Grouped by engine so each engine answers in one go.
+            json out = json::array();
+            std::map<std::string, std::vector<size_t>> by;
+            for (size_t i = 0; i < refs.size(); i++) {
+                out.push_back(nullptr);
+                by[refs[i].is_object() ? refs[i].value("engine", "native") : "native"].push_back(i);
+            }
+            for (auto& [id, idx] : by) {
+                Engine* e = engines::get(id);
+                if (!e) continue;
+                json list = json::array();
+                for (size_t i : idx) list.push_back(refs[i]);
+                json vals = e->read_refs(list);
+                for (size_t k = 0; k < idx.size() && vals.is_array() && k < vals.size(); k++) out[idx[k]] = vals[k];
+            }
+            return json{ { "values", out } };
+        };
+        h["explorer.locate"] = [](const json& a) {
+            Engine* e = engines::get(a.value("engine", "native"));
+            if (!e) throw Fail("that engine is not running");
+            json r = e->locate(a);
+            return r.is_null() ? json{ { "id", a.value("id", "") }, { "name", a.value("member", "") }, { "live", false } } : r;
+        };
         h["ref.call"] = [](const json& a) {
             json r = a.value("ref", json::object());
             Engine* e = engines::get(r.value("engine", "native"));

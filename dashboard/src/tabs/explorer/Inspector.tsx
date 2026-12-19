@@ -64,10 +64,10 @@ function ValueCell({ m, onSave }: { m: Member; onSave: (v: Json) => Promise<void
 }
 
 export function Inspector({
-  engine, id, onOpen, onFeature, onPin, onWatch, history, onBack,
+  engine, id, onOpen, onFeature, onPin, onWatch, history, onBack, highlight,
 }: {
   engine: EngineId; id: string; onOpen: (id: string, name: string) => void; onFeature: (p: Picked) => void; onPin: (p: Picked) => void;
-  onWatch: (p: Picked) => void; history: { id: string; name: string }[]; onBack: (i: number) => void;
+  onWatch: (p: Picked) => void; history: { id: string; name: string }[]; onBack: (i: number) => void; highlight?: string;
 }) {
   const { t } = useStore();
   const toast = useToast();
@@ -78,6 +78,15 @@ export function Inspector({
   const [call, setCall] = useState<{ m: Member; args: string[] } | null>(null);
 
   useEffect(() => { setData(null); setError(null); }, [engine, id]);
+  // Opened from Search or Discover: scroll to the member once it has loaded.
+  const scrolled = useRef("");
+  useEffect(() => {
+    if (!data || !highlight || scrolled.current === id + highlight) return;
+    const row = document.querySelector<HTMLElement>(`tr[data-member="${CSS.escape(highlight)}"]`);
+    if (!row) return;
+    scrolled.current = id + highlight;
+    row.scrollIntoView({ block: "center" });
+  }, [data, highlight, id]);
   usePoll(async (alive) => {
     try {
       const r = await t.request<Inspection>("explorer.inspect", { engine, id });
@@ -155,7 +164,7 @@ export function Inspector({
                   {s.members.map((m) => {
                     const picked = pickMember(engine, data, m);
                     return (
-                      <tr key={m.kind + m.name}>
+                      <tr key={m.kind + m.name} data-member={m.name} className={highlight === m.name ? "hl" : undefined}>
                         <td className="m-name">
                           {m.kind === "method" ? <Icon name="play" size={11} className="faint" /> : m.kind === "link" ? <Icon name="link" size={11} className="faint" /> : null} {m.name}
                           {m.static && <span className="badge" style={{ marginLeft: 6, height: 17, fontSize: 10 }}>static</span>}
@@ -177,7 +186,11 @@ export function Inspector({
                         <td className="m-act">
                           {picked && !picked.isMethod && <IconBtn icon="eye" tip="Watch this value on Offsets & Log" onClick={() => onWatch(picked)} />}
                           {picked?.pin && <IconBtn icon="pin" tip="Pin to mod_offsets.json so it heals after updates" onClick={() => onPin(picked)} />}
-                          {picked && <IconBtn icon="features" tip={picked.isMethod ? "Save as a feature that calls this" : "Save as feature (freeze, set, scale or clamp)"} onClick={() => onFeature(picked)} />}
+                          {picked && m.editable && (
+                            <Tip content={picked.isMethod ? "Make a feature that calls this. You can test it first." : "Make a feature that freezes, sets, scales or clamps this. You can test it first."}>
+                              <button className="btn sm feat-add" onClick={() => onFeature(picked)}><Icon name="plus" size={12} /> Feature</button>
+                            </Tip>
+                          )}
                         </td>
                       </tr>
                     );

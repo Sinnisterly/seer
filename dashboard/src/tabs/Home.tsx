@@ -1,5 +1,5 @@
 // Home: what game this is, what Seer found by itself, and where to start.
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import type { GameInfo, Hint, MenuStatus, TargetList } from "../protocol";
 import { useEvent, useRequest, useStore } from "../lib/store";
 import { Icon } from "../ui/Icon";
@@ -49,6 +49,14 @@ export function Home({ go, featCount, problems }: { go: Go; featCount: number; p
   const targets = useRequest<TargetList>("targets.list", {});
   useEvent("menu", () => menu.reload());
   const g = info.data;
+  // The game's own version and graphics API come from inside the game once it has loaded. Ask again until then.
+  const settled = !!g && g.graphicsConfirmed && !!g.version;
+  useEffect(() => {
+    if (settled) return;
+    const id = setInterval(() => info.reload(), 4000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settled]);
   const st = menu.data?.status;
   const hint = menu.data?.hint;
   const hasNames = (hello?.engines ?? []).some((e) => e.id !== "native");
@@ -78,10 +86,12 @@ export function Home({ go, featCount, problems }: { go: Go; featCount: number; p
           <div className="facts">
             <Fact label="Engine" value={g ? `${g.engineName}${g.engineVersion ? " " + g.engineVersion : ""}` : ""} tip="Worked out from the game's files. Unity, Unreal and Godot games show objects by name." />
             <Fact label="Code" value={g?.scripting || (g ? "Native code" : "")} tip="How the game's own code is built. C# games are the easiest to explore." />
-            <Fact label="Graphics" value={g ? `${g.graphicsName}${g.graphics && !g.graphicsConfirmed ? " (guess)" : ""}` : ""} tip="Decides which in-game menu can be drawn. Confirmed once the overlay draws a frame." />
-            <Fact label="Version" value={g?.version || g?.build} tip="From the exe. Seer re-checks your offsets when this changes." />
-            <Fact label="Exe" value={g ? <span className="mono">{g.exe} ({g.arch})</span> : ""} />
-            <Fact label="Company" value={g?.company} />
+            <Fact label="Graphics" value={g ? `${g.graphicsName}${g.graphics && !g.graphicsConfirmed ? " (guess)" : ""}` : ""}
+              tip={g?.graphicsConfirmed ? "Confirmed by the game. Decides which in-game menu can be drawn." : "A guess from the files the game loaded. Confirmed once the game has started drawing."} />
+            <Fact label="Game version" value={g?.version || (g ? <span className="faint">Not found yet</span> : "")}
+              tip={g?.version ? `Read from ${g.versionFrom || "the game"}. Seer re-checks your offsets when the game build changes.` : "Many games only report their version once the main menu has loaded."} />
+            <Fact label="Exe" value={g ? <span className="mono">{g.exe} ({g.arch})</span> : ""} tip={g ? `Build ${g.build}` : undefined} />
+            <Fact label="Made by" value={g?.company || (g ? <span className="faint">Not listed</span> : "")} />
           </div>
         </div>
       </section>

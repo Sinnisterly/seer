@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { FeatureView, Hint, MenuItem, MenuItemType, MenuLayout, MenuStatus, ResolvedItem } from "../protocol";
 import { useEvent, useStore } from "../lib/store";
 import { Icon } from "../ui/Icon";
-import { Empty, HotkeyInput, IconBtn, Kbd } from "../ui/controls";
+import { Empty, HotkeyInput, IconBtn, Kbd, Slider } from "../ui/controls";
 import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
 
@@ -185,6 +185,19 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
     }
   };
 
+  const remove = async () => {
+    if (!layout) return;
+    try {
+      const r = await t.request<{ layout: MenuLayout; status: MenuStatus }>("menu.set", { layout: { ...layout, tabs: strip(tabs), enabled: false }, send: false });
+      setLayout(r.layout);
+      setStatus(r.status);
+      setDirty(false);
+      toast("success", "Removed from the game", "Your menu is still saved. Press Send to game to put it back.");
+    } catch (e) {
+      toast("error", "Could not remove the menu", errText(e));
+    }
+  };
+
   const popOut = () => {
     const u = new URL(location.href);
     u.searchParams.set("view", "menu");
@@ -202,7 +215,8 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
           <p>Put your features into an in-game menu. The preview on the right works for real: it changes the game.</p>
         </div>
         <Tip content="Save to mod_menu.json without showing it in game"><button className="btn" onClick={() => save(false)} disabled={!dirty}><Icon name="save" size={14} /> Save</button></Tip>
-        <Tip content="Save and turn the menu on in the game"><button className="btn primary" onClick={() => save(true)}><Icon name="play" size={14} /> Send to game</button></Tip>
+        {status?.enabled && <Tip content="Take the menu out of the game. It stays saved here."><button className="btn" onClick={remove}><Icon name="x" size={14} /> Remove from game</button></Tip>}
+        <Tip content={status?.enabled ? "Save and replace the menu in the game, with any new look or renderer" : "Save and turn the menu on in the game"}><button className="btn primary" onClick={() => save(true)}><Icon name="play" size={14} /> {status?.enabled ? "Update in game" : "Send to game"}</button></Tip>
       </div>
 
       {status && <StatusCard status={status} hint={hint} onPop={popOut} onVisible={async (v) => { setStatus(await t.request<MenuStatus>("menu.visible", { visible: v })); }} />}
@@ -219,7 +233,7 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
                 <input className="input mono grow" value={layout.accent} placeholder="Same as the dashboard" maxLength={7} onChange={(e) => edit((l) => ({ ...l, accent: e.target.value }))} />
               </div>
             </label>
-            <label className="field"><span>Width</span><input type="range" className="slider" min={260} max={640} step={10} value={layout.width} onChange={(e) => edit((l) => ({ ...l, width: Number(e.target.value) }))} /><small>{layout.width} px</small></label>
+            <label className="field"><span>Width</span><Slider min={260} max={640} step={10} value={layout.width} label="Menu width" valueText={`${layout.width} px`} onChange={(v) => edit((l) => ({ ...l, width: v }))} /><small>{layout.width} px</small></label>
             <label className="field"><span>Draw with</span>
               <select className="select" value={layout.renderer} onChange={(e) => edit((l) => ({ ...l, renderer: e.target.value as MenuLayout["renderer"] }))}>
                 <option value="auto">Pick for me</option>

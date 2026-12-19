@@ -23,6 +23,8 @@ void claim(const std::string& menu_name);
 // A click from any renderer: {op:"trigger"|"enabled"|"value", id, on?, value?}
 void act(const json& action);
 json status();
+// Who draws right now: "unity", "imgui", "in-tab" or "none".
+std::string renderer();
 
 // The small status text in the game's top left ("Ctrl+F8 opens the web dashboard - Ready").
 // {visible, text, state, color}

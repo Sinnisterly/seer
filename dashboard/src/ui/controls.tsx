@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import type { Status } from "../protocol";
 import { Icon } from "./Icon";
 import { Tip } from "./Tooltip";
@@ -148,4 +148,31 @@ export function download(name: string, text: string, type = "application/json") 
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// A range input with a filled track. The fill is passed as --fill because Chromium has
+// no pseudo-element for the filled part of the track.
+export function Slider({ value, min, max, step, onChange, onCommit, label, valueText, disabled, className, style }: {
+  value: number; min: number; max: number; step?: number | "any"; onChange: (v: number) => void; onCommit?: (v: number) => void;
+  label: string; valueText?: string; disabled?: boolean; className?: string; style?: CSSProperties;
+}) {
+  const span = max - min;
+  const fill = span > 0 ? Math.min(100, Math.max(0, ((value - min) / span) * 100)) : 0;
+  return (
+    <input
+      type="range"
+      className={`slider ${className ?? ""}`}
+      min={min}
+      max={max}
+      step={step ?? 1}
+      value={value}
+      aria-label={label}
+      aria-valuetext={valueText}
+      disabled={disabled}
+      style={{ ...style, ["--fill" as string]: `${fill}%` }}
+      onChange={(e) => onChange(Number(e.target.value))}
+      onPointerUp={(e) => onCommit?.(Number(e.currentTarget.value))}
+      onKeyUp={(e) => onCommit?.(Number(e.currentTarget.value))}
+    />
+  );
 }

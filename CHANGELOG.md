@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.1 (2026-12-19)
+
+Fixes from testing the universal build in a Unity Mono game.
+
+- Features:
+  - New **On / off** kind (`toggle`): on writes `on_value`, off writes `off_value`. For methods like `SetGodMode(bool)` it calls them with `true` and `false`. `hold` keeps writing the on value.
+  - **Add custom** on the Features page: a Unity class and member, or an address or pointer chain, with **Check it reads**.
+  - Every editable row in the Explorer has a **Feature** button. **Test once** writes the value or calls the method before you save.
+  - A crash-risk note in the feature dialogs.
+  - Value slider: filled track, readable number, - and + buttons, min and max under it.
+- Ctrl+F7 (and the menu hotkey) are read every 50 ms, so a quick tap is no longer missed.
+- Game info: company and product from the game's `app.info`, the game's own version (not Unity's), and the graphics API confirmed from the game instead of a guess.
+- Search: a search bar on the Explorer and a Search button at the top. Clicking a field or method opens the live object and highlights the row. Fields and properties are listed before methods, with their own result budget.
+- Discover:
+  - Run and Save work for methods that take arguments. Errors now show instead of failing quietly.
+  - Methods with one bool get On and Off. Get and Set pairs (`GetHealth`, `SetHealth`) show the live value.
+  - Values refresh every 2 seconds. Engine callbacks like Update and Awake are left out.
+  - Members of a base class (Character) use the local player instead of a random object.
+- Menu Builder: **Update in game** applies a new look or renderer right away, and **Remove from game** takes the menu out. The old renderer stops drawing when another takes over.
+- Dumper: files are grouped by folder and long names wrap. In Unity games the native scan reads `GameAssembly.dll` or `UnityPlayer.dll` instead of the small launcher exe. The DLL's own forwarders are left out of the exports.
+
 ## 0.2.0 (2026-12-19)
 
 - The dashboard is now **Seer**. Settings and logs are `seer.ini` and `seer.log`. An old `loathe.ini` is renamed once.

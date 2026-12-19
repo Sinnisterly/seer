@@ -114,7 +114,7 @@ export class MockBackend {
       log: (l, tag, text) => this.log(l, tag, text),
     });
     const boot: [LogLine["level"], string, string][] = [
-      ["info", "Runtime", "loathe_mock on loathe-boilerplate 0.1.0 (x64)"],
+      ["info", "Runtime", "loathe_mock on loathe-boilerplate 0.2.1 (x64)"],
       ["info", "Runtime", "Game: Mock Game (all engines), exe ExampleGame.exe, build 1.4.2.0 pe-6578A1F0"],
       ["info", "Engines", "Unity (Mono) ready: yes"],
       ["info", "Unity", "bridge is up"],
@@ -282,6 +282,7 @@ export class MockBackend {
     const eng = typeof ref.engine === "string" ? this.engines[ref.engine] : null;
     if (!eng) return;
     if (d.kind === "freeze") eng.write(ref, d.value ?? 0);
+    if (d.kind === "toggle" && d.hold && !ref.method) eng.write(ref, d.on_value ?? 1);
     if (d.kind === "scale" && f.base != null) {
       const cur = Number(eng.read(ref));
       if (!Number.isNaN(cur) && cur < f.base * (d.value ?? 1)) eng.write(ref, Math.min(100, cur * 1.02));
@@ -306,6 +307,8 @@ export class MockBackend {
     if (on && eng) f.base = Number(eng.read(ref));
     f.enabled = on && !f.def.kind.match(/^(call|set)$/);
     if (on && f.def.kind === "set" && eng) eng.write(ref, f.def.value ?? 0);
+    if (f.def.kind === "toggle" && eng && !ref.method) eng.write(ref, on ? (f.def.on_value ?? 1) : (f.def.off_value ?? 0));
+    if (f.def.kind === "toggle" && ref.method) this.log("info", "Explorer", `Called ${ref.method}(${on})`);
     this.log("info", "Features", `${f.def.name} ${on ? (f.enabled ? "on" : "ran") : "off"}`);
     this.featuresChanged();
   }
@@ -345,7 +348,7 @@ export class MockBackend {
       case "ping": return { pong: true };
       case "hello":
         return {
-          sdk: "0.1.0", mod: "loathe_mock", game: { id: "mock", display: "Mock Game (all engines)", engine: "auto" }, exe: "ExampleGame.exe",
+          sdk: "0.2.1", mod: "loathe_mock", game: { id: "mock", display: "Mock Game (all engines)", engine: "auto" }, exe: "ExampleGame.exe",
           build: "1.4.2.0 pe-6578A1F0", arch: "x64", pid: 4242, hooks: "minhook",
           engines: Object.values(this.engines).map((e) => ({ id: e.id, label: e.label, ready: true, info: {} })),
           settings: this.settings, unsaved: this.unsaved, mock: true, dataDir: "C:\\Games\\Mock",
@@ -537,7 +540,7 @@ export class MockBackend {
       case "features.add": {
         const def = (a.feature ?? {}) as unknown as FeatureDef;
         if (!def.name) throw new Error("a feature needs a name");
-        if (!["freeze", "set", "patch", "call", "scale", "clamp"].includes(def.kind)) throw new Error("unknown kind " + def.kind);
+        if (!["toggle", "freeze", "set", "patch", "call", "scale", "clamp"].includes(def.kind)) throw new Error("unknown kind " + def.kind);
         const f = this.addFeature(def, false);
         this.log("info", "Features", `Saved new feature "${def.name}"`);
         this.featuresChanged();
