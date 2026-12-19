@@ -1,0 +1,183 @@
+// Live Explorer: pick an engine, browse its objects, edit values, call methods,
+// then pin what you found or save it as a feature.
+import { useEffect, useState } from "react";
+import type { ClassRow, EngineId } from "../protocol";
+import { useStore } from "../lib/store";
+import type { Picked } from "../lib/refs";
+import { Dialog } from "../ui/Dialog";
+import { Icon } from "../ui/Icon";
+import { Empty, Seg } from "../ui/controls";
+import { Tip } from "../ui/Tooltip";
+import { useToast } from "../ui/Toast";
+import { FeatureDialog, PinDialog } from "./dialogs";
+import { Inspector } from "./explorer/Inspector";
+import { NativeTools, type Tool } from "./explorer/Native";
+import { Tree } from "./explorer/Tree";
+
+const engineLabel: Record<EngineId, string> = { unity: "Unity", unreal: "Unreal", godot: "Godot", native: "Native" };
+const engineTip: Record<EngineId, string> = {
+  unity: "Scenes, GameObjects and components through Mono or IL2CPP",
+  unreal: "UObjects from GObjects, with properties and functions",
+  godot: "The SceneTree from the root node down",
+  native: "Modules, targets, structs and raw memory",
+};
+
+function ClassesDialog({ engine, open, onClose, onOpen }: { engine: EngineId; open: boolean; onClose: () => void; onOpen: (id: string, name: string) => void }) {
+  const { t } = useStore();
+  const [q, setQ] = useState("");
+  const [rows, setRows] = useState<ClassRow[] | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const id = setTimeout(() => {
+      t.request<{ classes: ClassRow[] }>("explorer.classes", { engine, filter: q }).then((r) => setRows(r.classes)).catch(() => setRows([]));
+    }, 180);
+    return () => clearTimeout(id);
+  }, [t, engine, q, open]);
+  return (
+    <Dialog open={open} onClose={onClose} wide title={<span className="row"><Icon name="code" size={18} /> Find a class</span>}>
+      <label className="search">
+        <Icon name="search" size={14} />
+        <span className="sr-only">Class name</span>
+        <input className="input" autoFocus placeholder="Type part of a class name" value={q} onChange={(e) => setQ(e.target.value)} />
+      </label>
+      <div style={{ maxHeight: 380, overflow: "auto" }}>
+        {rows === null ? <div className="skeleton" style={{ height: 120 }} /> : rows.length === 0 ? <Empty icon="search" title="No class found" /> : (
+          <table className="table">
+            <thead><tr><th>Class</th><th>Namespace</th><th>Assembly</th></tr></thead>
+            <tbody>
+              {rows.map((c) => (
+                <tr key={c.id} style={{ cursor: "pointer" }} tabIndex={0} onClick={() => { onOpen(c.id, c.name); onClose(); }} onKeyDown={(e) => { if (e.key === "Enter") { onOpen(c.id, c.name); onClose(); } }}>
+                  <td style={{ fontWeight: 600 }}>{c.name}</td>
+                  <td className="num muted">{c.ns || "-"}</td>
+                  <td className="muted">{c.assembly || "-"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+export function Explorer() {
+  const { t, hello } = useStore();
+  const toast = useToast();
+  const engines = (hello?.engines ?? []).map((e) => e.id);
+  const list: EngineId[] = (["unity", "unreal", "godot", "native"] as EngineId[]).filter((e) => e === "native" || engines.includes(e));
+  const [engine, setEngine] = useState<EngineId>(() => (sessionStorage.getItem("loathe.engine") as EngineId) || list[0] || "native");
+  const [history, setHistory] = useState<{ id: string; name: string }[]>([]);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [classes, setClasses] = useState(false);
+  const [feature, setFeature] = useState<Picked | null>(null);
+  const [pin, setPin] = useState<Picked | null>(null);
+  const [tool, setTool] = useState<Tool>("memory");
+  const [expr, setExpr] = useState("[[ExampleGame.exe+0xC030]+0x8]");
+  const [nativeView, setNativeView] = useState<"inspect" | "tools">("tools");
+
+  useEffect(() => {
+    if (!list.includes(engine)) setEngine(list[0] ?? "native");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hello]);
+  useEffect(() => {
+    sessionStorage.setItem("loathe.engine", engine);
+    setHistory([]);
+  }, [engine]);
+  useEffect(() => {
+    if (hello?.exe) setExpr((e) => e.replace("ExampleGame.exe", hello.exe));
+  }, [hello?.exe]);
+
+  const current = history[history.length - 1];
+  const open = (id: string, name: string, reset = false) => {
+    setHistory((h) => (reset ? [{ id, name }] : h.some((x) => x.id === id) ? h.slice(0, h.findIndex((x) => x.id === id) + 1) : [...h, { id, name }]));
+    if (engine === "native") setNativeView("inspect");
+  };
+
+  const watch = async (p: Picked) => {
+    try {
+      const isNative = p.engine === "native";
+      await t.request("watches.add", isNative ? { label: p.label, expr: refExpr(p), type: p.valueType } : { label: p.label, type: p.valueType, engineRef: p.ref });
+      toast("success", `Watching ${p.label}`, "See it on the Health tab.");
+    } catch (e) {
+      toast("error", "Could not add the watch", e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const viewSeg = (
+    <Seg
+      label="Native view"
+      value={nativeView}
+      onChange={setNativeView}
+      options={[
+        { value: "tools", label: <><Icon name="memory" size={13} /> Memory tools</> },
+        { value: "inspect", label: <><Icon name="eye" size={13} /> Inspector</>, disabled: !current },
+      ]}
+    />
+  );
+
+  return (
+    <div className="page fill">
+      <div className="page-head">
+        <div className="grow">
+          <h1>Live Explorer</h1>
+          <p>Browse the running game, change values, then pin or save what works.</p>
+        </div>
+        <Seg<EngineId>
+          label="Engine"
+          value={engine}
+          onChange={setEngine}
+          options={list.map((e) => ({ value: e, label: engineLabel[e], tip: engineTip[e] }))}
+        />
+        <Tip content="Search every class the engine knows">
+          <button className="btn" onClick={() => setClasses(true)}><Icon name="code" size={14} /> Classes</button>
+        </Tip>
+        <Tip content="Reload the tree">
+          <button className="btn icon" aria-label="Reload the tree" onClick={() => setReloadKey((k) => k + 1)}><Icon name="refresh" size={15} /></button>
+        </Tip>
+      </div>
+      <div className="explorer">
+        <Tree engine={engine} selected={current?.id ?? ""} onSelect={(id, name) => open(id, name, true)} reloadKey={reloadKey} />
+        <div className="pane card" style={{ overflow: "hidden" }}>
+          {engine === "native" && nativeView === "inspect" && (
+            <div className="row" style={{ padding: "8px 12px 0" }}>
+              {viewSeg}
+            </div>
+          )}
+          <div className="inspector">
+            {engine === "native" && nativeView === "tools" ? (
+              <NativeTools lead={viewSeg} tool={tool} setTool={setTool} expr={expr} setExpr={setExpr} onFeature={setFeature} onPin={setPin} onWatch={watch} />
+            ) : current ? (
+              <Inspector
+                key={engine + current.id}
+                engine={engine}
+                id={current.id}
+                history={history}
+                onBack={(i) => setHistory((h) => h.slice(0, i + 1))}
+                onOpen={(id, name) => open(id, name)}
+                onFeature={setFeature}
+                onPin={setPin}
+                onWatch={watch}
+              />
+            ) : (
+              <Empty icon="explorer" title="Pick something on the left">
+                Select a node to see its values. Change a value, test it in game, then use <Icon name="pin" size={12} /> to pin it or <Icon name="features" size={12} /> to save it as a feature.
+              </Empty>
+            )}
+          </div>
+        </div>
+      </div>
+      <ClassesDialog engine={engine} open={classes} onClose={() => setClasses(false)} onOpen={(id, name) => open(id, name, true)} />
+      <FeatureDialog picked={feature} onClose={() => setFeature(null)} />
+      <PinDialog picked={pin} onClose={() => setPin(null)} />
+    </div>
+  );
+}
+
+// Back from a native ref to an expression the watch evaluator understands.
+function refExpr(p: Picked): string {
+  const r = p.ref;
+  let base = r.type === "module" ? `${r.module}+${r.rva}` : r.type === "target" ? String(r.name) : String(r.address);
+  const offs = (r.offsets as string[] | undefined) ?? [];
+  for (const o of offs) base = `[${base}]+${o}`;
+  return base;
+}

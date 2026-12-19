@@ -1,0 +1,98 @@
+// Compiled once per mod DLL (see loathe_add_mod). Holds DllMain, the proxy export
+// table and the list of games this mod supports. Keep DllMain tiny: it only
+// loads the real system DLL, checks the exe and starts the worker thread.
+#include "core/internal.hpp"
+#include "loathe/util.hpp"
+
+#include <windows.h>
+
+#include <cwchar>
+
+extern "C" {
+// Filled in DllMain. The generated jump stubs read from it.
+#define LOATHE_PROXY_EXPORT(i, name) +1
+void* loathe_proxy_table[0
+#include "proxy_table.inc"
+];
+#undef LOATHE_PROXY_EXPORT
+}
+
+namespace {
+
+const char* const kExportNames[] = {
+#define LOATHE_PROXY_EXPORT(i, name) name,
+#include "proxy_table.inc"
+#undef LOATHE_PROXY_EXPORT
+};
+
+// Anything the real DLL does not have lands here and fails politely.
+extern "C" uintptr_t loathe_proxy_missing()
+{
+    SetLastError(ERROR_PROC_NOT_FOUND);
+    return 0;
+}
+
+void bind_real()
+{
+    for (auto& p : loathe_proxy_table) p = reinterpret_cast<void*>(&loathe_proxy_missing);
+    wchar_t path[MAX_PATH];
+    UINT n = GetSystemDirectoryW(path, MAX_PATH);
+    if (n == 0 || n + 20 >= MAX_PATH) return;
+    wcscat_s(path, MAX_PATH, L"\\");
+    wcscat_s(path, MAX_PATH, LOATHE_PROXY_DLL);
+    HMODULE real = LoadLibraryW(path);
+    if (!real) return;
+    for (size_t i = 0; i < sizeof(kExportNames) / sizeof(kExportNames[0]); i++)
+        if (FARPROC f = GetProcAddress(real, kExportNames[i])) loathe_proxy_table[i] = reinterpret_cast<void*>(f);
+}
+
+void register_games()
+{
+    auto& m = loathe::detail::mod();
+    m.mod_name = LOATHE_MOD_NAME;
+    m.dashboard = LOATHE_HAS_DASHBOARD;
+    m.managed = LOATHE_HAS_MANAGED;
+#define LOATHE_GAME(idx, id, display, engine, exes) \
+    m.games.push_back({ id, display, engine, loathe::util::split(exes, '|') });
+#include "games_registry.inc"
+#undef LOATHE_GAME
+}
+
+// Which game is this? LOATHE_FORCE_GAME=<id> overrides the exe check (for testing).
+int pick_game()
+{
+    auto& games = loathe::detail::mod().games;
+    wchar_t force[128];
+    if (DWORD n = GetEnvironmentVariableW(L"LOATHE_FORCE_GAME", force, 128); n && n < 128) {
+        std::string id = loathe::util::narrow(force);
+        for (size_t i = 0; i < games.size(); i++)
+            if (games[i].id == id) return (int)i;
+    }
+    wchar_t exe[MAX_PATH];
+    DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return -1;
+    const wchar_t* name = wcsrchr(exe, L'\\');
+    std::string file = loathe::util::narrow(name ? name + 1 : exe);
+    for (size_t i = 0; i < games.size(); i++)
+        for (auto& e : games[i].exes)
+            if (loathe::util::iequals(e, file)) return (int)i;
+    return -1;
+}
+
+}
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved)
+{
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(module);
+        bind_real();
+        register_games();
+        auto& m = loathe::detail::mod();
+        m.game = pick_game();
+        // Unknown exe (launcher, crash reporter): just forward the exports.
+        if (m.game >= 0) loathe::detail::attach(module);
+    } else if (reason == DLL_PROCESS_DETACH) {
+        if (loathe::detail::mod().game >= 0) loathe::detail::detach(reserved != nullptr);
+    }
+    return TRUE;
+}

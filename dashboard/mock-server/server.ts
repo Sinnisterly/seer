@@ -1,0 +1,81 @@
+// Mock game server: same HTTP + WebSocket protocol as the DLL, backed by the mock
+// game. Lets you work on the dashboard, or try it, without Windows or a game.
+//   npm run build && npm run mock    then open the printed link
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { WebSocketServer, type WebSocket } from "ws";
+import { MockBackend } from "../src/mock/backend.ts";
+import type { Request } from "../src/protocol.ts";
+
+const port = Number(process.env.PORT ?? 7777);
+const token = process.env.LOATHE_TOKEN ?? randomBytes(16).toString("hex");
+const page = (() => {
+  try {
+    return readFileSync(new URL("../dist/index.html", import.meta.url));
+  } catch {
+    return null;
+  }
+})();
+
+const clients = new Set<WebSocket>();
+const backend = new MockBackend((event, data) => {
+  const msg = JSON.stringify({ event, data });
+  for (const c of clients) if (c.readyState === c.OPEN) c.send(msg);
+});
+
+const hostOk = (h = "") => /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(h);
+const originOk = (o?: string) => !o || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(o);
+const keyOf = (url = "") => new URL(url, "http://x").searchParams.get("t");
+
+const server = createServer((req, res) => {
+  const url = new URL(req.url ?? "/", "http://x");
+  if (req.method !== "GET") return void res.writeHead(405).end("Only GET is supported.");
+  if (!hostOk(req.headers.host)) return void res.writeHead(403).end("Wrong host.");
+  const ok = url.searchParams.get("t") === token;
+  if (url.pathname === "/health") return void res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ok }));
+  if (url.pathname === "/" || url.pathname === "/index.html") {
+    if (!ok) return void res.writeHead(403, { "Content-Type": "text/plain" }).end("This link needs its key.");
+    if (!page) return void res.writeHead(404).end("Run npm run build first.");
+    return void res
+      .writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": "default-src 'self' 'unsafe-inline' data: ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:",
+        "Cache-Control": "no-store",
+      })
+      .end(page);
+  }
+  res.writeHead(404).end("Not found.");
+});
+
+const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
+server.on("upgrade", (req, socket, head) => {
+  if (!hostOk(req.headers.host) || keyOf(req.url) !== token || !originOk(req.headers.origin) || new URL(req.url ?? "/", "http://x").pathname !== "/ws") {
+    socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+    return;
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    clients.add(ws);
+    ws.on("close", () => clients.delete(ws));
+    ws.on("message", (raw) => {
+      let r: Request;
+      try {
+        r = JSON.parse(String(raw));
+      } catch {
+        return;
+      }
+      ws.send(JSON.stringify(backend.handle(r)));
+    });
+  });
+});
+
+server.listen(port, "127.0.0.1", () => {
+  console.log(`Mock dashboard: http://127.0.0.1:${port}/?t=${token}`);
+});
+const stop = () => {
+  backend.stop();
+  server.close();
+  process.exit(0);
+};
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);

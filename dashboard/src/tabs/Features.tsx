@@ -1,0 +1,213 @@
+// Features: everything users saved from the Explorer. The same list shows in
+// game through the Self-found API, so changes here show there and back.
+import { useEffect, useRef, useState } from "react";
+import type { FeatureDef, FeatureView } from "../protocol";
+import { useEvent, useRequest, useStore } from "../lib/store";
+import { Dialog } from "../ui/Dialog";
+import { Icon } from "../ui/Icon";
+import { Empty, HotkeyInput, IconBtn, Switch } from "../ui/controls";
+import { Tip } from "../ui/Tooltip";
+import { useToast } from "../ui/Toast";
+
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const kindText: Record<string, string> = { freeze: "Freeze", set: "Set", scale: "Scale", clamp: "Clamp", patch: "Patch", call: "Call" };
+const kindTip: Record<string, string> = {
+  freeze: "Holds the value while on",
+  set: "Writes the value once",
+  scale: "Multiplies the starting value",
+  clamp: "Keeps the value between min and max",
+  patch: "Swaps code bytes while on",
+  call: "Calls a function once",
+};
+
+function describe(target: Record<string, unknown>): string {
+  if (target.engine === "unity") return target.binding ? `binding ${target.binding}` : `${target.ns ? target.ns + "." : ""}${target.class}.${target.field ?? target.property ?? target.method}`;
+  if (target.engine === "unreal") return `${target.class}.${target.property ?? target.function}`;
+  if (target.engine === "godot") return `${target.path} +${target.offset}`;
+  const offs = Array.isArray(target.offsets) ? ` -> [${(target.offsets as string[]).join(", ")}]` : "";
+  if (target.type === "module") return `${target.module}+${target.rva}${offs}`;
+  if (target.type === "target") return `${target.name}${offs}`;
+  return `${target.address}${offs}`;
+}
+
+function ValueSlider({ f, onCommit }: { f: FeatureView; onCommit: (v: number) => void }) {
+  const [v, setV] = useState(f.value);
+  const dragging = useRef(false);
+  useEffect(() => { if (!dragging.current) setV(f.value); }, [f.value]);
+  const commit = (x: number) => { dragging.current = false; if (x !== f.value) onCommit(x); };
+  return (
+    <div className="row" style={{ gap: 10 }}>
+      <input
+        type="range"
+        className="slider grow"
+        min={f.min}
+        max={f.max}
+        step={f.step || 1}
+        value={v}
+        aria-label={`${f.name} value`}
+        onPointerDown={() => (dragging.current = true)}
+        onChange={(e) => setV(Number(e.target.value))}
+        onPointerUp={() => commit(v)}
+        onKeyUp={() => commit(v)}
+        disabled={!f.available}
+      />
+      <input
+        className="input sm mono"
+        style={{ width: 84, textAlign: "right" }}
+        value={v}
+        aria-label={`${f.name} exact value`}
+        onChange={(e) => setV(Number(e.target.value) || 0)}
+        onKeyDown={(e) => e.key === "Enter" && commit(v)}
+        onBlur={() => commit(v)}
+        disabled={!f.available}
+      />
+    </div>
+  );
+}
+
+function EditDialog({ def, onClose }: { def: FeatureDef | null; onClose: () => void }) {
+  const { t } = useStore();
+  const toast = useToast();
+  const [form, setForm] = useState<FeatureDef | null>(def);
+  useEffect(() => setForm(def), [def]);
+  if (!form) return null;
+  const set = (patch: Partial<FeatureDef>) => setForm({ ...form, ...patch });
+  const hasValue = ["freeze", "set", "scale", "clamp"].includes(form.kind);
+  return (
+    <Dialog
+      open={!!def}
+      onClose={onClose}
+      title={<span className="row"><Icon name="edit" size={17} /> Edit feature</span>}
+      footer={
+        <>
+          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn primary" onClick={async () => {
+            try {
+              const { id, target, ...patch } = form;
+              void target;
+              await t.request("features.update", { id, patch });
+              toast("success", `Updated "${form.name}"`);
+              onClose();
+            } catch (e) { toast("error", "Could not update", errText(e)); }
+          }}><Icon name="save" size={14} /> Save</button>
+        </>
+      }
+    >
+      <div className="grid2">
+        <label className="field"><span>Name</span><input className="input" value={form.name} onChange={(e) => set({ name: e.target.value })} /></label>
+        <label className="field"><span>Group</span><input className="input" value={form.group ?? ""} onChange={(e) => set({ group: e.target.value })} /></label>
+      </div>
+      <label className="field"><span>Description (shown in menus)</span><input className="input" value={form.description ?? ""} onChange={(e) => set({ description: e.target.value })} /></label>
+      {hasValue && (
+        <div className="grid3">
+          <label className="field"><span>Min</span><input className="input mono" value={form.min ?? 0} onChange={(e) => set({ min: Number(e.target.value) })} /></label>
+          <label className="field"><span>Max</span><input className="input mono" value={form.max ?? 100} onChange={(e) => set({ max: Number(e.target.value) })} /></label>
+          <label className="field"><span>Step</span><input className="input mono" value={form.step ?? 1} onChange={(e) => set({ step: Number(e.target.value) })} /></label>
+        </div>
+      )}
+      {form.kind === "patch" && <label className="field"><span>Bytes</span><input className="input mono" value={form.bytes ?? ""} onChange={(e) => set({ bytes: e.target.value })} /></label>}
+      <div className="field"><span>Target</span><pre className="code">{JSON.stringify(form.target, null, 2)}</pre><small>To point it somewhere else, save a new feature from the Explorer.</small></div>
+    </Dialog>
+  );
+}
+
+export function Features({ goExplorer }: { goExplorer: () => void }) {
+  const { t } = useStore();
+  const toast = useToast();
+  const { data, reload } = useRequest<{ features: FeatureView[]; defs: FeatureDef[]; revision: number }>("features.list", {});
+  const [edit, setEdit] = useState<FeatureDef | null>(null);
+  const [confirm, setConfirm] = useState<FeatureView | null>(null);
+  useEvent("features", () => reload());
+
+  const run = async (op: string, args: Record<string, unknown>, fail: string) => {
+    try { await t.request(op, args); reload(); } catch (e) { toast("error", fail, errText(e)); }
+  };
+
+  if (!data) return <div className="page"><div className="feat-list">{Array.from({ length: 4 }, (_, i) => <div key={i} className="card skeleton" style={{ height: 150 }} />)}</div></div>;
+
+  const groups = new Map<string, FeatureView[]>();
+  for (const f of data.features) {
+    const g = f.group || "Other";
+    groups.set(g, [...(groups.get(g) ?? []), f]);
+  }
+  const defOf = (id: string) => data.defs.find((d) => d.id === id) ?? null;
+  const onCount = data.features.filter((f) => f.enabled).length;
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div className="grow">
+          <h1>Features</h1>
+          <p>Saved from the Explorer into mod_features.json. Your menus show these in their Self-found tab.</p>
+        </div>
+        <span className="badge">{onCount} on / {data.features.length}</span>
+        <button className="btn primary" onClick={goExplorer}><Icon name="plus" size={14} /> New from Explorer</button>
+      </div>
+      {data.features.length === 0 ? (
+        <div className="card">
+          <Empty icon="features" title="No features yet" action={<button className="btn primary" onClick={goExplorer}><Icon name="explorer" size={14} /> Open the Explorer</button>}>
+            Find a value in the Explorer, test it, then press the star to save it as a feature. It shows up here and in game.
+          </Empty>
+        </div>
+      ) : (
+        [...groups].map(([g, list]) => (
+          <section key={g} style={{ marginBottom: 18 }}>
+            <div className="section-title" style={{ margin: "0 2px 8px" }}>{g}</div>
+            <div className="feat-list">
+              {list.map((f) => {
+                const def = defOf(f.id);
+                return (
+                  <article key={f.id} className={`card feat ${f.enabled ? "on" : ""} ${f.available ? "" : "off-grid"}`}>
+                    <div className="row" style={{ alignItems: "flex-start" }}>
+                      <div className="grow" style={{ minWidth: 0 }}>
+                        <div className="row" style={{ gap: 8 }}>
+                          <span className="feat-name">{f.name}</span>
+                          <Tip content={kindTip[f.kind] ?? f.kind}><span className="badge" tabIndex={0}>{kindText[f.kind] ?? f.kind}</span></Tip>
+                        </div>
+                        {f.description && <div className="muted" style={{ fontSize: 12.5, marginTop: 2 }}>{f.description}</div>}
+                        {def && <div className="feat-target" style={{ marginTop: 4 }}>{describe(def.target)}</div>}
+                      </div>
+                      {f.isAction ? (
+                        <Tip content={f.available ? "Run it once" : f.reason}>
+                          <button className="btn sm primary" disabled={!f.available} onClick={() => run("features.trigger", { id: f.id }, `Could not run ${f.name}`)}><Icon name="play" size={11} /> Run</button>
+                        </Tip>
+                      ) : (
+                        <Tip content={f.available ? (f.enabled ? "Turn off" : "Turn on") : f.reason}>
+                          <span><Switch checked={f.enabled} disabled={!f.available} label={`${f.name} on`} onChange={(on) => run("features.toggle", { id: f.id, on }, `Could not switch ${f.name}`)} /></span>
+                        </Tip>
+                      )}
+                    </div>
+                    {!f.available && (
+                      <div className="banner error" style={{ margin: 0, padding: "7px 10px", fontSize: 12.5 }}><Icon name="alert" size={14} />{f.reason || "Its target could not be found."}</div>
+                    )}
+                    {f.hasValue && <ValueSlider f={f} onCommit={(v) => run("features.value", { id: f.id, value: v }, "Could not set the value")} />}
+                    <div className="row" style={{ gap: 6 }}>
+                      <HotkeyInput value={f.hotkey} onChange={(k) => run("features.hotkey", { id: f.id, hotkey: k }, "Could not set the hotkey")} />
+                      <span className="grow" />
+                      <IconBtn icon="edit" tip="Edit name, group, range" onClick={() => setEdit(def)} />
+                      <IconBtn icon="trash" tip="Delete this feature" danger onClick={() => setConfirm(f)} />
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        ))
+      )}
+      <EditDialog def={edit} onClose={() => setEdit(null)} />
+      <Dialog
+        open={!!confirm}
+        onClose={() => setConfirm(null)}
+        title="Delete feature?"
+        footer={
+          <>
+            <button className="btn" onClick={() => setConfirm(null)}>Keep it</button>
+            <button className="btn danger" onClick={async () => { if (confirm) await run("features.remove", { id: confirm.id }, "Could not delete"); setConfirm(null); }}><Icon name="trash" size={14} /> Delete</button>
+          </>
+        }
+      >
+        <p style={{ margin: 0 }}>"{confirm?.name}" is turned off and removed from mod_features.json. Menus drop it on their next frame.</p>
+      </Dialog>
+    </div>
+  );
+}

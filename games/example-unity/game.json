@@ -1,0 +1,6 @@
+{
+  "id": "example-unity",
+  "display": "Example Unity Game",
+  "engine": "unity",
+  "exes": ["ExampleUnityGame.exe"]
+}

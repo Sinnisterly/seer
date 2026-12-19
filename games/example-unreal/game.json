@@ -1,0 +1,6 @@
+{
+  "id": "example-unreal",
+  "display": "Example Unreal Engine 5 Game",
+  "engine": "ue5",
+  "exes": ["ExampleUnreal-Win64-Shipping.exe"]
+}

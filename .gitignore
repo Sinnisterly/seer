@@ -1,0 +1,12 @@
+build/
+out/
+dashboard/node_modules/
+dashboard/dist/
+*.log
+*.prev.log
+*.bak
+*.broken.*
+mod_offsets(*).json
+.vs/
+.vscode/
+CMakeUserPresets.json

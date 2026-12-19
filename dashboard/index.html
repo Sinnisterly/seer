@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <script>
+      // Only here to avoid a flash of the wrong theme or accent before the app loads.
+      try {
+        var t = localStorage.getItem("loathe.theme");
+        if (t === "light" || t === "dark") document.querySelector('meta[name="color-scheme"]').content = t;
+        var a = localStorage.getItem("loathe.accent");
+        if (a && /^#[0-9a-f]{6}$/i.test(a)) document.documentElement.style.setProperty("--user-accent", a);
+      } catch (e) {}
+    </script>
+    <meta name="referrer" content="no-referrer" />
+    <title>Loathe Dashboard</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23FE0F24'/%3E%3Cpath d='M10 7h4v14h8v4H10z' fill='white'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

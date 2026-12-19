@@ -1,0 +1,534 @@
+#include "server/api.hpp"
+#include "core/internal.hpp"
+#include "loathe/dashboard.hpp"
+#include "loathe/engine.hpp"
+#include "loathe/features.hpp"
+#include "loathe/files.hpp"
+#include "loathe/guard.hpp"
+#include "loathe/hook.hpp"
+#include "loathe/image.hpp"
+#include "loathe/log.hpp"
+#include "loathe/memory.hpp"
+#include "loathe/paths.hpp"
+#include "loathe/scan.hpp"
+#include "loathe/settings.hpp"
+#include "loathe/symbols.hpp"
+#include "loathe/targets.hpp"
+#include "loathe/util.hpp"
+
+#include <windows.h>
+
+#include <atomic>
+#include <format>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <regex>
+#include <stdexcept>
+#include <thread>
+
+namespace loathe::api {
+
+namespace {
+
+using Handler = std::function<json(const json&)>;
+
+struct Fail : std::runtime_error
+{
+    using std::runtime_error::runtime_error;
+};
+
+std::string arg_str(const json& a, const char* k)
+{
+    if (!a.contains(k) || !a[k].is_string()) throw Fail(std::format("missing \"{}\"", k));
+    return a[k].get<std::string>();
+}
+
+// ---------- address expressions ----------
+// "0x7FF61234", "Game.exe+0x1A0", "[Game.exe+0x1A0]+0x18", "target:Player.Health", "Player.Health"
+struct Expr
+{
+    std::string s;
+    size_t i = 0;
+
+    void ws() { while (i < s.size() && isspace((unsigned char)s[i])) i++; }
+
+    uintptr_t term()
+    {
+        ws();
+        if (i < s.size() && s[i] == '[') {
+            i++;
+            uintptr_t inner = expr();
+            ws();
+            if (i >= s.size() || s[i] != ']') throw Fail("missing ]");
+            i++;
+            auto p = mem::read_ptr(inner);
+            if (!p) throw Fail(std::format("could not read a pointer at {}", util::hex(inner)));
+            return *p;
+        }
+        size_t start = i;
+        while (i < s.size() && s[i] != '+' && s[i] != '-' && s[i] != ']' && !isspace((unsigned char)s[i])) i++;
+        std::string tok = s.substr(start, i - start);
+        if (tok.empty()) throw Fail("empty address");
+        if (tok.rfind("target:", 0) == 0) tok = tok.substr(7);
+        if (auto* t = targets::get(tok)) {
+            if (!t->address) throw Fail(std::format("target {} is {}", tok, targets::status_name(t->status)));
+            return t->address;
+        }
+        if (util::lower(tok).ends_with(".exe") || util::lower(tok).ends_with(".dll")) {
+            auto m = scan::module(tok);
+            if (!m) throw Fail(std::format("module {} is not loaded", tok));
+            return m->base;
+        }
+        auto v = util::parse_hex(tok);
+        if (!v) throw Fail(std::format("\"{}\" is not an address, module or target", tok));
+        return (uintptr_t)*v;
+    }
+
+    uintptr_t expr()
+    {
+        uintptr_t v = term();
+        while (true) {
+            ws();
+            if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
+                char op = s[i++];
+                uintptr_t r = term();
+                v = op == '+' ? v + r : v - r;
+            } else {
+                return v;
+            }
+        }
+    }
+};
+
+uintptr_t eval(const std::string& text)
+{
+    Expr e{ text };
+    uintptr_t v = e.expr();
+    e.ws();
+    if (e.i != e.s.size()) throw Fail("could not read the end of the address");
+    return v;
+}
+
+uintptr_t addr_arg(const json& a)
+{
+    if (a.contains("address") && a["address"].is_number_unsigned()) return a["address"].get<uintptr_t>();
+    return eval(a.contains("address") ? arg_str(a, "address") : arg_str(a, "expr"));
+}
+
+// ---------- JSON views ----------
+
+json target_json(const targets::Target& t)
+{
+    json j = { { "name", t.name }, { "section", t.section }, { "module", t.module.empty() ? paths::exe_name() : t.module },
+               { "status", targets::status_name(t.status) }, { "via", t.via }, { "reason", t.reason } };
+    if (t.address) {
+        j["address"] = util::hex(t.address);
+        j["rva"] = util::hex(t.rva);
+    }
+    if (t.seen) j["seen"] = util::hex(*t.seen);
+    json cs = json::array();
+    for (auto& c : t.candidates)
+        cs.push_back({ { "rva", util::hex(c.rva) }, { "address", util::hex(c.address) }, { "votes", c.votes }, { "sources", c.sources },
+                       { "verified", c.verified }, { "strong", c.strong }, { "note", c.note } });
+    j["candidates"] = cs;
+    if (!t.extra.is_null()) j["extra"] = t.extra;
+    return j;
+}
+
+json feature_views()
+{
+    json out = json::array();
+    for (auto& v : features::snapshot())
+        out.push_back({ { "id", v.id }, { "name", v.name }, { "description", v.description }, { "group", v.group }, { "kind", v.kind },
+                        { "valueType", v.value_type }, { "enabled", v.enabled }, { "available", v.available }, { "reason", v.reason },
+                        { "hasValue", v.has_value }, { "value", v.value }, { "min", v.min }, { "max", v.max }, { "step", v.step },
+                        { "hotkey", v.hotkey }, { "isAction", v.is_action } });
+    return out;
+}
+
+json settings_json()
+{
+    auto s = settings::get();
+    return { { "accent", s.accent }, { "theme", s.theme }, { "repairPolicy", s.repair_policy }, { "idleMinutes", s.idle_minutes },
+             { "keyDashboard", s.key_dashboard }, { "keyRepair", s.key_repair }, { "port", s.port } };
+}
+
+Engine* engine_arg(const json& a)
+{
+    std::string id = a.value("engine", "native");
+    Engine* e = engines::get(id);
+    if (!e) throw Fail(std::format("engine {} is not running in this game", id));
+    return e;
+}
+
+// ---------- watches ----------
+
+struct Watch
+{
+    int id;
+    std::string label, expr;
+    symbols::Type type;
+    json engine_ref;  // for engine values
+    json last;
+};
+std::mutex g_wmutex;
+std::vector<Watch> g_watches;
+int g_next_watch = 1;
+std::atomic<bool> g_wrun{ false };
+// Never destroyed: at process exit Windows has already killed this thread, and
+// destroying a joinable std::thread would call std::terminate.
+std::thread& g_wthread = *new std::thread;
+
+json read_watch(Watch& w)
+{
+    try {
+        if (!w.engine_ref.is_null()) {
+            if (auto* e = engines::get(w.engine_ref.value("engine", ""))) return e->read_ref(w.engine_ref);
+            return nullptr;
+        }
+        return symbols::read_value(eval(w.expr), w.type);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+void watch_loop()
+{
+    while (g_wrun) {
+        json values = json::array();
+        bool moved = false;
+        {
+            std::lock_guard lock(g_wmutex);
+            for (auto& w : g_watches) {
+                json v;
+                try {
+                    v = read_watch(w);  // a bad watch shows null, it never stops the loop
+                } catch (...) {
+                    v = nullptr;
+                }
+                if (v != w.last) moved = true;
+                w.last = v;
+                values.push_back({ { "id", w.id }, { "value", v } });
+            }
+        }
+        if (!values.empty()) {
+            detail::emit("watch", { { "t", GetTickCount64() }, { "values", values } });
+            if (moved) dashboard::touch();  // live game data counts as activity
+        }
+        for (int i = 0; i < 5 && g_wrun; i++) Sleep(50);
+    }
+}
+
+json watches_json()
+{
+    std::lock_guard lock(g_wmutex);
+    json out = json::array();
+    for (auto& w : g_watches)
+        out.push_back({ { "id", w.id }, { "label", w.label }, { "expr", w.expr }, { "type", symbols::type_name(w.type) },
+                        { "engineRef", w.engine_ref }, { "value", w.last } });
+    return out;
+}
+
+// ---------- handler table ----------
+
+std::map<std::string, Handler>& table()
+{
+    static std::map<std::string, Handler> t = [] {
+        std::map<std::string, Handler> h;
+
+        h["ping"] = [](const json&) { return json{ { "pong", true } }; };
+
+        h["hello"] = [](const json&) {
+            auto* g = current_game();
+            json engines_list = json::array();
+            for (auto* e : engines::all()) engines_list.push_back({ { "id", e->id() }, { "label", e->label() }, { "ready", e->ready() }, { "info", e->info() } });
+            return json{ { "sdk", LOATHE_SDK_VERSION_STR }, { "mod", detail::mod().mod_name },
+                         { "game", g ? json{ { "id", g->id }, { "display", g->display }, { "engine", g->engine } } : json(nullptr) },
+                         { "exe", paths::exe_name() }, { "build", detail::game_build() }, { "arch", LOATHE_ARCH_NAME },
+                         { "pid", GetCurrentProcessId() }, { "hooks", hooks::backend() }, { "engines", engines_list },
+                         { "settings", settings_json() }, { "unsaved", targets::unsaved() }, { "mock", false },
+                         { "dataDir", util::narrow(paths::data_dir().wstring()) } };
+        };
+
+        h["settings.get"] = [](const json&) { return settings_json(); };
+        h["settings.set"] = [](const json& a) {
+            auto s = settings::get();
+            if (a.contains("accent")) {
+                std::string c = a["accent"].get<std::string>();
+                if (!std::regex_match(c, std::regex("^#[0-9A-Fa-f]{6}$"))) throw Fail("accent must look like #FE0F24");
+                s.accent = c;
+            }
+            if (a.contains("theme")) {
+                std::string t = a["theme"].get<std::string>();
+                if (t != "dark" && t != "light") throw Fail("theme must be dark or light");
+                s.theme = t;
+            }
+            settings::update(s);
+            if (a.contains("repairPolicy")) targets::set_policy(a["repairPolicy"] == "ask" ? targets::Policy::Ask : targets::Policy::Auto);
+            return settings_json();
+        };
+
+        h["logs.tail"] = [](const json& a) {
+            json out = json::array();
+            for (auto& e : log::recent(a.value("after", 0ull), a.value("max", 500)))
+                out.push_back({ { "seq", e.seq }, { "time", e.time }, { "level", log::level_name(e.level) }, { "tag", e.tag }, { "text", e.text } });
+            return out;
+        };
+
+        h["modules"] = [](const json&) {
+            json out = json::array();
+            for (auto& m : scan::modules()) out.push_back({ { "name", m.name }, { "base", util::hex(m.base) }, { "size", util::hex(m.size) } });
+            return out;
+        };
+
+        h["targets.list"] = [](const json&) {
+            json out = json::array();
+            for (auto& t : targets::list()) out.push_back(target_json(t));
+            return json{ { "targets", out }, { "unsaved", targets::unsaved() }, { "policy", targets::policy() == targets::Policy::Ask ? "ask" : "auto" },
+                         { "revision", targets::revision() } };
+        };
+        h["targets.rescan"] = [](const json& a) { targets::rescan(a.value("name", "")); return json{ { "ok", true } }; };
+        h["targets.approve"] = [](const json& a) {
+            auto rva = util::parse_hex(arg_str(a, "rva"));
+            if (!rva || !targets::approve(arg_str(a, "name"), (uint32_t)*rva)) throw Fail("that candidate is not on the list");
+            return json{ { "ok", true } };
+        };
+        h["targets.save"] = [](const json&) {
+            if (!targets::save()) throw Fail("could not write mod_offsets.json");
+            return json{ { "path", util::narrow(paths::file("mod_offsets.json").wstring()) } };
+        };
+        h["targets.dump"] = [](const json& a) {
+            auto p = targets::dump(a.value("reason", "dashboard"));
+            auto text = files::read(p);
+            return json{ { "path", util::narrow(p.wstring()) }, { "doc", text ? json::parse(*text, nullptr, false) : json(nullptr) } };
+        };
+        h["offsets.get"] = [](const json&) { return targets::document(); };
+        // The file as it is on disk, before this session's repairs.
+        h["offsets.file"] = [](const json&) {
+            auto path = paths::file("mod_offsets.json");
+            auto text = files::read(path);
+            json doc = text ? json::parse(*text, nullptr, false, true) : json(nullptr);
+            return json{ { "exists", text.has_value() }, { "path", util::narrow(path.wstring()) }, { "doc", doc.is_discarded() ? json(nullptr) : doc } };
+        };
+        h["offsets.pin"] = [](const json& a) {
+            if (!targets::pin(arg_str(a, "section"), arg_str(a, "name"), a.value("entry", json::object()))) throw Fail("could not pin that entry");
+            return json{ { "ok", true } };
+        };
+
+        h["engines"] = [](const json&) {
+            json out = json::array();
+            for (auto* e : engines::all()) out.push_back({ { "id", e->id() }, { "label", e->label() }, { "ready", e->ready() }, { "info", e->info() } });
+            return out;
+        };
+        h["explorer.tree"] = [](const json& a) { return engine_arg(a)->tree(a); };
+        h["explorer.inspect"] = [](const json& a) { return engine_arg(a)->inspect(a); };
+        h["explorer.set"] = [](const json& a) { return engine_arg(a)->set(a); };
+        h["explorer.invoke"] = [](const json& a) { return engine_arg(a)->invoke(a); };
+        h["explorer.classes"] = [](const json& a) { return engine_arg(a)->classes(a); };
+        h["explorer.class"] = [](const json& a) { return engine_arg(a)->class_info(a); };
+
+        h["mem.resolve"] = [](const json& a) { return json{ { "address", util::hex(addr_arg(a)) } }; };
+        h["mem.read"] = [](const json& a) {
+            uintptr_t at = addr_arg(a);
+            size_t n = std::min<size_t>(a.value("size", 256), 4096);
+            std::vector<uint8_t> buf(n);
+            json readable = json::array();
+            // Read in 16 byte rows so one bad page does not hide the rest.
+            std::string hex;
+            for (size_t i = 0; i < n; i += 16) {
+                size_t len = std::min<size_t>(16, n - i);
+                bool ok = mem::read(at + i, buf.data() + i, len);
+                readable.push_back(ok);
+            }
+            json info = nullptr;
+            for (auto& m : scan::modules())
+                if (at >= m.base && at < m.base + m.size) info = { { "module", m.name }, { "rva", util::hex(at - m.base) } };
+            return json{ { "address", util::hex(at) }, { "bytes", util::hex_bytes(buf.data(), n) }, { "rows", readable }, { "where", info } };
+        };
+        h["mem.write"] = [](const json& a) {
+            uintptr_t at = addr_arg(a);
+            auto t = symbols::type_from(a.value("type", "bytes"));
+            if (!t) throw Fail("unknown type");
+            if (!symbols::write_value(at, *t, a["value"])) throw Fail("write failed (bad address or value)");
+            log::info("Explorer", "Wrote {} at {}", a["value"].dump(), util::hex(at));
+            return json{ { "ok", true } };
+        };
+        h["mem.value"] = [](const json& a) {
+            uintptr_t at = addr_arg(a);
+            json out = json::object();
+            for (const char* n : { "int8", "uint8", "int16", "int32", "uint32", "int64", "float", "double", "bool", "ptr" })
+                out[n] = symbols::read_value(at, *symbols::type_from(n));
+            out["string"] = symbols::read_value(at, symbols::Type::CStr, 64);
+            out["wstring"] = symbols::read_value(at, symbols::Type::WStr, 64);
+            return out;
+        };
+        h["chain.resolve"] = [](const json& a) {
+            uintptr_t base = eval(arg_str(a, "base"));
+            std::vector<int64_t> offs;
+            for (auto& o : a.value("offsets", json::array())) offs.push_back((int64_t)util::parse_hex(o.get<std::string>()).value_or(0));
+            std::vector<uintptr_t> steps;
+            auto r = mem::chain(base, offs, &steps);
+            json js = json::array();
+            for (auto s : steps) {
+                auto v = mem::read_ptr(s);
+                js.push_back({ { "address", util::hex(s) }, { "value", v ? json(util::hex(*v)) : json(nullptr) } });
+            }
+            return json{ { "steps", js }, { "address", r ? json(util::hex(*r)) : json(nullptr) },
+                         { "error", r ? json(nullptr) : json("a pointer in the chain is null or unreadable") } };
+        };
+        h["func.call"] = [](const json& a) {
+            uintptr_t at = addr_arg(a);
+            json args = a.value("args", json::array());
+            if (args.size() > 6) throw Fail("at most 6 arguments");
+            uintptr_t v[6] = {};
+            for (size_t i = 0; i < args.size(); i++) {
+                const json& x = args[i];
+                if (x.is_number_integer()) v[i] = (uintptr_t)x.get<int64_t>();
+                else if (x.is_boolean()) v[i] = x.get<bool>();
+                else if (x.is_string()) v[i] = eval(x.get<std::string>());
+            }
+            using Fn = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+            uintptr_t result = 0;
+            auto fn = reinterpret_cast<Fn>(at);
+            log::info("Explorer", "Calling {} with {} args", util::hex(at), args.size());
+            auto g = guarded([&] { result = fn(v[0], v[1], v[2], v[3], v[4], v[5]); });
+            if (!g.ok) throw Fail("the call crashed (" + exception_name(g.code) + "). It was caught, the game is fine.");
+            return json{ { "result", util::hex(result) }, { "resultInt", (int64_t)result } };
+        };
+        h["disasm"] = [](const json& a) {
+            uintptr_t at = addr_arg(a);
+            auto m = [&]() -> std::optional<scan::Module> {
+                for (auto& x : scan::modules()) if (at >= x.base && at < x.base + x.size) return x;
+                return std::nullopt;
+            }();
+            if (!m) throw Fail("address is not inside a module");
+            auto img = Image::open(*m);
+            json out = json::array();
+            for (auto& i : img->decode_range(at, at + 512, a.value("count", 24)))
+                out.push_back({ { "address", util::hex(i.addr) }, { "text", i.text }, { "len", i.len } });
+            return out;
+        };
+
+        h["struct.list"] = [](const json&) {
+            json out = json::array();
+            for (auto& n : symbols::names()) {
+                auto* s = symbols::find(n);
+                json f = json::array();
+                for (auto& x : s->fields) f.push_back({ { "name", x.name }, { "offset", util::hex(x.offset) }, { "type", symbols::type_name(x.type) } });
+                out.push_back({ { "name", n }, { "size", s->size }, { "fields", f } });
+            }
+            return out;
+        };
+        h["struct.view"] = [](const json& a) {
+            uintptr_t at = addr_arg(a);
+            auto* s = symbols::find(arg_str(a, "struct"));
+            if (!s) throw Fail("no struct with that name");
+            json rows = json::array();
+            for (auto& f : s->fields)
+                rows.push_back({ { "name", f.name }, { "offset", util::hex(f.offset) }, { "type", symbols::type_name(f.type) },
+                                 { "address", util::hex(at + f.offset) }, { "value", symbols::read_value(at + f.offset, f.type, f.size) } });
+            return json{ { "address", util::hex(at) }, { "rows", rows } };
+        };
+
+        h["watches.list"] = [](const json&) { return watches_json(); };
+        h["watches.add"] = [](const json& a) {
+            Watch w;
+            w.label = a.value("label", "");
+            w.expr = a.value("expr", "");
+            w.type = symbols::type_from(a.value("type", "float")).value_or(symbols::Type::F32);
+            if (a.contains("engineRef") && a["engineRef"].is_object()) w.engine_ref = a["engineRef"];
+            else eval(w.expr);  // reject bad expressions now
+            if (w.label.empty()) w.label = w.expr;
+            std::lock_guard lock(g_wmutex);
+            w.id = g_next_watch++;
+            g_watches.push_back(w);
+            return json{ { "id", w.id } };
+        };
+        h["watches.remove"] = [](const json& a) {
+            std::lock_guard lock(g_wmutex);
+            int id = a.value("id", 0);
+            std::erase_if(g_watches, [&](auto& w) { return w.id == id; });
+            return json{ { "ok", true } };
+        };
+
+        h["hooks.list"] = [](const json&) {
+            json out = json::array();
+            for (auto& i : hooks::list()) out.push_back({ { "name", i.name }, { "target", util::hex(i.target) }, { "enabled", i.enabled }, { "error", i.error } });
+            return json{ { "backend", hooks::backend() }, { "hooks", out } };
+        };
+        h["hooks.toggle"] = [](const json& a) {
+            if (!hooks::enable(arg_str(a, "name"), a.value("on", true))) throw Fail("could not switch that hook");
+            return json{ { "ok", true } };
+        };
+
+        h["features.list"] = [](const json&) { return json{ { "features", feature_views() }, { "defs", features::list_json() }, { "revision", features::revision() } }; };
+        h["features.add"] = [](const json& a) { return features::add(a.value("feature", json::object())); };
+        h["features.update"] = [](const json& a) { return features::update(arg_str(a, "id"), a.value("patch", json::object())); };
+        h["features.remove"] = [](const json& a) { return json{ { "ok", features::remove(arg_str(a, "id")) } }; };
+        h["features.toggle"] = [](const json& a) {
+            if (!features::set_enabled(arg_str(a, "id"), a.value("on", true))) throw Fail("it could not be switched, see the log");
+            return json{ { "ok", true } };
+        };
+        h["features.value"] = [](const json& a) { return json{ { "ok", features::set_value(arg_str(a, "id"), a.value("value", 0.0)) } }; };
+        h["features.hotkey"] = [](const json& a) {
+            if (!features::set_hotkey(arg_str(a, "id"), a.value("hotkey", ""))) throw Fail("that key is not valid. Try F5 or Ctrl+Shift+G.");
+            return json{ { "ok", true } };
+        };
+        h["features.trigger"] = [](const json& a) {
+            if (!features::trigger(arg_str(a, "id"))) throw Fail("it did not run, see the log");
+            return json{ { "ok", true } };
+        };
+        return h;
+    }();
+    return t;
+}
+
+}
+
+json handle(const json& req)
+{
+    json res = json::object();
+    try {
+        if (!req.is_object()) throw Fail("a request must be a JSON object");
+        res["id"] = req.contains("id") ? req["id"] : json(nullptr);
+        std::string op = req.contains("op") && req["op"].is_string() ? req["op"].get<std::string>() : "";
+        auto& t = table();
+        auto it = t.find(op);
+        if (it == t.end()) throw Fail("unknown request " + op);
+        json args = req.contains("args") && req["args"].is_object() ? req["args"] : json::object();
+        res["result"] = it->second(args);
+        res["ok"] = true;
+    } catch (const std::exception& e) {
+        res.erase("result");
+        res["ok"] = false;
+        res["error"] = e.what();
+    } catch (...) {
+        res.erase("result");
+        res["ok"] = false;
+        res["error"] = "request failed";
+    }
+    return res;
+}
+
+void start_watches()
+{
+    if (g_wrun.exchange(true)) return;
+    g_wthread = std::thread(watch_loop);
+    // Stream log lines to the dashboard.
+    log::set_sink([](const log::Entry& e) {
+        detail::emit("log", { { "seq", e.seq }, { "time", e.time }, { "level", log::level_name(e.level) }, { "tag", e.tag }, { "text", e.text } });
+    });
+}
+
+void stop_watches()
+{
+    log::set_sink(nullptr);
+    if (!g_wrun.exchange(false)) return;
+    if (g_wthread.joinable()) {
+        if (detail::shutting_down()) g_wthread.detach();
+        else g_wthread.join();
+    }
+}
+
+}

@@ -1,0 +1,32 @@
+{
+  "name": "loathe-dashboard",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Web dashboard embedded in the loathe-boilerplate proxy DLL",
+  "license": "GPL-3.0-only",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "build:embed": "npm run build && node scripts/embed.mjs",
+    "mock": "tsx mock-server/server.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@tanstack/react-virtual": "3.15.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@types/ws": "8.18.2",
+    "@vitejs/plugin-react": "6.3.1",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "vite": "8.4.4",
+    "vite-plugin-singlefile": "2.3.4",
+    "ws": "8.23.4"
+  }
+}

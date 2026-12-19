@@ -1,0 +1,91 @@
+// Builds feature targets and offset pins from what the user is looking at.
+import type { EngineId, Inspection, Json, Member } from "../protocol";
+
+export interface Picked {
+  engine: EngineId;
+  label: string;           // shown in dialogs, e.g. "PlayerHealth.currentHealth"
+  ref: Record<string, Json>;
+  valueType: string;       // float, int32, bool, ...
+  value?: Json;
+  isMethod?: boolean;
+  bytes?: string;          // default bytes for a patch feature
+  pin?: { section: string; name: string; entry: Record<string, Json> };
+}
+
+const unityType: Record<string, string> = { Single: "float", Double: "double", Int32: "int32", UInt32: "uint32", Int64: "int64", Int16: "int16", Byte: "uint8", Boolean: "bool", float: "float", int32: "int32", bool: "bool" };
+const ueType: Record<string, string> = { FloatProperty: "float", DoubleProperty: "double", IntProperty: "int32", UInt32Property: "uint32", Int64Property: "int64", ByteProperty: "uint8", BoolProperty: "bool", Int16Property: "int16" };
+
+export function valueTypeOf(engine: EngineId, type: string) {
+  if (engine === "unity") return unityType[type] ?? "float";
+  if (engine === "unreal") return ueType[type] ?? "float";
+  return ["float", "double", "int32", "uint32", "int64", "int16", "int8", "uint8", "bool"].includes(type) ? type : "float";
+}
+
+export function pickMember(engine: EngineId, insp: Inspection, m: Member): Picked | null {
+  if (engine === "unity") {
+    const full = insp.type.includes(".") || insp.type === insp.type.trim() ? insp.type : insp.type;
+    const dot = full.lastIndexOf(".");
+    const cls = dot > 0 ? full.slice(dot + 1) : full;
+    const ns = dot > 0 ? full.slice(0, dot) : "";
+    if (cls === "GameObject" || cls === "class") return null;
+    const kind = m.kind === "method" ? "method" : m.property ? "property" : "field";
+    const entry: Record<string, Json> = { ns, class: cls, [kind]: m.name };
+    if (kind !== "method") entry.type = m.type;
+    if (kind === "method") entry.params = Array.isArray(m.params) ? m.params.length : 0;
+    return {
+      engine, label: `${cls}.${m.name}`, ref: { engine: "unity", ...entry, instance: m.static ? "static" : "first" },
+      valueType: valueTypeOf(engine, m.type), value: m.value, isMethod: kind === "method",
+      pin: { section: "unity", name: `${cls}.${m.name}`, entry },
+    };
+  }
+  if (engine === "unreal") {
+    if (m.kind === "method") return { engine, label: `${insp.type}.${m.name}`, ref: { engine: "unreal", class: insp.type, function: m.name }, valueType: "float", isMethod: true };
+    if (!m.offset) return null;
+    const entry: Record<string, Json> = { class: insp.type, property: m.name, type: m.type };
+    return { engine, label: `${insp.type}.${m.name}`, ref: { engine: "unreal", class: insp.type, property: m.name }, valueType: valueTypeOf(engine, m.type), value: m.value, pin: { section: "unreal.bindings", name: `${insp.type}.${m.name}`, entry } };
+  }
+  if (engine === "godot") {
+    const path = insp.sections.flatMap((s) => s.members).find((x) => x.name === "path")?.value;
+    if (!m.offset || typeof path !== "string") return null;
+    return { engine, label: `${path} @ ${m.offset}`, ref: { engine: "godot", path, offset: m.offset, type: m.type === "raw" ? "float" : m.type }, valueType: m.type === "raw" ? "float" : valueTypeOf(engine, m.type), value: m.value };
+  }
+  return null;
+}
+
+// "[[Game.exe+0xC030]+0x8]+0x10" -> {type:"module", module, rva, offsets:["0x8","0x10"]}
+export function refFromExpr(expr: string): Record<string, Json> | null {
+  const s = expr.replace(/\s+/g, "");
+  let depth = 0;
+  while (s[depth] === "[") depth++;
+  const m = s.slice(depth).match(/^([^\]+]+\.(?:exe|dll))(?:\+(0x[0-9a-f]+|[0-9a-f]+))?/i);
+  const t = s.slice(depth).match(/^(?:target:)?([A-Za-z_][\w.]*)(?![\w.]*\.(?:exe|dll))/i);
+  let rest: string;
+  let base: Record<string, Json>;
+  if (m) {
+    base = { type: "module", module: m[1], rva: m[2] ? (m[2].startsWith("0x") ? m[2] : "0x" + m[2]) : "0x0" };
+    rest = s.slice(depth + m[0].length);
+  } else if (t && !/^(0x)?[0-9a-f]+$/i.test(t[1])) {
+    base = { type: "target", name: t[1] };
+    rest = s.slice(depth + t[0].length);
+  } else {
+    const h = s.match(/^(0x[0-9a-f]+)(?:\+(0x[0-9a-f]+))?$/i);
+    return h ? { type: "address", address: "0x" + (parseInt(h[1], 16) + (h[2] ? parseInt(h[2], 16) : 0)).toString(16).toUpperCase() } : null;
+  }
+  const offsets: string[] = [];
+  for (let i = 0; i < depth; i++) {
+    const r = rest.match(/^\](?:\+(0x[0-9a-f]+|\d+))?/i);
+    if (!r) return null;
+    offsets.push(r[1] ?? "0x0");
+    rest = rest.slice(r[0].length);
+  }
+  if (rest) {
+    // A trailing "+0x10" adds to the last offset, or to the rva with no chain.
+    const tail = rest.match(/^\+(0x[0-9a-f]+)$/i);
+    if (!tail) return null;
+    const add = parseInt(tail[1], 16);
+    if (offsets.length) offsets[offsets.length - 1] = "0x" + (parseInt(offsets[offsets.length - 1], 16) + add).toString(16).toUpperCase();
+    else if (base.type === "module") base.rva = "0x" + (parseInt(String(base.rva), 16) + add).toString(16).toUpperCase();
+    else return null;
+  }
+  return offsets.length ? { ...base, offsets } : base;
+}

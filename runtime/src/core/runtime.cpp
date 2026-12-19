@@ -1,0 +1,144 @@
+// The worker thread: everything that must not run under the loader lock.
+#include "core/internal.hpp"
+#include "features/hotkey.hpp"
+#include "loathe/dashboard.hpp"
+#include "loathe/engine.hpp"
+#include "loathe/features.hpp"
+#include "loathe/guard.hpp"
+#include "loathe/hook.hpp"
+#include "loathe/log.hpp"
+#include "loathe/paths.hpp"
+#include "loathe/settings.hpp"
+#include "loathe/targets.hpp"
+#include "loathe/util.hpp"
+
+#include <windows.h>
+
+#include <atomic>
+#include <filesystem>
+
+namespace loathe::detail {
+
+namespace {
+std::atomic<bool> g_stop{ false };
+std::atomic<bool> g_exiting{ false };
+HANDLE g_worker = nullptr;
+LPTOP_LEVEL_EXCEPTION_FILTER g_prev_filter = nullptr;
+
+LONG WINAPI on_crash(EXCEPTION_POINTERS* ep)
+{
+    // The game is going down. Close the dashboard port first so nothing is left listening.
+    static std::atomic<bool> once{ false };
+    if (!once.exchange(true)) {
+        g_exiting = true;
+        log::error("Runtime", "The game crashed ({}). Closing the dashboard.", exception_name(ep->ExceptionRecord->ExceptionCode));
+        dashboard::stop();
+        log::shutdown();
+    }
+    return g_prev_filter ? g_prev_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
+}
+
+void on_exit() { detach(true); }
+
+void worker_tick(hotkey::Watch&, hotkey::Watch&, const hotkey::Key&, const hotkey::Key&, const std::filesystem::path&, bool&);
+
+DWORD WINAPI worker(LPVOID)
+{
+    auto& m = mod();
+    const GameInfo* g = current_game();
+    settings::load();
+    auto s = settings::get();
+    log::set_level(log::level_from(s.log_level));
+    log::init(paths::file("loathe.log").wstring(), s.console);
+    log::info("Runtime", "{} on loathe-boilerplate {} ({})", m.mod_name, LOATHE_SDK_VERSION_STR, LOATHE_ARCH_NAME);
+    log::info("Runtime", "Game: {} ({}), exe {}, build {}", g ? g->display : "unknown", g ? g->engine : "?", paths::exe_name(), game_build());
+    log::info("Runtime", "Files go in {}", util::narrow(paths::data_dir().wstring()));
+
+    guard_init();
+    g_prev_filter = SetUnhandledExceptionFilter(on_crash);
+    atexit(on_exit);
+
+    try {
+        engines::start();
+        targets::load();
+        targets::resolve_all();
+        features::load();
+        features::start();
+        if (g) run_ready(g->id);
+        if (s.dashboard) dashboard::start();
+    } catch (const std::exception& e) {
+        log::error("Runtime", "Start up failed: {}", e.what());
+    } catch (...) {
+        log::error("Runtime", "Start up failed. The game keeps running without the mod's extras.");
+    }
+
+    hotkey::Watch open_key, repair_key;
+    auto k_open = hotkey::parse(s.key_dashboard);
+    auto k_repair = hotkey::parse(s.key_repair);
+    auto flag = paths::file("mod_repair.flag");
+    bool env_repair = GetEnvironmentVariableW(L"LOATHE_REPAIR", nullptr, 0) > 0;
+    while (!g_stop) {
+        try {
+            worker_tick(open_key, repair_key, k_open, k_repair, flag, env_repair);
+        } catch (const std::exception& e) {
+            log::warn("Runtime", "{}", e.what());
+        } catch (...) {
+            log::warn("Runtime", "a hotkey action failed");
+        }
+        Sleep(50);
+    }
+    return 0;
+}
+
+void worker_tick(hotkey::Watch& open_key, hotkey::Watch& repair_key, const hotkey::Key& k_open, const hotkey::Key& k_repair,
+                 const std::filesystem::path& flag, bool& env_repair)
+{
+    {
+        if (open_key.pressed(k_open)) dashboard::open();
+        bool want_repair = repair_key.pressed(k_repair) || env_repair;
+        std::error_code ec;
+        if (std::filesystem::exists(flag, ec)) {
+            std::filesystem::remove(flag, ec);
+            want_repair = true;
+        }
+        if (want_repair) {
+            env_repair = false;
+            log::info("Runtime", "Repair requested: rescanning every target");
+            targets::rescan("");
+            targets::dump("requested");
+        }
+    }
+}
+}
+
+bool shutting_down() { return g_exiting; }
+
+void attach(void* self)
+{
+    auto* g = current_game();
+    paths::init(self, g ? g->id : "");
+    // Never start the mod twice in one process (two copies of the DLL, or a reload).
+    wchar_t name[64];
+    wsprintfW(name, L"Local\\loathe.boot.%lu", GetCurrentProcessId());
+    HANDLE once = CreateMutexW(nullptr, FALSE, name);
+    if (once && GetLastError() == ERROR_ALREADY_EXISTS) return;
+    g_worker = CreateThread(nullptr, 0, worker, nullptr, 0, nullptr);
+}
+
+void detach(bool process_exit)
+{
+    static std::atomic<bool> once{ false };
+    if (once.exchange(true)) return;
+    g_exiting = process_exit;
+    g_stop = true;
+    dashboard::stop();
+    if (!process_exit) {
+        features::stop();
+        hooks::remove_all();
+        engines::stop();
+        if (auto* g = current_game()) run_shutdown(g->id);
+    }
+    log::shutdown();
+}
+
+}

@@ -1,0 +1,26 @@
+# The runtime is an object library so every mod DLL gets all of it, DllMain
+# helpers and static registrations included.
+file(GLOB_RECURSE _src CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
+list(FILTER _src EXCLUDE REGEX "/src/mod/")
+
+add_library(loathe_runtime OBJECT ${_src})
+add_library(loathe::runtime ALIAS loathe_runtime)
+target_include_directories(loathe_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(loathe_runtime PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS
+  LOATHE_SDK_VERSION_STR="${LOATHE_SDK_VERSION}")
+target_link_libraries(loathe_runtime PUBLIC nlohmann_json::nlohmann_json Zydis ws2_32 shlwapi shell32 ole32 psapi bcrypt)
+set_target_properties(loathe_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(LOATHE_HOOK_BACKEND STREQUAL "safetyhook")
+  target_link_libraries(loathe_runtime PUBLIC safetyhook::safetyhook)
+  target_compile_definitions(loathe_runtime PUBLIC LOATHE_HOOKS_SAFETYHOOK=1)
+else()
+  target_link_libraries(loathe_runtime PUBLIC loathe_minhook)
+  target_compile_definitions(loathe_runtime PUBLIC LOATHE_HOOKS_MINHOOK=1)
+endif()
+
+if(MSVC)
+  target_compile_options(loathe_runtime PUBLIC /utf-8 /W4 /permissive- /Zi /EHsc)
+else()
+  target_compile_options(loathe_runtime PUBLIC -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-cast-function-type)
+endif()

@@ -1,0 +1,746 @@
+// Unreal explorer for UE3, UE4 and UE5. Finds GObjects and GNames (anchors from the
+// "unreal" section of mod_offsets.json first, a data scan second), then walks
+// objects, classes and reflected properties. Every offset can be overridden in
+// "unreal.offsets" because studios change engine structs.
+#include "engines/common.hpp"
+#include "engines/factories.hpp"
+#include "loathe/game.hpp"
+#include "loathe/guard.hpp"
+#include "loathe/image.hpp"
+#include "loathe/log.hpp"
+#include "loathe/scan.hpp"
+#include "loathe/targets.hpp"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <chrono>
+#include <mutex>
+#include <stdexcept>
+#include <unordered_map>
+
+namespace loathe::engines {
+
+namespace {
+
+constexpr size_t P = sizeof(void*);
+
+enum class Names { Pool, Chunked, Array };      // FNamePool (4.23+), TNameEntryArray (4.x), UE3 TArray
+enum class Objects { Chunked, Flat, Array };    // FChunkedFixedUObjectArray, TUObjectArray, UE3 TArray
+enum class Props { FField, UProperty };         // 4.25+ FProperty, older UProperty
+
+struct Layout
+{
+    std::string name = "ue5";
+    Names names = Names::Pool;
+    Objects objects = Objects::Chunked;
+    Props props = Props::FField;
+    // UObject
+    int64_t index = 0x0C, cls = 0x10, oname = 0x18, outer = 0x20;
+    // Object array
+    int64_t objobjects = 0x10, item_size = 0x18, chunk = 64 * 1024;
+    // Names
+    int64_t pool_blocks = 0x10, name_stride = 2, entry_name = 0x10, names_chunk = 16384;
+    // UStruct / UField
+    int64_t super = 0x40, children = 0x48, child_props = 0x50, props_size = 0x58, field_next = 0x28;
+    // FField
+    int64_t ff_class = 0x08, ff_next = 0x20, ff_name = 0x28;
+    // Property
+    int64_t array_dim = 0x38, elem_size = 0x3C, offset = 0x4C, bool_bytes = 0x78, obj_class = 0x78;
+    int64_t process_event = -1;  // vtable index, -1 means invoke is off
+};
+
+Layout layout_for(const std::string& id)
+{
+    Layout l;
+    l.name = id;
+    if (id == "ue3") {
+        l.names = Names::Array;
+        l.objects = Objects::Array;
+        l.props = Props::UProperty;
+        if (P == 4) l.index = 0x04, l.outer = 0x28, l.oname = 0x2C, l.cls = 0x34, l.entry_name = 0x10;
+        else l.index = 0x08, l.outer = 0x40, l.oname = 0x48, l.cls = 0x50, l.entry_name = 0x10;
+        l.field_next = P == 4 ? 0x3C : 0x60;
+        l.super = P == 4 ? 0x44 : 0x70;
+        l.children = P == 4 ? 0x48 : 0x78;
+        l.props_size = P == 4 ? 0x4C : 0x80;
+        l.array_dim = P == 4 ? 0x40 : 0x68;
+        l.elem_size = l.array_dim + 4;
+        l.offset = P == 4 ? 0x60 : 0x90;
+    } else if (id == "ue4" || id == "ue4.20") {  // 4.20 to 4.22
+        l.names = Names::Chunked;
+        l.props = Props::UProperty;
+        l.super = 0x40, l.children = 0x48, l.props_size = 0x50, l.field_next = 0x28;
+        l.array_dim = 0x30, l.elem_size = 0x34, l.offset = 0x44, l.bool_bytes = 0x70, l.obj_class = 0x70;
+    } else if (id == "ue4.23") {  // 4.23 and 4.24
+        l.props = Props::UProperty;
+        l.super = 0x40, l.children = 0x48, l.props_size = 0x50, l.field_next = 0x28;
+        l.array_dim = 0x30, l.elem_size = 0x34, l.offset = 0x44, l.bool_bytes = 0x70, l.obj_class = 0x70;
+    } else if (id == "ue4.25" || id == "ue4.26" || id == "ue4.27") {
+        l.super = 0x40, l.children = 0x48, l.child_props = 0x50, l.props_size = 0x58;
+        l.ff_class = 0x08, l.ff_next = 0x20, l.ff_name = 0x28;
+        l.array_dim = 0x38, l.elem_size = 0x3C, l.offset = 0x4C;
+    }
+    return l;
+}
+
+void apply_overrides(Layout& l, const json& o)
+{
+    if (!o.is_object()) return;
+    struct { const char* key; int64_t* v; } map[] = {
+        { "UObject.Index", &l.index }, { "UObject.Class", &l.cls }, { "UObject.Name", &l.oname }, { "UObject.Outer", &l.outer },
+        { "FUObjectArray.ObjObjects", &l.objobjects }, { "FUObjectItem.Size", &l.item_size }, { "FUObjectArray.ChunkSize", &l.chunk },
+        { "FNamePool.Blocks", &l.pool_blocks }, { "FNamePool.Stride", &l.name_stride }, { "FNameEntry.Name", &l.entry_name },
+        { "UStruct.SuperStruct", &l.super }, { "UStruct.Children", &l.children }, { "UStruct.ChildProperties", &l.child_props },
+        { "UStruct.PropertiesSize", &l.props_size }, { "UField.Next", &l.field_next },
+        { "FField.Class", &l.ff_class }, { "FField.Next", &l.ff_next }, { "FField.Name", &l.ff_name },
+        { "Property.ArrayDim", &l.array_dim }, { "Property.ElementSize", &l.elem_size }, { "Property.Offset", &l.offset },
+        { "BoolProperty.FieldSize", &l.bool_bytes }, { "ObjectProperty.PropertyClass", &l.obj_class },
+        { "UObject.ProcessEvent", &l.process_event },
+    };
+    for (auto& m : map) *m.v = jnum(o, m.key, *m.v);
+}
+
+struct Prop
+{
+    std::string name, type;
+    uintptr_t addr = 0;  // the property object
+    int32_t offset = 0, size = 0, dim = 1;
+    uint8_t byte_offset = 0, byte_mask = 0xFF;  // BoolProperty bitfields
+};
+
+class UnrealEngine : public Engine
+{
+public:
+    std::string id() const override { return "unreal"; }
+    std::string label() const override { return "Unreal (" + m_l.name + ")"; }
+    bool ready() const override { return m_objects && m_names; }
+    json info() const override
+    {
+        return { { "layout", m_l.name }, { "GObjects", util::hex(m_objects) }, { "GNames", util::hex(m_names) }, { "objects", count() } };
+    }
+
+    // ---- setup --------------------------------------------------------------
+
+    void resolve_bindings() override
+    {
+        std::lock_guard lock(m_mutex);
+        json sec = targets::section("unreal");
+        std::string lay = util::lower(sec.value("layout", ""));
+        if (lay.empty()) {
+            const GameInfo* g = current_game();
+            lay = g && util::lower(g->engine) == "ue3" ? "ue3" : g && util::lower(g->engine) == "ue4" ? "ue4.25" : "ue5";
+        }
+        m_l = layout_for(lay);
+        apply_overrides(m_l, sec.value("offsets", json::object()));
+        m_objects = find_global(sec, "GObjects");
+        m_names = find_global(sec, "GNames");
+        m_name_cache.clear();
+        m_index_time = {};
+        if (ready()) log::info("Unreal", "{} objects, layout {}", count(), m_l.name);
+
+        // Property bindings: {"Player.Health": {"class":"MyCharacter","property":"Health"}}
+        if (sec.contains("bindings") && sec["bindings"].is_object())
+            for (auto& [name, b] : sec["bindings"].items()) bind_property(name, b);
+    }
+
+    json layout_dump() override
+    {
+        std::lock_guard lock(m_mutex);
+        json out = { { "layout", m_l.name }, { "GObjects", util::hex(m_objects) }, { "GNames", util::hex(m_names) } };
+        json sec = targets::section("unreal");
+        if (ready() && sec.contains("bindings")) {
+            json classes = json::object();
+            for (auto& [name, b] : sec["bindings"].items()) {
+                std::string cname = b.value("class", "");
+                if (cname.empty() || classes.contains(cname)) continue;
+                if (uintptr_t c = find_class(cname)) {
+                    json props = json::array();
+                    for (auto& p : props_of(c)) props.push_back({ { "name", p.name }, { "type", p.type }, { "offset", util::hex(p.offset) } });
+                    classes[cname] = props;
+                }
+            }
+            out["classes"] = classes;
+        }
+        return out;
+    }
+
+    // ---- explorer -----------------------------------------------------------
+
+    json tree(const json& a) override
+    {
+        std::lock_guard lock(m_mutex);
+        need_ready();
+        build_index();
+        std::string parent = a.value("parent", "");
+        std::string filter = util::lower(a.value("filter", ""));
+        uintptr_t key = parent.empty() ? 0 : obj_from_id(parent);
+        json nodes = json::array();
+        auto it = m_children.find(key);
+        if (it == m_children.end()) return { { "nodes", nodes } };
+        std::vector<std::pair<std::string, uintptr_t>> rows;
+        for (uintptr_t o : it->second) {
+            std::string n = name_of(o);
+            if (!filter.empty() && util::lower(n).find(filter) == std::string::npos) continue;
+            rows.emplace_back(std::move(n), o);
+        }
+        std::sort(rows.begin(), rows.end());
+        size_t cap = 5000;
+        for (auto& [n, o] : rows) {
+            if (nodes.size() >= cap) break;
+            auto kids = m_children.find(o);
+            int count = kids == m_children.end() ? 0 : (int)kids->second.size();
+            nodes.push_back(node(obj_id(o), n, name_of(class_of(o)), count, util::hex(o)));
+        }
+        json out = { { "nodes", nodes } };
+        if (rows.size() > cap) out["truncated"] = rows.size();
+        return out;
+    }
+
+    json inspect(const json& a) override
+    {
+        std::lock_guard lock(m_mutex);
+        need_ready();
+        uintptr_t o = obj_from_id(a.value("id", ""));
+        if (!o) throw std::runtime_error("pick an object");
+        uintptr_t c = class_of(o);
+        json info = json::array();
+        info.push_back(member("path", "string", path_of(o)));
+        info.push_back(member("class", "string", name_of(c)));
+        info.push_back(member("outer", "object", outer_of(o) ? json(obj_id(outer_of(o))) : json()));
+        info.push_back(member("index", "int32", val_at<int32_t>(o + m_l.index, -1)));
+        json props = json::array();
+        for (auto& p : props_of(c)) {
+            json r = member(p.name, p.type, read_prop(o, p), "field", editable(p));
+            r["offset"] = util::hex(p.offset);
+            r["address"] = util::hex(o + p.offset);
+            props.push_back(r);
+        }
+        json funcs = json::array();
+        for (auto& f : funcs_of(c)) funcs.push_back(member(name_of(f), "function", nullptr, "method", m_l.process_event >= 0));
+        return { { "title", name_of(o) }, { "type", name_of(c) }, { "address", util::hex(o) },
+                 { "sections", json::array({ section("Object", info), section("Properties", props), section("Functions", funcs) }) } };
+    }
+
+    json set(const json& a) override
+    {
+        std::lock_guard lock(m_mutex);
+        need_ready();
+        uintptr_t o = obj_from_id(a.value("id", ""));
+        auto p = find_prop(class_of(o), a.value("member", ""));
+        if (!o || !p) throw std::runtime_error("no such property");
+        if (!write_prop(o, *p, a.value("value", json()))) throw std::runtime_error(p->type + " can not be edited here");
+        return { { "value", read_prop(o, *p) } };
+    }
+
+    json invoke(const json& a) override
+    {
+        std::lock_guard lock(m_mutex);
+        need_ready();
+        if (m_l.process_event < 0) throw std::runtime_error("set unreal.offsets.UObject.ProcessEvent (vtable index) in mod_offsets.json first");
+        uintptr_t o = obj_from_id(a.value("id", ""));
+        uintptr_t f = 0;
+        for (auto fn : funcs_of(class_of(o)))
+            if (name_of(fn) == a.value("member", "")) f = fn;
+        if (!o || !f) throw std::runtime_error("no such function");
+        int32_t size = val_at<int32_t>(f + m_l.props_size, 0);
+        if (size < 0 || size > 4096) throw std::runtime_error("this function's parameters look wrong");
+        std::vector<uint8_t> params(size + 16, 0);
+        uintptr_t vt = ptr_at(o);
+        uintptr_t pe = ptr_at(vt + m_l.process_event * P);
+        if (!pe) throw std::runtime_error("ProcessEvent not found at that vtable index");
+        using Fn = void(__fastcall*)(uintptr_t, uintptr_t, void*);
+        auto r = guarded([&] { reinterpret_cast<Fn>(pe)(o, f, params.data()); });
+        if (!r.ok) throw std::runtime_error("the call crashed: " + exception_name(r.code));
+        return { { "result", "called" } };
+    }
+
+    json classes(const json& a) override
+    {
+        std::lock_guard lock(m_mutex);
+        need_ready();
+        std::string f = util::lower(a.value("filter", ""));
+        json out = json::array();
+        for (uintptr_t o : all_objects()) {
+            if (name_of(class_of(o)) != "Class") continue;
+            std::string n = name_of(o);
+            if (!f.empty() && util::lower(n).find(f) == std::string::npos) continue;
+            out.push_back({ { "id", obj_id(o) }, { "name", n }, { "ns", name_of(outer_of(o)) }, { "assembly", "" } });
+            if (out.size() >= 500) break;
+        }
+        return { { "classes", out } };
+    }
+
+    json class_info(const json& a) override
+    {
+        std::lock_guard lock(m_mutex);
+        need_ready();
+        uintptr_t c = obj_from_id(a.value("id", ""));
+        if (!c) throw std::runtime_error("pick a class");
+        json fields = json::array(), methods = json::array();
+        for (auto& p : props_of(c)) fields.push_back({ { "name", p.name }, { "type", p.type }, { "offset", util::hex(p.offset) }, { "static", false } });
+        for (auto f : funcs_of(c)) methods.push_back({ { "name", name_of(f) }, { "returns", "" }, { "params", json::array() }, { "static", false } });
+        json supers = json::array();
+        for (uintptr_t s = super_of(c); s; s = super_of(s)) supers.push_back(name_of(s));
+        return { { "name", name_of(c) }, { "base", supers }, { "fields", fields }, { "methods", methods } };
+    }
+
+    // ---- user features ------------------------------------------------------
+    // ref: {"engine":"unreal","class":"MyCharacter","property":"Health","object":"optional name"}
+
+    json read_ref(const json& ref) override
+    {
+        std::lock_guard lock(m_mutex);
+        if (!ready()) return nullptr;
+        auto [o, p] = resolve_ref(ref);
+        return o && p ? read_prop(o, *p) : json();
+    }
+
+    bool write_ref(const json& ref, const json& v) override
+    {
+        std::lock_guard lock(m_mutex);
+        if (!ready()) return false;
+        auto [o, p] = resolve_ref(ref);
+        return o && p && write_prop(o, *p, v);
+    }
+
+private:
+    std::recursive_mutex m_mutex;
+    Layout m_l;
+    uintptr_t m_objects = 0, m_names = 0;
+    std::unordered_map<int32_t, std::string> m_name_cache;
+    std::unordered_map<uintptr_t, std::vector<uintptr_t>> m_children;
+    std::chrono::steady_clock::time_point m_index_time{};
+    std::unordered_map<std::string, uintptr_t> m_ref_cache;
+
+    void need_ready() const
+    {
+        if (!ready()) throw std::runtime_error("GObjects or GNames not found yet. Add anchors under \"unreal\" in mod_offsets.json");
+    }
+
+    static std::string obj_id(uintptr_t o) { return "uobj:" + util::hex(o); }
+    static uintptr_t obj_from_id(const std::string& id)
+    {
+        if (id.rfind("uobj:", 0) != 0) return 0;
+        return static_cast<uintptr_t>(util::parse_hex(id.substr(5)).value_or(0));
+    }
+
+    // GObjects / GNames: anchors first, then a scan of the exe's data.
+    uintptr_t find_global(const json& sec, const std::string& what)
+    {
+        if (sec.contains(what) && sec[what].is_object()) {
+            auto t = targets::resolve_def("unreal", what, sec[what]);
+            if (t.address) {
+                // "deref": true means the anchor finds a pointer to the array, as UE4 GNames is.
+                return sec[what].value("deref", false) ? ptr_at(t.address) : t.address;
+            }
+        }
+        uintptr_t found = what == "GNames" ? scan_names() : scan_objects();
+        targets::Target t;
+        t.name = what;
+        t.section = "unreal";
+        if (found) {
+            auto exe = scan::module();
+            t.status = targets::Status::Ok;
+            t.address = found;
+            t.rva = exe && found > exe->base ? static_cast<uint32_t>(found - exe->base) : 0;
+            t.module = exe ? exe->name : "";
+            t.via = "data scan";
+        } else {
+            t.status = targets::Status::Broken;
+            t.reason = "not found by anchors or by the data scan";
+        }
+        targets::report(t);
+        return found;
+    }
+
+    template <class F> uintptr_t scan_data(F&& looks_right)
+    {
+        auto exe = scan::module();
+        if (!exe) return 0;
+        auto img = Image::open(*exe);
+        if (!img) return 0;
+        uintptr_t hit = 0;
+        for (auto& r : img->data()) {
+            for (uintptr_t a = r.begin; a + 0x40 < r.end && !hit; a += P) {
+                auto g = guarded([&] {
+                    if (looks_right(a)) hit = a;
+                });
+                (void)g;
+            }
+            if (hit) break;
+        }
+        return hit;
+    }
+
+    static bool is_none(uintptr_t text, bool wide = false)
+    {
+        if (wide) return mem::read_wstr(text, 8) == "None";
+        return mem::read_cstr(text, 8) == "None";
+    }
+
+    uintptr_t scan_names()
+    {
+        switch (m_l.names) {
+        case Names::Pool:
+            // Blocks[0] starts with the "None" entry: a 2 byte header, then the text.
+            return scan_data([&](uintptr_t a) {
+                uintptr_t b0 = ptr_at(a + m_l.pool_blocks);
+                return b0 && is_none(b0 + 2) && val_at<uint32_t>(a + 8) > 0;
+            });
+        case Names::Chunked:
+            // GNames is a pointer to TNameEntryArray, whose first chunk's first entry is "None".
+            return scan_data([&](uintptr_t a) {
+                uintptr_t arr = ptr_at(a);
+                uintptr_t chunk = ptr_at(arr);
+                uintptr_t e0 = ptr_at(chunk);
+                return e0 && is_none(e0 + m_l.entry_name);
+            });
+        case Names::Array:
+            return scan_data([&](uintptr_t a) {
+                uintptr_t data = ptr_at(a);
+                int32_t num = val_at<int32_t>(a + P), max = val_at<int32_t>(a + P + 4);
+                if (!data || num < 100 || num > max || max > 10'000'000) return false;
+                uintptr_t e0 = ptr_at(data), e1 = ptr_at(data + P);
+                return e0 && e1 && (is_none(e0 + m_l.entry_name) || is_none(e0 + m_l.entry_name, true));
+            });
+        }
+        return 0;
+    }
+
+    uintptr_t scan_objects()
+    {
+        // Object 0 and 1 must have their own index stored inside them.
+        auto ok = [&](uintptr_t base) {
+            for (int i = 0; i < 2; i++) {
+                uintptr_t o = object_at_from(base, i);
+                if (!o || val_at<int32_t>(o + m_l.index, -1) != i) return false;
+            }
+            return true;
+        };
+        return scan_data([&](uintptr_t a) {
+            int32_t n = count_from(a);
+            return n > 100 && n < 10'000'000 && ok(a);
+        });
+    }
+
+    // ---- objects ------------------------------------------------------------
+
+    int32_t count_from(uintptr_t base) const
+    {
+        switch (m_l.objects) {
+        case Objects::Chunked: {
+            uintptr_t arr = base + m_l.objobjects;
+            int32_t max = val_at<int32_t>(arr + 2 * P), num = val_at<int32_t>(arr + 2 * P + 4);
+            return num <= max ? num : -1;
+        }
+        case Objects::Flat: {
+            uintptr_t arr = base + m_l.objobjects;
+            int32_t max = val_at<int32_t>(arr + P), num = val_at<int32_t>(arr + P + 4);
+            return num <= max ? num : -1;
+        }
+        case Objects::Array: {
+            int32_t num = val_at<int32_t>(base + P), max = val_at<int32_t>(base + P + 4);
+            return num <= max ? num : -1;
+        }
+        }
+        return -1;
+    }
+
+    uintptr_t object_at_from(uintptr_t base, int32_t i) const
+    {
+        if (i < 0) return 0;
+        switch (m_l.objects) {
+        case Objects::Chunked: {
+            uintptr_t chunks = ptr_at(base + m_l.objobjects);
+            uintptr_t chunk = ptr_at(chunks + (i / m_l.chunk) * P);
+            return chunk ? ptr_at(chunk + (i % m_l.chunk) * m_l.item_size) : 0;
+        }
+        case Objects::Flat: return ptr_at(ptr_at(base + m_l.objobjects) + i * m_l.item_size);
+        case Objects::Array: return ptr_at(ptr_at(base) + i * P);
+        }
+        return 0;
+    }
+
+    int32_t count() const { return m_objects ? count_from(m_objects) : 0; }
+
+    std::vector<uintptr_t> all_objects() const
+    {
+        std::vector<uintptr_t> out;
+        int32_t n = count();
+        out.reserve(std::max(n, 0));
+        for (int32_t i = 0; i < n; i++)
+            if (uintptr_t o = object_at_from(m_objects, i)) out.push_back(o);
+        return out;
+    }
+
+    void build_index()
+    {
+        auto now = std::chrono::steady_clock::now();
+        if (!m_children.empty() && now - m_index_time < std::chrono::seconds(15)) return;
+        m_children.clear();
+        for (uintptr_t o : all_objects()) m_children[outer_of(o)].push_back(o);
+        m_index_time = now;
+    }
+
+    uintptr_t class_of(uintptr_t o) const { return o ? ptr_at(o + m_l.cls) : 0; }
+    uintptr_t outer_of(uintptr_t o) const { return o ? ptr_at(o + m_l.outer) : 0; }
+    uintptr_t super_of(uintptr_t s) const { return s ? ptr_at(s + m_l.super) : 0; }
+
+    // ---- names --------------------------------------------------------------
+
+    std::string fname(uintptr_t at)
+    {
+        int32_t idx = val_at<int32_t>(at, -1);
+        int32_t number = val_at<int32_t>(at + 4, 0);
+        std::string s = name_text(idx);
+        if (number > 0 && m_l.names != Names::Pool) s += "_" + std::to_string(number - 1);
+        return s;
+    }
+
+    std::string name_text(int32_t idx)
+    {
+        if (idx < 0) return "";
+        if (auto it = m_name_cache.find(idx); it != m_name_cache.end()) return it->second;
+        std::string s;
+        switch (m_l.names) {
+        case Names::Pool: {
+            uint32_t block = static_cast<uint32_t>(idx) >> 16, off = static_cast<uint32_t>(idx) & 0xFFFF;
+            uintptr_t b = ptr_at(m_names + m_l.pool_blocks + block * P);
+            if (!b) break;
+            uintptr_t e = b + off * m_l.name_stride;
+            uint16_t h = val_at<uint16_t>(e);
+            bool wide = h & 1;
+            size_t len = h >> 6;
+            if (len == 0 || len > 1024) break;
+            if (wide) {
+                std::wstring w(len, L'\0');
+                if (mem::read(e + 2, w.data(), len * 2)) s = util::narrow(w);
+            } else {
+                s.resize(len);
+                if (!mem::read(e + 2, s.data(), len)) s.clear();
+            }
+            break;
+        }
+        case Names::Chunked: {
+            uintptr_t chunk = ptr_at(m_names + (idx / m_l.names_chunk) * P);
+            uintptr_t e = ptr_at(chunk + (idx % m_l.names_chunk) * P);
+            if (!e) break;
+            bool wide = val_at<int32_t>(e) & 1;
+            s = wide ? mem::read_wstr(e + m_l.entry_name, 1024) : mem::read_cstr(e + m_l.entry_name, 1024);
+            break;
+        }
+        case Names::Array: {
+            uintptr_t e = ptr_at(ptr_at(m_names) + idx * P);
+            if (!e) break;
+            s = mem::read_cstr(e + m_l.entry_name, 1024);
+            if (s.size() < 2 && val_at<uint16_t>(e + m_l.entry_name + 1) == 0) s = mem::read_wstr(e + m_l.entry_name, 1024);
+            break;
+        }
+        }
+        if (m_name_cache.size() > 200'000) m_name_cache.clear();
+        m_name_cache[idx] = s;
+        return s;
+    }
+
+    std::string name_of(uintptr_t o) { return o ? fname(o + m_l.oname) : std::string(); }
+
+    std::string path_of(uintptr_t o)
+    {
+        std::string s = name_of(o);
+        uintptr_t cur = outer_of(o);
+        for (int i = 0; cur && i < 16; i++, cur = outer_of(cur)) s = name_of(cur) + "." + s;
+        return s;
+    }
+
+    uintptr_t find_class(const std::string& name)
+    {
+        for (uintptr_t o : all_objects())
+            if (name_of(class_of(o)) == "Class" && name_of(o) == name) return o;
+        return 0;
+    }
+
+    // ---- properties ---------------------------------------------------------
+
+    std::vector<Prop> props_of(uintptr_t cls)
+    {
+        std::vector<Prop> out;
+        for (uintptr_t s = cls; s && out.size() < 2000; s = super_of(s)) {
+            if (m_l.props == Props::FField) {
+                for (uintptr_t f = ptr_at(s + m_l.child_props); f && out.size() < 2000; f = ptr_at(f + m_l.ff_next)) {
+                    Prop p;
+                    p.addr = f;
+                    p.name = fname(f + m_l.ff_name);
+                    p.type = fname(ptr_at(f + m_l.ff_class));
+                    fill_prop(p);
+                    out.push_back(p);
+                }
+            } else {
+                for (uintptr_t f = ptr_at(s + m_l.children); f && out.size() < 2000; f = ptr_at(f + m_l.field_next)) {
+                    std::string t = name_of(class_of(f));
+                    if (t == "Function" || t.find("Property") == std::string::npos) continue;
+                    Prop p;
+                    p.addr = f;
+                    p.name = name_of(f);
+                    p.type = t;
+                    fill_prop(p);
+                    out.push_back(p);
+                }
+            }
+        }
+        return out;
+    }
+
+    void fill_prop(Prop& p)
+    {
+        p.offset = val_at<int32_t>(p.addr + m_l.offset);
+        p.size = val_at<int32_t>(p.addr + m_l.elem_size);
+        p.dim = val_at<int32_t>(p.addr + m_l.array_dim, 1);
+        if (p.type == "BoolProperty" && m_l.name != "ue3") {
+            p.byte_offset = val_at<uint8_t>(p.addr + m_l.bool_bytes + 1);
+            p.byte_mask = val_at<uint8_t>(p.addr + m_l.bool_bytes + 3, 0xFF);
+        }
+    }
+
+    std::vector<uintptr_t> funcs_of(uintptr_t cls)
+    {
+        std::vector<uintptr_t> out;
+        for (uintptr_t s = cls; s && out.size() < 2000; s = super_of(s))
+            for (uintptr_t f = ptr_at(s + m_l.children); f && out.size() < 2000; f = ptr_at(f + m_l.field_next))
+                if (name_of(class_of(f)) == "Function") out.push_back(f);
+        return out;
+    }
+
+    std::optional<Prop> find_prop(uintptr_t cls, const std::string& name)
+    {
+        for (auto& p : props_of(cls))
+            if (p.name == name) return p;
+        return std::nullopt;
+    }
+
+    static std::string prim(const std::string& t)
+    {
+        static const std::unordered_map<std::string, std::string> map = {
+            { "IntProperty", "int32" }, { "UInt32Property", "uint32" }, { "Int64Property", "int64" }, { "UInt64Property", "uint64" },
+            { "Int16Property", "int16" }, { "UInt16Property", "uint16" }, { "Int8Property", "int8" }, { "ByteProperty", "uint8" },
+            { "FloatProperty", "float" }, { "DoubleProperty", "double" }, { "EnumProperty", "uint8" },
+            { "ObjectProperty", "ptr" }, { "ClassProperty", "ptr" }, { "WeakObjectProperty", "int32" },
+        };
+        auto it = map.find(t);
+        return it == map.end() ? "" : it->second;
+    }
+
+    static bool editable(const Prop& p)
+    {
+        return p.type == "BoolProperty" || (!prim(p.type).empty() && prim(p.type) != "ptr");
+    }
+
+    json read_prop(uintptr_t o, const Prop& p)
+    {
+        uintptr_t at = o + p.offset;
+        if (p.type == "BoolProperty") {
+            auto b = mem::read<uint8_t>(at + p.byte_offset);
+            return b ? json((*b & p.byte_mask) != 0) : json();
+        }
+        if (p.type == "NameProperty") return fname(at);
+        if (p.type == "StrProperty") return mem::read_wstr(ptr_at(at), 512);
+        if (p.type == "ObjectProperty" || p.type == "ClassProperty") {
+            uintptr_t v = ptr_at(at);
+            return v ? json(obj_id(v)) : json();
+        }
+        if (auto t = prim(p.type); !t.empty()) return read_typed(at, t);
+        return "@" + util::hex(at);
+    }
+
+    bool write_prop(uintptr_t o, const Prop& p, const json& v)
+    {
+        uintptr_t at = o + p.offset;
+        if (p.type == "BoolProperty") {
+            auto b = mem::read<uint8_t>(at + p.byte_offset);
+            if (!b) return false;
+            bool on = v.is_boolean() ? v.get<bool>() : v.is_number() ? v.get<double>() != 0 : v == "true";
+            uint8_t nb = on ? (*b | p.byte_mask) : (*b & ~p.byte_mask);
+            return mem::write<uint8_t>(at + p.byte_offset, nb);
+        }
+        auto t = prim(p.type);
+        return !t.empty() && t != "ptr" && write_typed(at, t, v);
+    }
+
+    void bind_property(const std::string& name, const json& b)
+    {
+        targets::Target t;
+        t.name = name;
+        t.section = "unreal";
+        std::string cname = b.value("class", ""), pname = b.value("property", "");
+        uintptr_t c = ready() ? find_class(cname) : 0;
+        if (!c) {
+            t.reason = ready() ? "class " + cname + " not found" : "GObjects or GNames missing";
+            targets::report(t);
+            return;
+        }
+        auto props = props_of(c);
+        const Prop* hit = nullptr;
+        for (auto& p : props)
+            if (p.name == pname) hit = &p;
+        json entry = b;
+        if (hit) {
+            t.status = targets::Status::Ok;
+            t.via = "reflection";
+        } else {
+            std::vector<std::string> names;
+            for (auto& p : props)
+                if (b.value("type", "").empty() || p.type == b.value("type", "")) names.push_back(p.name);
+            std::string guess = closest(pname, names);
+            for (auto& p : props)
+                if (p.name == guess) hit = &p;
+            if (hit) {
+                t.status = targets::policy() == targets::Policy::Auto ? targets::Status::Healed : targets::Status::Pending;
+                t.reason = "renamed property: " + pname + " -> " + guess;
+                t.via = "closest name";
+                entry["property"] = guess;
+                targets::Candidate cand;
+                cand.note = t.reason;
+                cand.votes = 1;
+                cand.strong = true;
+                cand.rva = hit->offset;
+                t.candidates.push_back(cand);
+            } else {
+                t.reason = "property " + pname + " not found on " + cname;
+            }
+        }
+        if (hit) {
+            t.rva = hit->offset;
+            t.extra = { { "offset", util::hex(hit->offset) }, { "type", hit->type }, { "entry", entry } };
+        }
+        if (t.status == targets::Status::Pending) t.extra.erase("entry");
+        targets::report(t);
+    }
+
+    std::pair<uintptr_t, std::optional<Prop>> resolve_ref(const json& ref)
+    {
+        std::string cname = ref.value("class", ""), pname = ref.value("property", ""), oname = ref.value("object", "");
+        std::string key = cname + "|" + oname;
+        uintptr_t o = 0;
+        if (auto it = m_ref_cache.find(key); it != m_ref_cache.end() && name_of(it->second) != "" &&
+                                             name_of(class_of(it->second)) == cname)
+            o = it->second;
+        if (!o) {
+            for (uintptr_t x : all_objects()) {
+                std::string n = name_of(x);
+                if (n.rfind("Default__", 0) == 0 || name_of(class_of(x)) != cname) continue;
+                if (!oname.empty() && n != oname) continue;
+                o = x;
+                break;
+            }
+            if (o) m_ref_cache[key] = o;
+        }
+        if (!o) return { 0, std::nullopt };
+        return { o, find_prop(class_of(o), pname) };
+    }
+};
+
+}
+
+std::unique_ptr<Engine> make_unreal() { return std::make_unique<UnrealEngine>(); }
+
+}

@@ -1,0 +1,141 @@
+// Entry point the native runtime calls. Start() once after loading, then
+// Handle(json) for every dashboard request. Unity only allows most of its API on
+// the main thread, so requests are queued and run there by Pump.
+using System;
+using System.Collections.Generic;
+using System.Threading;
+
+namespace Loathe.Bridge
+{
+    public static class Entry
+    {
+        public static void Start()
+        {
+            Pump.Install();
+        }
+
+        public static string Handle(string request)
+        {
+            try
+            {
+                var req = Json.Parse(request) as Dictionary<string, object>;
+                if (req == null) return Error("request must be a JSON object");
+                string op = J.Str(req, "op");
+                var args = J.Sub(req, "args");
+                object result = Pump.Run(() => Dispatch(op, args));
+                return Json.Write(J.Obj("result", result));
+            }
+            catch (Exception e)
+            {
+                var inner = e is System.Reflection.TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+                return Error(inner.Message);
+            }
+        }
+
+        static string Error(string message)
+        {
+            return Json.Write(J.Obj("error", message));
+        }
+
+        static object Dispatch(string op, Dictionary<string, object> a)
+        {
+            switch (op)
+            {
+                case "ping": return "pong";
+                case "tree": return Explorer.Tree(a);
+                case "inspect": return Explorer.Inspect(a);
+                case "set": return Explorer.Set(a);
+                case "invoke": return Explorer.Invoke(a);
+                case "classes": return Explorer.Classes(a);
+                case "class": return Explorer.ClassInfo(a);
+                case "bindings": return Bindings.Check(J.Sub(a, "bindings"), J.Bool(a, "auto", true));
+                case "layouts": return Bindings.Layouts(J.Sub(a, "bindings"));
+                case "ref.read": return Refs.Read(J.Sub(a, "ref"));
+                case "ref.write": return J.Obj("ok", Refs.Write(J.Sub(a, "ref"), a.ContainsKey("value") ? a["value"] : null));
+                case "ref.call": return Refs.Call(J.Sub(a, "ref"));
+                case "ref.skip": return J.Obj("ok", Skips.Set(J.Sub(a, "ref"), J.Bool(a, "on")));
+                default: throw new ArgumentException("unknown op " + op);
+            }
+        }
+    }
+
+    // Runs work on Unity's main thread. Hooks Application.onBeforeRender, with
+    // Camera.onPreCull as a fallback for very old Unity versions.
+    public static class Pump
+    {
+        class Job
+        {
+            public Func<object> Work;
+            public object Result;
+            public Exception Error;
+            public readonly ManualResetEvent Done = new ManualResetEvent(false);
+        }
+
+        static readonly Queue<Job> Jobs = new Queue<Job>();
+        static int mainThread = -1;
+        static bool installed;
+        static long ticks;
+
+        public static bool OnMainThread { get { return Thread.CurrentThread.ManagedThreadId == mainThread; } }
+
+        public static void Install()
+        {
+            if (installed) return;
+            var app = Unity.T("UnityEngine.Application");
+            var ev = app != null ? app.GetEvent("onBeforeRender") : null;
+            if (ev != null)
+            {
+                var d = Delegate.CreateDelegate(ev.EventHandlerType, typeof(Pump).GetMethod("Tick"));
+                ev.AddEventHandler(null, d);
+                installed = true;
+                return;
+            }
+            var cam = Unity.T("UnityEngine.Camera");
+            var field = cam != null ? cam.GetField("onPreCull") : null;
+            if (field != null)
+            {
+                var d = Delegate.CreateDelegate(field.FieldType, typeof(Pump).GetMethod("TickCamera"));
+                field.SetValue(null, Delegate.Combine((Delegate)field.GetValue(null), d));
+                installed = true;
+            }
+        }
+
+        public static void TickCamera(object camera)
+        {
+            Tick();
+        }
+
+        public static void Tick()
+        {
+            mainThread = Thread.CurrentThread.ManagedThreadId;
+            ticks++;
+            // Keep each frame cheap: at most a few jobs and about 8 ms.
+            var start = DateTime.UtcNow;
+            for (int n = 0; n < 16; n++)
+            {
+                Job job;
+                lock (Jobs)
+                {
+                    if (Jobs.Count == 0) return;
+                    job = Jobs.Dequeue();
+                }
+                try { job.Result = job.Work(); }
+                catch (Exception e) { job.Error = e; }
+                job.Done.Set();
+                if ((DateTime.UtcNow - start).TotalMilliseconds > 8) return;
+            }
+        }
+
+        public static object Run(Func<object> work)
+        {
+            if (OnMainThread) return work();
+            // No frames yet (loading screen, or the hook failed): run here and hope.
+            if (!installed || ticks == 0) return work();
+            var job = new Job { Work = work };
+            lock (Jobs) Jobs.Enqueue(job);
+            if (!job.Done.WaitOne(5000)) throw new TimeoutException("the game's main thread did not answer in 5 seconds (paused or loading?)");
+            if (job.Error != null) throw job.Error;
+            return job.Result;
+        }
+    }
+}

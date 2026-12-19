@@ -1,0 +1,608 @@
+#include "loathe/features.hpp"
+#include "core/internal.hpp"
+#include "features/hotkey.hpp"
+#include "loathe/engine.hpp"
+#include "loathe/files.hpp"
+#include "loathe/guard.hpp"
+#include "loathe/log.hpp"
+#include "loathe/memory.hpp"
+#include "loathe/paths.hpp"
+#include "loathe/scan.hpp"
+#include "loathe/symbols.hpp"
+#include "loathe/targets.hpp"
+#include "loathe/util.hpp"
+
+#include <regex>
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <format>
+#include <map>
+#include <mutex>
+#include <set>
+#include <thread>
+
+namespace loathe::features {
+
+namespace {
+
+const char* kFile = "mod_features.json";
+const std::set<std::string> kKinds = { "freeze", "set", "patch", "call", "scale", "clamp" };
+
+struct State
+{
+    json def;
+    bool enabled = false;
+    bool available = true;
+    std::string reason;
+    bool healed_once = false;   // one targeted rescan per session before giving up
+    mem::Patch patch;
+    bool has_base = false;
+    double base = 0, last_written = 0;
+    hotkey::Key key;
+    hotkey::Watch watch;
+};
+
+std::recursive_mutex g_mutex;
+std::vector<std::string> g_order;
+std::map<std::string, State> g_items;
+std::atomic<uint64_t> g_rev{ 1 };
+std::atomic<bool> g_run{ false };
+// Never destroyed: at process exit Windows has already killed this thread, and
+// destroying a joinable std::thread would call std::terminate.
+std::thread& g_thread = *new std::thread;
+
+void changed()
+{
+    g_rev++;
+    detail::emit("features", json{ { "revision", g_rev.load() } });
+}
+
+std::string kind_of(const State& s) { return s.def.value("kind", ""); }
+bool is_action(const std::string& k) { return k == "call" || k == "set"; }
+const json& ref_of(const State& s)
+{
+    static const json empty = json::object();
+    return s.def.contains("target") && s.def["target"].is_object() ? s.def["target"] : empty;
+}
+Engine* engine_of(const json& ref)
+{
+    std::string id = ref.value("engine", "native");
+    return id == "native" ? nullptr : engines::get(id);
+}
+
+// Resolves a native ref to an address. Sets why on failure.
+std::optional<uintptr_t> native_address(const json& ref, std::string& why)
+{
+    std::string type = ref.value("type", "target");
+    uintptr_t base = 0;
+    std::vector<int64_t> offsets;
+    if (ref.contains("offsets") && ref["offsets"].is_array())
+        for (auto& o : ref["offsets"]) {
+            auto v = o.is_string() ? util::parse_hex(o.get<std::string>()) : std::optional<uint64_t>(o.get<int64_t>());
+            if (!v) { why = "bad offset in the pointer chain"; return std::nullopt; }
+            offsets.push_back((int64_t)*v);
+        }
+    if (type == "target") {
+        std::string name = ref.value("name", "");
+        base = targets::address(name);
+        if (!base) {
+            auto* t = targets::get(name);
+            why = t ? std::format("target {} is {}", name, targets::status_name(t->status)) : std::format("target {} does not exist", name);
+            return std::nullopt;
+        }
+        // RVA targets can carry their own chain.
+        if (offsets.empty())
+            if (auto* t = targets::get(name); t && t->extra.contains("chain"))
+                for (auto& o : t->extra["chain"]) offsets.push_back((int64_t)util::parse_hex(o.get<std::string>()).value_or(0));
+    } else if (type == "address") {
+        base = (uintptr_t)util::parse_hex(ref.value("address", "")).value_or(0);
+    } else if (type == "module") {
+        auto m = scan::module(ref.value("module", ""));
+        if (!m) { why = "module is not loaded"; return std::nullopt; }
+        base = m->base + (uintptr_t)util::parse_hex(ref.value("rva", "0")).value_or(0);
+    } else {
+        why = "unknown target type " + type;
+        return std::nullopt;
+    }
+    if (!base) { why = "no address"; return std::nullopt; }
+    auto a = mem::chain(base, offsets);
+    if (!a) { why = "the pointer chain is broken right now (maybe not in game yet)"; return std::nullopt; }
+    return a;
+}
+
+symbols::Type value_type(const State& s)
+{
+    return symbols::type_from(s.def.value("value_type", "float")).value_or(symbols::Type::F32);
+}
+
+std::optional<double> read_num(State& s, std::string& why)
+{
+    const json& ref = ref_of(s);
+    json v;
+    if (auto* e = engine_of(ref)) v = e->read_ref(ref);
+    else if (auto a = native_address(ref, why)) v = symbols::read_value(*a, value_type(s));
+    else return std::nullopt;
+    if (v.is_number()) return v.get<double>();
+    if (v.is_boolean()) return v.get<bool>() ? 1.0 : 0.0;
+    if (why.empty()) why = "value could not be read";
+    return std::nullopt;
+}
+
+bool write_num(State& s, double value, std::string& why)
+{
+    const json& ref = ref_of(s);
+    auto t = value_type(s);
+    json v = (t == symbols::Type::F32 || t == symbols::Type::F64) ? json(value) : t == symbols::Type::Bool ? json(value != 0) : json((int64_t)std::llround(value));
+    if (auto* e = engine_of(ref)) {
+        if (e->write_ref(ref, v)) return true;
+        why = "the engine could not write it";
+        return false;
+    }
+    auto a = native_address(ref, why);
+    if (!a) return false;
+    if (!symbols::write_value(*a, t, v)) { why = "memory write failed"; return false; }
+    return true;
+}
+
+// Checks the target; on failure tries one rescan of that target, then marks it unavailable.
+bool check(State& s)
+{
+    const json& ref = ref_of(s);
+    std::string why;
+    bool ok = false;
+    if (auto* e = engine_of(ref)) {
+        ok = e->ready();
+        if (!ok) why = std::format("{} is not ready", ref.value("engine", "engine"));
+    } else if (!ref.contains("engine") && ref.empty()) {
+        why = "no target";
+    } else if (kind_of(s) == "patch" || kind_of(s) == "call") {
+        ok = native_address(ref, why).has_value();
+    } else {
+        ok = native_address(ref, why).has_value();
+    }
+    if (!ok && !s.healed_once && ref.value("type", "") == "target") {
+        s.healed_once = true;
+        log::info("Features", "{}: target missing, trying a rescan", s.def.value("name", "?"));
+        targets::rescan(ref.value("name", ""));
+        why.clear();
+        ok = native_address(ref, why).has_value();
+    }
+    bool was = s.available;
+    s.available = ok;
+    s.reason = ok ? "" : why;
+    if (was != ok) {
+        if (!ok) log::warn("Features", "{} is unavailable: {}", s.def.value("name", "?"), why);
+        changed();
+    }
+    return ok;
+}
+
+bool do_patch(State& s, bool on, std::string& why)
+{
+    const json& ref = ref_of(s);
+    if (auto* e = engine_of(ref)) {
+        // Managed "patch" skips the method (Harmony prefix returning false).
+        if (e->skip_method(ref, on)) return true;
+        why = "the engine could not patch this method";
+        return false;
+    }
+    if (on) {
+        auto a = native_address(ref, why);
+        if (!a) return false;
+        std::vector<uint8_t> bytes;
+        for (auto& tok : util::split(s.def.value("bytes", "90"), ' ')) {
+            if (tok.empty()) continue;
+            auto b = util::parse_hex(tok);
+            if (!b || *b > 0xFF) { why = "bytes are not valid hex"; return false; }
+            bytes.push_back((uint8_t)*b);
+        }
+        s.patch = mem::Patch(*a + s.def.value("patch_offset", 0), bytes);
+        if (!s.patch.apply()) { why = "could not write the patch"; return false; }
+        return true;
+    }
+    if (!s.patch.restore()) { why = "could not restore the original bytes"; return false; }
+    return true;
+}
+
+json call_once(State& s, std::string& why)
+{
+    const json& ref = ref_of(s);
+    json args = s.def.value("args", json::array());
+    if (auto* e = engine_of(ref)) return e->call_ref(ref, args);
+    auto a = native_address(ref, why);
+    if (!a) return nullptr;
+    // Native calls take up to 6 integer or pointer arguments.
+    uintptr_t v[6] = {};
+    for (size_t i = 0; i < std::min<size_t>(6, args.size()); i++) {
+        if (args[i].is_number_integer()) v[i] = (uintptr_t)args[i].get<int64_t>();
+        else if (args[i].is_boolean()) v[i] = args[i].get<bool>();
+        else if (args[i].is_string()) v[i] = (uintptr_t)util::parse_hex(args[i].get<std::string>()).value_or(0);
+    }
+    using Fn = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+    auto fn = reinterpret_cast<Fn>(*a);
+    uintptr_t result = 0;
+    auto g = guarded([&] { result = fn(v[0], v[1], v[2], v[3], v[4], v[5]); });
+    if (!g.ok) {
+        why = "the call crashed (" + exception_name(g.code) + "), caught safely";
+        return nullptr;
+    }
+    return util::hex(result);
+}
+
+bool apply_enabled(State& s, bool on)
+{
+    std::string why;
+    std::string k = kind_of(s);
+    if (on && !check(s)) {
+        // Value features may wait for a pointer chain to fill in; broken targets may not.
+        bool waiting = s.reason.find("right now") != std::string::npos && k != "patch" && k != "call";
+        if (!waiting) return false;
+    }
+    bool ok = true;
+    if (k == "patch") ok = do_patch(s, on, why);
+    else if (k == "scale" && !on && s.has_base) ok = write_num(s, s.base, why);
+    if (!ok) {
+        log::warn("Features", "{}: {}", s.def.value("name", "?"), why);
+        return false;
+    }
+    s.enabled = on;
+    s.has_base = false;
+    log::info("Features", "{} {}", s.def.value("name", "?"), on ? "on" : "off");
+    return true;
+}
+
+void tick(State& s)
+{
+    if (!s.enabled) return;
+    std::string k = kind_of(s), why;
+    // A null pointer in a chain (main menu, loading screen) just waits. A broken
+    // target turns the feature off.
+    auto fail = [&] {
+        if (!check(s) && s.reason.find("right now") == std::string::npos) {
+            s.enabled = false;
+            log::warn("Features", "{} turned off: {}", s.def.value("name", "?"), s.reason);
+            changed();
+        }
+    };
+    if (k == "freeze") {
+        if (!write_num(s, s.def.value("value", 0.0), why)) fail();
+        else if (!s.available) check(s);
+    } else if (k == "scale") {
+        auto cur = read_num(s, why);
+        if (!cur) { fail(); return; }
+        if (!s.has_base || std::fabs(*cur - s.last_written) > 1e-6) { s.base = *cur; s.has_base = true; }
+        double want = s.base * s.def.value("value", 1.0);
+        if (std::fabs(*cur - want) > 1e-6) write_num(s, want, why);
+        s.last_written = want;
+    } else if (k == "clamp") {
+        auto cur = read_num(s, why);
+        if (!cur) { fail(); return; }
+        double lo = s.def.value("clamp_min", s.def.value("value", -1e300)), hi = s.def.value("clamp_max", 1e300);
+        if (*cur < lo) write_num(s, lo, why);
+        else if (*cur > hi) write_num(s, hi, why);
+    }
+}
+
+bool run_action(State& s)
+{
+    std::string k = kind_of(s), why;
+    if (!check(s)) return false;
+    if (k == "set") {
+        bool ok = write_num(s, s.def.value("value", 0.0), why);
+        log::info("Features", "{}: {}", s.def.value("name", "?"), ok ? "set" : why);
+        return ok;
+    }
+    json r = call_once(s, why);
+    if (!why.empty()) {
+        log::warn("Features", "{}: {}", s.def.value("name", "?"), why);
+        return false;
+    }
+    log::info("Features", "{} ran, returned {}", s.def.value("name", "?"), r.dump());
+    return true;
+}
+
+std::string make_id(const std::string& name)
+{
+    std::string id;
+    for (char c : util::lower(name)) id += isalnum((unsigned char)c) ? c : '-';
+    if (id.empty()) id = "feature";
+    std::string out = id;
+    for (int n = 2; g_items.count(out); n++) out = std::format("{}-{}", id, n);
+    return out;
+}
+
+bool valid(const json& f, std::string& why)
+{
+    if (!f.is_object()) { why = "not an object"; return false; }
+    if (!f.contains("name") || !f["name"].is_string() || f["name"].get<std::string>().empty()) { why = "missing name"; return false; }
+    if (f["name"].get<std::string>().size() > 80) { why = "name is longer than 80 characters"; return false; }
+    if (!f.contains("kind") || !f["kind"].is_string() || !kKinds.count(f["kind"].get<std::string>())) {
+        why = "kind must be freeze, set, patch, call, scale or clamp";
+        return false;
+    }
+    if (!f.contains("target") || !f["target"].is_object()) { why = "missing target"; return false; }
+    for (const char* k : { "value", "min", "max", "step", "clamp_min", "clamp_max" })
+        if (f.contains(k) && !f[k].is_number()) { why = std::string(k) + " must be a number"; return false; }
+    for (const char* k : { "group", "description", "hotkey", "value_type", "id" })
+        if (f.contains(k) && !f[k].is_string()) { why = std::string(k) + " must be text"; return false; }
+    if (f["kind"] == "patch") {
+        // "90 90 C3": 1 to 64 hex bytes. No wildcards: a patch writes exact bytes.
+        std::string b = f.contains("bytes") && f["bytes"].is_string() ? f["bytes"].get<std::string>() : "";
+        static const std::regex re("^\\s*[0-9A-Fa-f]{2}(\\s+[0-9A-Fa-f]{2}){0,63}\\s*$");
+        if (!std::regex_match(b, re)) { why = "bytes must be 1 to 64 hex bytes like 90 90 C3"; return false; }
+    }
+    return true;
+}
+
+void add_state(json def, bool enabled)
+{
+    State s;
+    std::string id = def.value("id", "");
+    if (id.empty() || g_items.count(id)) id = make_id(def.value("name", ""));
+    def["id"] = id;
+    s.key = hotkey::parse(def.value("hotkey", ""));
+    s.def = std::move(def);
+    s.enabled = false;
+    g_order.push_back(id);
+    auto& st = g_items[id] = std::move(s);
+    if (enabled && !is_action(kind_of(st))) {
+        // Patches go in now. Value features start ticking and wait for their pointers.
+        if (kind_of(st) == "patch") apply_enabled(st, true);
+        else st.enabled = true;
+    }
+}
+
+void loop()
+{
+    int n = 0;
+    while (g_run) {
+        {
+            std::lock_guard lock(g_mutex);
+            for (auto& id : g_order) {
+                auto& s = g_items[id];
+                try {
+                    if (s.key.valid() && s.watch.pressed(s.key)) {
+                        if (is_action(kind_of(s))) run_action(s);
+                        else apply_enabled(s, !s.enabled);
+                        changed();
+                    }
+                    tick(s);
+                    if (n % 40 == 0 && !s.enabled) check(s);  // refresh "unavailable" every 2 s
+                } catch (const std::exception& e) {
+                    // One bad feature turns itself off; the others and the game keep going.
+                    s.enabled = false;
+                    s.available = false;
+                    s.reason = std::string("stopped after an error: ") + e.what();
+                    log::warn("Features", "{} {}", s.def.value("name", id), s.reason);
+                    changed();
+                } catch (...) {
+                    s.enabled = false;
+                    s.available = false;
+                    s.reason = "stopped after an error";
+                    log::warn("Features", "{} {}", s.def.value("name", id), s.reason);
+                    changed();
+                }
+            }
+        }
+        n++;
+        Sleep(50);
+    }
+}
+
+}
+
+uint64_t revision() { return g_rev.load(); }
+
+std::vector<View> snapshot()
+{
+    std::lock_guard lock(g_mutex);
+    std::vector<View> out;
+    for (auto& id : g_order) {
+        auto& s = g_items[id];
+        View v;
+        v.id = id;
+        v.name = s.def.value("name", id);
+        v.description = s.def.value("description", "");
+        v.group = s.def.value("group", "");
+        v.kind = kind_of(s);
+        v.value_type = s.def.value("value_type", "float");
+        v.enabled = s.enabled;
+        v.available = s.available;
+        v.reason = s.reason;
+        v.is_action = is_action(v.kind);
+        v.has_value = v.kind == "freeze" || v.kind == "set" || v.kind == "scale" || v.kind == "clamp";
+        v.value = s.def.value("value", 0.0);
+        v.min = s.def.value("min", 0.0);
+        v.max = s.def.value("max", v.kind == "scale" ? 10.0 : 1000.0);
+        v.step = s.def.value("step", v.kind == "scale" ? 0.1 : 1.0);
+        v.hotkey = hotkey::format(s.key);
+        out.push_back(v);
+    }
+    return out;
+}
+
+bool set_enabled(const std::string& id, bool on)
+{
+    std::lock_guard lock(g_mutex);
+    auto it = g_items.find(id);
+    if (it == g_items.end()) return false;
+    if (is_action(kind_of(it->second))) return on ? run_action(it->second) : true;
+    bool ok = apply_enabled(it->second, on);
+    changed();
+    save();
+    return ok;
+}
+
+bool toggle(const std::string& id)
+{
+    std::lock_guard lock(g_mutex);
+    auto it = g_items.find(id);
+    return it != g_items.end() && set_enabled(id, !it->second.enabled);
+}
+
+bool set_value(const std::string& id, double value)
+{
+    std::lock_guard lock(g_mutex);
+    auto it = g_items.find(id);
+    if (it == g_items.end() || !std::isfinite(value)) return false;
+    it->second.def["value"] = value;
+    it->second.has_base = false;
+    changed();
+    save();
+    return true;
+}
+
+bool set_hotkey(const std::string& id, const std::string& key)
+{
+    std::lock_guard lock(g_mutex);
+    auto it = g_items.find(id);
+    if (it == g_items.end()) return false;
+    auto k = hotkey::parse(key);
+    if (!key.empty() && !k.valid()) return false;
+    it->second.key = k;
+    it->second.def["hotkey"] = hotkey::format(k);
+    changed();
+    save();
+    return true;
+}
+
+bool trigger(const std::string& id)
+{
+    std::lock_guard lock(g_mutex);
+    auto it = g_items.find(id);
+    return it != g_items.end() && run_action(it->second);
+}
+
+json file_doc();
+
+void load()
+{
+    std::lock_guard lock(g_mutex);
+    g_items.clear();
+    g_order.clear();
+    auto path = paths::file(kFile);
+    auto loaded = files::load_json(path);
+    if (!loaded.doc.is_object()) return;
+    std::vector<std::string> problems;
+    json list = loaded.doc.value("features", json::array());
+    if (!list.is_array()) { problems.push_back("\"features\" must be a list"); list = json::array(); }
+    for (auto& f : list) {
+        std::string why;
+        if (!valid(f, why)) {
+            problems.push_back(std::format("{} skipped: {}", f.is_object() ? f.value("name", "?") : "?", why));
+            continue;
+        }
+        add_state(f, f.value("enabled", false));
+    }
+    if (!problems.empty()) {
+        for (auto& p : problems) log::warn("Features", "mod_features.json: {}", p);
+        files::rewrite_clean(path, file_doc());
+    }
+    log::info("Features", "{} saved features loaded", g_order.size());
+    changed();
+}
+
+void start()
+{
+    if (g_run.exchange(true)) return;
+    g_thread = std::thread(loop);
+}
+
+void stop()
+{
+    if (!g_run.exchange(false)) return;
+    if (g_thread.joinable()) g_thread.join();
+}
+
+json list_json()
+{
+    std::lock_guard lock(g_mutex);
+    json out = json::array();
+    for (auto& id : g_order) {
+        auto& s = g_items[id];
+        json f = s.def;
+        f["enabled"] = s.enabled;
+        f["available"] = s.available;
+        f["reason"] = s.reason;
+        out.push_back(f);
+    }
+    return out;
+}
+
+json add(const json& def)
+{
+    std::lock_guard lock(g_mutex);
+    std::string why;
+    if (!valid(def, why)) throw std::runtime_error(why);
+    json d = def;
+    d.erase("enabled");
+    d.erase("available");
+    d.erase("reason");
+    add_state(d, false);
+    check(g_items[g_order.back()]);
+    log::info("Features", "Saved new feature \"{}\"", def.value("name", "?"));
+    changed();
+    save();
+    return g_items[g_order.back()].def;
+}
+
+json update(const std::string& id, const json& patch)
+{
+    std::lock_guard lock(g_mutex);
+    auto it = g_items.find(id);
+    if (it == g_items.end()) throw std::runtime_error("no feature with that id");
+    auto& s = it->second;
+    bool was = s.enabled;
+    if (was) apply_enabled(s, false);
+    for (auto& [k, v] : patch.items())
+        if (k != "id" && k != "enabled" && k != "available" && k != "reason") s.def[k] = v;
+    std::string why;
+    if (!valid(s.def, why)) throw std::runtime_error(why);
+    s.key = hotkey::parse(s.def.value("hotkey", ""));
+    s.healed_once = false;
+    if (was) apply_enabled(s, true);
+    changed();
+    save();
+    return s.def;
+}
+
+bool remove(const std::string& id)
+{
+    std::lock_guard lock(g_mutex);
+    auto it = g_items.find(id);
+    if (it == g_items.end()) return false;
+    if (it->second.enabled) apply_enabled(it->second, false);
+    g_items.erase(it);
+    g_order.erase(std::remove(g_order.begin(), g_order.end(), id), g_order.end());
+    changed();
+    save();
+    return true;
+}
+
+// What goes on disk: each def plus whether it was on. Runtime state such as
+// "available" and "reason" is worked out again on every load.
+json file_doc()
+{
+    json doc = { { "version", 1 }, { "features", json::array() } };
+    std::lock_guard lock(g_mutex);
+    for (auto& id : g_order) {
+        json f = g_items[id].def;
+        f["enabled"] = g_items[id].enabled;
+        doc["features"].push_back(f);
+    }
+    return doc;
+}
+
+bool save()
+{
+    json doc = file_doc();
+    auto path = paths::file(kFile);
+    bool ok = files::write_atomic(path, doc.dump(2));
+    if (ok) files::keep_backup(path);
+    return ok;
+}
+
+}

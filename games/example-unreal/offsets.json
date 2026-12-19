@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "game": "example-unreal",
+  "game_build": "1.0.0",
+  "unreal": {
+    "layout": "ue5",
+    "GObjects": {
+      "module": "ExampleUnreal-Win64-Shipping.exe",
+      "anchors": [ { "kind": "aob", "pattern": "48 8B 05 ? ? ? ? 48 8B 0C C8 48 8D 04 D1", "resolve": [ { "rip": 3 } ] } ]
+    },
+    "GNames": {
+      "module": "ExampleUnreal-Win64-Shipping.exe",
+      "anchors": [ { "kind": "aob", "pattern": "48 8D 0D ? ? ? ? E8 ? ? ? ? C6 05 ? ? ? ? 01 0F 10 03", "resolve": [ { "rip": 3 } ] } ]
+    },
+    "offsets": { "UObject.ProcessEvent": "0x4C" },
+    "bindings": {
+      "Player.Health": { "class": "ExampleCharacter", "property": "Health", "type": "FloatProperty" },
+      "Player.Stamina": { "class": "ExampleCharacter", "property": "Stamina", "type": "FloatProperty" }
+    }
+  }
+}

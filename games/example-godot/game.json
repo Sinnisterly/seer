@@ -1,0 +1,6 @@
+{
+  "id": "example-godot",
+  "display": "Example Godot 4 Game",
+  "engine": "godot4",
+  "exes": ["ExampleGodot.exe"]
+}

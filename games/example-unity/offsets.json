@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "game": "example-unity",
+  "game_build": "1.0.0",
+  "unity": {
+    "Player.Health": { "assembly": "Assembly-CSharp", "ns": "", "class": "PlayerHealth", "field": "currentHealth", "type": "Single" },
+    "Player.MaxHealth": { "assembly": "Assembly-CSharp", "ns": "", "class": "PlayerHealth", "field": "maxHealth", "type": "Single" },
+    "Player.Gold": { "assembly": "Assembly-CSharp", "ns": "Game.Economy", "class": "Wallet", "property": "Gold", "type": "Int32" },
+    "Player.TakeDamage": { "assembly": "Assembly-CSharp", "ns": "", "class": "PlayerHealth", "method": "TakeDamage", "params": 1 }
+  }
+}

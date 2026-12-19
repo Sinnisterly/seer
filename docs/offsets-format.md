@@ -1,0 +1,115 @@
+# Offsets format
+
+Each game has default offsets in `games/<name>/offsets.json`, built into the DLL. A `mod_offsets.json` next to the game overrides them entry by entry. Comments (`//`) and trailing commas are allowed.
+
+See `examples/offsets/` for a v1.0 file and the v1.1 file the runtime wrote after healing it. Load both in the Patch Diff tab to compare them.
+
+## Top level
+
+```jsonc
+{
+  "version": 2,
+  "game": "example-native",
+  "game_build": "1.0.0",
+  "targets": [ ... ],   // functions and globals found by anchors
+  "rvas":    { ... },   // fixed offsets and pointer chains
+  "structs": { ... },   // field layouts for the Native explorer
+  "unity":   { ... },   // Unity fields, properties and methods by name
+  "unreal":  { ... },   // GObjects / GNames anchors, layout, bindings
+  "godot":   { ... }    // SceneTree anchor and node offsets
+}
+```
+
+## targets
+
+```jsonc
+{
+  "name": "Player.TakeDamage",
+  "module": "Game.exe",                      // optional, the main exe by default
+  "site": { "kind": "entry", "verify": "53 48 83 EC ??" },
+  "resolve": { "rip": true, "deref": false, "add": 0 },   // optional
+  "anchors": [
+    { "kind": "sig", "pattern": "53 48 83 EC 30 48 89 CB 48 8D 05" },
+    { "kind": "string_xref", "string": "PLAYER_TAKE_DAMAGE" },
+    { "kind": "aob", "pattern": "29 53 10 8B 43 10", "yields": "owner" }
+  ],
+  "seen": { "build": "1.0.0", "site": "0x1010" }
+}
+```
+
+Anchor kinds:
+
+| Kind | Finds |
+| --- | --- |
+| `sig` | A function that starts with this pattern |
+| `aob` | A pattern anywhere in code. `yields`: `site` (the hit, default) or `owner` (the function around it) |
+| `string_xref` | Functions that reference this string. `yields: "site"` gives the reference itself |
+| `rtti_vfunc` | `class` + `index`: a virtual function from an MSVC RTTI vtable |
+| `target` | Another target by `name` |
+| `rva` | A fixed RVA |
+
+Any anchor can add `offset` and `hops` (`[{ "callers": 1 }]` or `[{ "callees": 2 }]`) to walk the call graph.
+
+Patterns use hex bytes with `?` or `??` as wildcards.
+
+`site.verify` checks the bytes at the result. `site.kind: "pattern"` searches inside the found function instead.
+
+## How repair works
+
+1. Every anchor runs and votes for an address.
+2. A match is **strong** when two or more anchors agree, or one anchor hits once and `site.verify` passes.
+3. If the result is not where `seen` says, the target is **Healed**.
+4. If nothing matches, the runtime loosens the broken patterns (wildcards over displacements and immediates) and scores the candidates.
+5. With `repair_policy=auto` (default), one strong candidate is applied live. With `ask`, or when there are several candidates, the target is **Pending** and the Health tab lets you pick.
+6. After a repair, the runtime writes `mod_offsets(YYYY-MM-DD_HH-MM-SS).json`. Nothing is written to `mod_offsets.json` until you press **Save** in the dashboard.
+
+Statuses: `ok`, `healed`, `pending`, `broken`. A broken target returns `0` from `targets::address()`. Features and hooks that use it turn off with a reason instead of crashing.
+
+## rvas
+
+```jsonc
+"Player.Health": { "from": "World.Instance", "rva": "0x0", "chain": ["0x8", "0x10"], "type": "int32" },
+"Game.Speed":    { "module": "Game.exe", "rva": "0x2A1F30", "type": "float" }
+```
+
+`chain` follows pointers: `[[base]+0x8]+0x10`. The last offset is added, not followed.
+
+## structs
+
+```jsonc
+"Player": { "size": "0x28", "fields": { "health": "0x10 int32", "name": "0x18 ptr" } }
+```
+
+Types: `int8`..`int64`, `uint8`..`uint64`, `float`, `double`, `bool`, `ptr`, `string`, `wstring`.
+
+## unity
+
+```jsonc
+"Player.Health": { "assembly": "Assembly-CSharp", "ns": "", "class": "PlayerHealth", "field": "currentHealth" },
+"Player.Gold":   { "class": "Wallet", "ns": "Game.Economy", "property": "Gold" },
+"Player.TakeDamage": { "class": "PlayerHealth", "method": "TakeDamage", "params": 1 }
+```
+
+Found by name at runtime. If a member was renamed, the runtime suggests close matches of the same type.
+
+## unreal
+
+```jsonc
+"unreal": {
+  "layout": "ue5",                          // ue3, ue4 or ue5
+  "GObjects": { "anchors": [ ... ] },
+  "GNames":   { "anchors": [ ... ] },
+  "offsets":  { "UObject.ProcessEvent": "0x4C" },
+  "bindings": { "Player.Health": { "class": "ExampleCharacter", "property": "Health" } }
+}
+```
+
+## godot
+
+```jsonc
+"godot": {
+  "version": 4,
+  "SceneTree": { "anchors": [ ... ] },
+  "offsets": { "SceneTree.root": "0x2B0", "Node.name": "0x190", "Node.children": "0x1A8" }
+}
+```

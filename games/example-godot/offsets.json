@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "game": "example-godot",
+  "game_build": "1.0.0",
+  "godot": {
+    "version": 4,
+    "SceneTree": {
+      "module": "ExampleGodot.exe",
+      "anchors": [ { "kind": "string_xref", "string": "SceneTree", "hops": [ { "callers": 1 } ] },
+                   { "kind": "aob", "pattern": "48 8B 05 ? ? ? ? 48 85 C0 74 ? 48 8B 80 ? ? ? ? C3", "resolve": [ { "rip": 3 } ] } ]
+    },
+    "offsets": { "SceneTree.root": "0x2B0", "Node.name": "0x190", "Node.children": "0x1A8" }
+  }
+}

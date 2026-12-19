@@ -1,0 +1,100 @@
+# Menu integration: the Self-found tab
+
+Features made in the dashboard show up live in your in-game menu, and changes made in game show up in the dashboard. In game you can toggle, change values, run actions and set hotkeys. Creating and editing features stays in the dashboard.
+
+Every option below reads a revision counter. Rebuild your list only when it changes, so calling it every frame is cheap.
+
+## Dear ImGui (DX11, DX12, Vulkan, OpenGL menus)
+
+```cpp
+#include "imgui.h"                       // your menu's own ImGui, first
+#include <loathe/imgui_self_found.hpp>
+
+if (ImGui::BeginTabItem("Self-found")) {
+    loathe::imgui::DrawSelfFoundTab();   // plain ImGui widgets
+    ImGui::EndTabItem();
+}
+```
+
+To match your menu's look, swap any widget for your own:
+
+```cpp
+auto w = loathe::imgui::DefaultWidgets();
+w.toggle = [](const char* label, bool* on, const char* tip) { return MyUi::Toggle(label, on, tip); };
+w.slider = [](const char* label, double* v, double lo, double hi, double step) { return MyUi::Slider(label, v, lo, hi, step); };
+w.header = [](const char* text) { MyUi::Section(text); };
+loathe::imgui::DrawSelfFoundTab(w);
+```
+
+The header is header-only and does not link ImGui itself, so it always uses your copy.
+
+## Other native menus (C++)
+
+```cpp
+#include <loathe/features.hpp>
+
+static uint64_t seen = 0;
+static std::vector<loathe::features::View> rows;
+
+void draw_self_found()
+{
+    if (loathe::features::revision() != seen) {
+        seen = loathe::features::revision();
+        rows = loathe::features::snapshot();
+    }
+    for (auto& f : rows) {
+        if (!f.available) { MyUi::Disabled(f.name, f.reason); continue; }
+        if (f.is_action) { if (MyUi::Button(f.name)) loathe::features::trigger(f.id); continue; }
+        bool on = f.enabled;
+        if (MyUi::Toggle(f.name, &on)) loathe::features::set_enabled(f.id, on);
+        if (f.has_value && MyUi::Slider(f.name, &f.value, f.min, f.max)) loathe::features::set_value(f.id, f.value);
+    }
+}
+```
+
+## Plain C exports
+
+For menus in another DLL, C, Lua FFI and so on. See `runtime/include/loathe/c_api.h`.
+
+```c
+uint64_t Loathe_FeaturesRevision(void);
+int  Loathe_FeatureCount(void);
+int  Loathe_GetFeature(int index, LoatheFeature* out);
+int  Loathe_ToggleFeature(const char* id);
+int  Loathe_SetFeatureEnabled(const char* id, int on);
+int  Loathe_SetFeatureValue(const char* id, double value);
+int  Loathe_SetFeatureHotkey(const char* id, const char* hotkey);
+int  Loathe_TriggerFeature(const char* id);
+int  Loathe_OpenDashboard(void);
+uintptr_t Loathe_GetTarget(const char* name);
+int  Loathe_TargetStatus(const char* name);  // 0 ok, 1 healed, 2 pending, 3 broken, -1 unknown
+```
+
+Get them with `GetProcAddress(GetModuleHandleW(L"version.dll"), "Loathe_FeatureCount")`.
+
+## Unity C# menus
+
+Copy `managed/LoatheFeatures.cs` and `managed/SelfFoundPage.cs` into your menu. They need no extra references.
+
+```csharp
+void OnGUI()
+{
+    // inside your window
+    Loathe.SelfFoundPage.Draw();
+}
+```
+
+Or build your own page with the wrapper:
+
+```csharp
+if (LoatheFeatures.Available && LoatheFeatures.Changed())
+    rows = LoatheFeatures.Snapshot();
+
+foreach (var f in rows)
+    if (f.IsAvailable && GUILayout.Toggle(f.Enabled, f.Name) != f.Enabled)
+        LoatheFeatures.Toggle(f.Id);
+```
+
+## Hotkeys
+
+Format: `F5`, `Ctrl+Shift+G`, `Alt+Num1`. Hotkeys only fire while the game window is focused.

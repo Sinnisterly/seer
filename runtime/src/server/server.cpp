@@ -1,0 +1,413 @@
+#include "loathe/dashboard.hpp"
+#include "core/internal.hpp"
+#include "loathe/log.hpp"
+#include "loathe/settings.hpp"
+#include "loathe/util.hpp"
+#include "server/api.hpp"
+#include "server/sha1.hpp"
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <bcrypt.h>
+#include <shellapi.h>
+
+#include <algorithm>
+#include <atomic>
+#include <format>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
+
+namespace loathe::dashboard {
+
+namespace {
+
+struct Client
+{
+    SOCKET s = INVALID_SOCKET;
+    std::mutex send_mutex;
+    bool ws = false;
+};
+
+std::mutex g_mutex;
+std::atomic<bool> g_running{ false };
+SOCKET g_listen = INVALID_SOCKET;
+int g_port = 0;
+std::string g_token;
+// Never destroyed: at process exit Windows has already killed this thread, and
+// destroying a joinable std::thread would call std::terminate.
+std::thread& g_accept = *new std::thread;
+std::thread& g_watchdog = *new std::thread;
+std::map<SOCKET, std::shared_ptr<Client>> g_clients;
+std::atomic<ULONGLONG> g_last_activity{ 0 };
+std::string g_page;  // gzipped dashboard
+
+std::string random_token()
+{
+    uint8_t b[16];
+    // No guessable fallback: without a real random key the server does not start.
+    if (BCryptGenRandom(nullptr, b, sizeof b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return {};
+    std::string out;
+    for (auto x : b) out += std::format("{:02x}", x);
+    return out;
+}
+
+bool send_all(SOCKET s, const char* data, size_t n)
+{
+    while (n) {
+        int w = send(s, data, (int)std::min<size_t>(n, 1 << 20), 0);
+        if (w <= 0) return false;
+        data += w;
+        n -= w;
+    }
+    return true;
+}
+
+void send_frame(Client& c, uint8_t opcode, const std::string& payload)
+{
+    std::string f;
+    f += (char)(0x80 | opcode);
+    if (payload.size() < 126) f += (char)payload.size();
+    else if (payload.size() < 65536) {
+        f += (char)126;
+        f += (char)(payload.size() >> 8);
+        f += (char)(payload.size() & 0xFF);
+    } else {
+        f += (char)127;
+        for (int i = 7; i >= 0; i--) f += (char)((uint64_t)payload.size() >> (i * 8) & 0xFF);
+    }
+    f += payload;
+    std::lock_guard lock(c.send_mutex);
+    send_all(c.s, f.data(), f.size());
+}
+
+bool recv_exact(SOCKET s, char* out, size_t n)
+{
+    while (n) {
+        int r = recv(s, out, (int)n, 0);
+        if (r <= 0) return false;
+        out += r;
+        n -= r;
+    }
+    return true;
+}
+
+void http_reply(SOCKET s, const char* status, const char* type, const std::string& body, const char* extra = "")
+{
+    std::string head = std::format(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n"
+        "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n{}\r\n",
+        status, type, body.size(), extra);
+    send_all(s, head.data(), head.size());
+    send_all(s, body.data(), body.size());
+}
+
+std::string header(const std::string& req, const std::string& name)
+{
+    std::string l = util::lower(req);
+    auto p = l.find("\r\n" + util::lower(name) + ":");
+    if (p == std::string::npos) return {};
+    p += name.size() + 3;
+    auto e = req.find("\r\n", p);
+    return util::trim(req.substr(p, e - p));
+}
+
+std::string query(const std::string& path, const std::string& key)
+{
+    auto q = path.find('?');
+    if (q == std::string::npos) return {};
+    for (auto& kv : util::split(path.substr(q + 1), '&')) {
+        auto eq = kv.find('=');
+        if (eq != std::string::npos && kv.substr(0, eq) == key) return kv.substr(eq + 1);
+    }
+    return {};
+}
+
+bool host_ok(const std::string& host)
+{
+    // Blocks DNS rebinding: only our own loopback names are accepted.
+    return host == std::format("127.0.0.1:{}", g_port) || host == std::format("localhost:{}", g_port);
+}
+
+bool origin_ok(const std::string& origin)
+{
+    return origin.empty() || origin == std::format("http://127.0.0.1:{}", g_port) || origin == std::format("http://localhost:{}", g_port);
+}
+
+void ws_loop(std::shared_ptr<Client> c)
+{
+    while (g_running) {
+        char h[2];
+        if (!recv_exact(c->s, h, 2)) break;
+        uint8_t op = h[0] & 0x0F;
+        bool masked = h[1] & 0x80;
+        uint64_t len = h[1] & 0x7F;
+        if (len == 126) {
+            char b[2];
+            if (!recv_exact(c->s, b, 2)) break;
+            len = (uint8_t)b[0] << 8 | (uint8_t)b[1];
+        } else if (len == 127) {
+            char b[8];
+            if (!recv_exact(c->s, b, 8)) break;
+            len = 0;
+            for (int i = 0; i < 8; i++) len = len << 8 | (uint8_t)b[i];
+        }
+        if (len > (1u << 20) || !masked) break;  // 1 MB is far above any request. Browsers always mask.
+        char mask[4];
+        if (!recv_exact(c->s, mask, 4)) break;
+        std::string payload(len, '\0');
+        if (len && !recv_exact(c->s, payload.data(), len)) break;
+        for (size_t i = 0; i < len; i++) payload[i] ^= mask[i % 4];
+        if (op == 0x8) { send_frame(*c, 0x8, ""); break; }
+        if (op == 0x9) { send_frame(*c, 0xA, payload); continue; }
+        if (op != 0x1) continue;
+        touch();
+        json req = json::parse(payload, nullptr, false);
+        json res;
+        if (req.is_discarded()) res = { { "ok", false }, { "error", "not JSON" } };
+        else res = api::handle(req);
+        send_frame(*c, 0x1, res.dump(-1, ' ', false, json::error_handler_t::replace));
+    }
+}
+
+void serve_one(const std::shared_ptr<Client>& c);
+
+// Runs one connection. Nothing thrown here may reach the thread boundary, or the
+// whole game would close, so everything is caught.
+void serve(std::shared_ptr<Client> c)
+{
+    try {
+        serve_one(c);
+    } catch (const std::exception& e) {
+        log::warn("Dashboard", "Connection dropped: {}", e.what());
+    } catch (...) {
+        log::warn("Dashboard", "Connection dropped");
+    }
+    closesocket(c->s);
+    std::lock_guard lock(g_mutex);
+    g_clients.erase(c->s);
+}
+
+void serve_one(const std::shared_ptr<Client>& c)
+{
+    // A client that connects and sends nothing must not hold a slot forever.
+    DWORD wait_ms = 10000;
+    setsockopt(c->s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&wait_ms, sizeof wait_ms);
+    std::string req;
+    char buf[4096];
+    while (req.find("\r\n\r\n") == std::string::npos && req.size() < 16384) {
+        int r = recv(c->s, buf, sizeof buf, 0);
+        if (r <= 0) break;
+        req.append(buf, r);
+    }
+    auto line_end = req.find("\r\n");
+    auto parts = util::split(req.substr(0, line_end), ' ');
+    if (parts.size() < 2 || parts[0] != "GET") {
+        http_reply(c->s, "405 Method Not Allowed", "text/plain", "Only GET is supported.");
+    } else if (!host_ok(header(req, "host"))) {
+        http_reply(c->s, "403 Forbidden", "text/plain", "Wrong host.");
+    } else {
+        std::string path = parts[1];
+        std::string route = path.substr(0, path.find('?'));
+        bool token_ok = query(path, "t") == g_token;
+        if (route == "/ws" && util::lower(header(req, "upgrade")) == "websocket") {
+            if (!token_ok || !origin_ok(header(req, "origin"))) {
+                http_reply(c->s, "403 Forbidden", "text/plain", "Not allowed.");
+            } else {
+                std::string accept = server::base64(server::sha1(header(req, "sec-websocket-key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+                std::string head = std::format("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", accept);
+                send_all(c->s, head.data(), head.size());
+                DWORD forever = 0;  // an open dashboard can be quiet for a long time
+                setsockopt(c->s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&forever, sizeof forever);
+                c->ws = true;
+                log::info("Dashboard", "Dashboard connected");
+                ws_loop(c);
+                log::info("Dashboard", "Dashboard disconnected");
+            }
+        } else if (route == "/" || route == "/index.html") {
+            if (!token_ok) {
+                http_reply(c->s, "403 Forbidden", "text/html; charset=utf-8",
+                           "<!doctype html><meta charset=utf-8><title>Dashboard</title><body style=\"font:15px system-ui;background:#0f1218;color:#e6e9ef;padding:40px\">"
+                           "<h2>This link needs its key</h2><p>Open the dashboard from the game (default Ctrl+F8) or copy the full link from loathe.log.</p>");
+            } else if (g_page.empty()) {
+                http_reply(c->s, "404 Not Found", "text/plain", "This build has no dashboard.");
+            } else {
+                touch();
+                http_reply(c->s, "200 OK", "text/html; charset=utf-8", g_page,
+                           "Content-Encoding: gzip\r\nContent-Security-Policy: default-src 'self' 'unsafe-inline' data: ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:\r\n");
+            }
+        } else if (route == "/health") {
+            http_reply(c->s, "200 OK", "application/json", token_ok ? R"({"ok":true})" : R"({"ok":false})");
+        } else {
+            http_reply(c->s, "404 Not Found", "text/plain", "Not found.");
+        }
+    }
+}
+
+void accept_loop()
+{
+    while (g_running) {
+        SOCKET s = accept(g_listen, nullptr, nullptr);
+        if (s == INVALID_SOCKET) break;
+        auto c = std::make_shared<Client>();
+        c->s = s;
+        {
+            std::lock_guard lock(g_mutex);
+            if (g_clients.size() >= 16) { closesocket(s); continue; }
+            g_clients[s] = c;
+        }
+        std::thread(serve, c).detach();
+    }
+}
+
+BOOL CALLBACK find_main_window(HWND h, LPARAM p)
+{
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid == GetCurrentProcessId() && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) {
+        *reinterpret_cast<HWND*>(p) = h;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+void watchdog()
+{
+    HWND main = nullptr;
+    ULONGLONG hung_since = 0;
+    while (g_running) {
+        for (int i = 0; i < 50 && g_running; i++) Sleep(100);
+        if (!g_running) break;
+        auto s = settings::get();
+        ULONGLONG idle = GetTickCount64() - g_last_activity.load();
+        if (idle > (ULONGLONG)s.idle_minutes * 60000) {
+            log::info("Dashboard", "Nothing happened for {} minute{}, stopping the dashboard server. Press {} to start it again.",
+                      s.idle_minutes, s.idle_minutes == 1 ? "" : "s", s.key_dashboard);
+            std::thread(stop).detach();
+            return;
+        }
+        // A game window that stops answering for a minute counts as a crash or hang.
+        if (!main || !IsWindow(main)) {
+            EnumWindows(find_main_window, reinterpret_cast<LPARAM>(&main));
+        }
+        if (main && IsHungAppWindow(main)) {
+            if (!hung_since) hung_since = GetTickCount64();
+            if (GetTickCount64() - hung_since > 60000) {
+                log::warn("Dashboard", "The game window stopped responding, stopping the dashboard server");
+                std::thread(stop).detach();
+                return;
+            }
+        } else {
+            hung_since = 0;
+        }
+    }
+}
+
+void broadcast(const std::string& event, const json& data)
+{
+    if (!g_running) return;
+    std::string msg = json{ { "event", event }, { "data", data } }.dump(-1, ' ', false, json::error_handler_t::replace);
+    std::vector<std::shared_ptr<Client>> list;
+    {
+        std::lock_guard lock(g_mutex);
+        for (auto& [s, c] : g_clients)
+            if (c->ws) list.push_back(c);
+    }
+    for (auto& c : list) send_frame(*c, 0x1, msg);
+}
+
+}
+
+bool start()
+{
+    // Logging can call back into broadcast(), so nothing below logs while holding g_mutex.
+    std::unique_lock lock(g_mutex);
+    if (g_running) return true;
+    if (!detail::mod().dashboard) return false;
+    if (g_page.empty())
+        if (auto p = detail::resource("DASHBOARD")) g_page = std::move(*p);
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
+    int want = settings::get().port;
+    for (int port = want; port < want + 10; port++) {
+        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s == INVALID_SOCKET) break;
+        BOOL excl = TRUE;
+        setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&excl, sizeof excl);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons((u_short)port);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(s, (sockaddr*)&addr, sizeof addr) == 0 && listen(s, 8) == 0) {
+            g_listen = s;
+            g_port = port;
+            break;
+        }
+        closesocket(s);
+    }
+    if (g_listen == INVALID_SOCKET) {
+        lock.unlock();
+        log::error("Dashboard", "Ports {} to {} are all taken, dashboard is off", want, want + 9);
+        return false;
+    }
+    g_token = random_token();
+    if (g_token.empty()) {
+        closesocket(g_listen);
+        g_listen = INVALID_SOCKET;
+        lock.unlock();
+        log::error("Dashboard", "Could not make a random key, dashboard is off");
+        return false;
+    }
+    g_running = true;
+    g_last_activity = GetTickCount64();
+    detail::set_emitter(broadcast);
+    g_accept = std::thread(accept_loop);
+    g_watchdog = std::thread(watchdog);
+    lock.unlock();
+    api::start_watches();
+    log::info("Dashboard", "Dashboard ready at http://127.0.0.1:{}/?t={}", g_port, g_token);
+    return true;
+}
+
+void stop()
+{
+    std::vector<std::shared_ptr<Client>> clients;
+    {
+        std::lock_guard lock(g_mutex);
+        if (!g_running.exchange(false)) return;
+        detail::set_emitter(nullptr);
+        closesocket(g_listen);
+        g_listen = INVALID_SOCKET;
+        for (auto& [s, c] : g_clients) clients.push_back(c);
+    }
+    // serve() closes each socket itself once its read fails.
+    for (auto& c : clients) shutdown(c->s, SD_BOTH);
+    api::stop_watches();
+    if (!detail::shutting_down()) {
+        if (g_accept.joinable() && g_accept.get_id() != std::this_thread::get_id()) g_accept.join();
+        if (g_watchdog.joinable() && g_watchdog.get_id() != std::this_thread::get_id()) g_watchdog.join();
+    } else {
+        // During process exit threads are already gone; just let go of them.
+        if (g_accept.joinable()) g_accept.detach();
+        if (g_watchdog.joinable()) g_watchdog.detach();
+    }
+    log::info("Dashboard", "Dashboard server stopped");
+}
+
+bool running() { return g_running; }
+
+bool open()
+{
+    if (!start()) return false;
+    std::wstring u = util::widen(url());
+    ShellExecuteW(nullptr, L"open", u.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return true;
+}
+
+std::string url() { return g_running ? std::format("http://127.0.0.1:{}/?t={}", g_port, g_token) : std::string(); }
+int port() { return g_running ? g_port : 0; }
+void touch() { g_last_activity = GetTickCount64(); }
+
+}

@@ -1,0 +1,94 @@
+{
+  "version": 2,
+  "game": "example-native",
+  "game_build": "1.0.0",
+  "targets": [
+    {
+      "name": "Player.TakeDamage",
+      "site": {
+        "kind": "entry",
+        "verify": "53 48 83 EC ??"
+      },
+      "anchors": [
+        {
+          "kind": "sig",
+          "pattern": "53 48 83 EC 30 48 89 CB 48 8D 05"
+        },
+        {
+          "kind": "string_xref",
+          "string": "PLAYER_TAKE_DAMAGE"
+        },
+        {
+          "kind": "aob",
+          "pattern": "29 53 10 8B 43 10",
+          "yields": "owner"
+        }
+      ],
+      "seen": {
+        "build": "1.0.0",
+        "site": "0x1010"
+      }
+    },
+    {
+      "name": "World.Instance",
+      "site": {
+        "kind": "entry"
+      },
+      "resolve": {
+        "rip": true
+      },
+      "anchors": [
+        {
+          "kind": "aob",
+          "pattern": "48 8B 05 ? ? ? ? 48 85 C0 74 ? 48 8B 40 08 C3"
+        }
+      ]
+    },
+    {
+      "name": "Hud.Draw",
+      "anchors": [
+        {
+          "kind": "sig",
+          "pattern": "DE AD BE EF 48 89 5C 24 08 57 48 83 EC 20"
+        }
+      ]
+    }
+  ],
+  "rvas": {
+    "Player.Health": {
+      "from": "World.Instance",
+      "rva": "0x0",
+      "chain": [
+        "0x8",
+        "0x10"
+      ],
+      "type": "int32"
+    },
+    "Player.Speed": {
+      "from": "World.Instance",
+      "rva": "0x0",
+      "chain": [
+        "0x8",
+        "0x14"
+      ],
+      "type": "float"
+    }
+  },
+  "structs": {
+    "Player": {
+      "size": "0x28",
+      "fields": {
+        "health": "0x10 int32",
+        "speed": "0x14 float",
+        "name": "0x18 ptr",
+        "alive": "0x20 bool"
+      }
+    },
+    "World": {
+      "size": "0x10",
+      "fields": {
+        "player": "0x8 ptr"
+      }
+    }
+  }
+}

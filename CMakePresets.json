@@ -1,0 +1,90 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "mingw-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "toolchainFile": "${sourceDir}/cmake/mingw-w64-x86_64.cmake",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "LOATHE_PROXY": "version", "LOATHE_HOOK_BACKEND": "minhook" }
+    },
+    {
+      "name": "win64-native",
+      "displayName": "x64 native game (MinGW)",
+      "inherits": "mingw-base",
+      "cacheVariables": { "LOATHE_GAMES": "example-native" }
+    },
+    {
+      "name": "win64-unity",
+      "displayName": "x64 Unity game, Mono and IL2CPP (MinGW)",
+      "inherits": "mingw-base",
+      "cacheVariables": { "LOATHE_GAMES": "example-unity", "LOATHE_WITH_MANAGED": "ON" }
+    },
+    {
+      "name": "win64-bundle",
+      "displayName": "x64 every example game in one DLL (MinGW)",
+      "inherits": "mingw-base",
+      "cacheVariables": { "LOATHE_GAMES": "example-native;example-unity;example-unreal;example-godot", "LOATHE_WITH_MANAGED": "ON" }
+    },
+    {
+      "name": "win64-native-safetyhook",
+      "displayName": "x64 native game with SafetyHook (MinGW)",
+      "inherits": "win64-native",
+      "cacheVariables": { "LOATHE_HOOK_BACKEND": "safetyhook" }
+    },
+    {
+      "name": "win64-native-debug",
+      "displayName": "x64 native game, debug (MinGW)",
+      "inherits": "win64-native",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "win32-native",
+      "displayName": "x86 native game (MinGW)",
+      "inherits": "mingw-base",
+      "toolchainFile": "${sourceDir}/cmake/mingw-w64-i686.cmake",
+      "cacheVariables": { "LOATHE_GAMES": "example-native" }
+    },
+    {
+      "name": "msvc-base",
+      "hidden": true,
+      "generator": "Visual Studio 17 2022",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "architecture": "x64",
+      "cacheVariables": { "LOATHE_PROXY": "version", "LOATHE_HOOK_BACKEND": "minhook" },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "win64-native-msvc",
+      "displayName": "x64 native game (Visual Studio)",
+      "inherits": "msvc-base",
+      "cacheVariables": { "LOATHE_GAMES": "example-native" }
+    },
+    {
+      "name": "win64-unity-msvc",
+      "displayName": "x64 Unity game (Visual Studio)",
+      "inherits": "msvc-base",
+      "cacheVariables": { "LOATHE_GAMES": "example-unity", "LOATHE_WITH_MANAGED": "ON" }
+    },
+    {
+      "name": "win32-native-msvc",
+      "displayName": "x86 native game (Visual Studio)",
+      "inherits": "msvc-base",
+      "architecture": "Win32",
+      "cacheVariables": { "LOATHE_GAMES": "example-native" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "win64-native", "configurePreset": "win64-native" },
+    { "name": "win64-unity", "configurePreset": "win64-unity" },
+    { "name": "win64-bundle", "configurePreset": "win64-bundle" },
+    { "name": "win64-native-safetyhook", "configurePreset": "win64-native-safetyhook" },
+    { "name": "win64-native-debug", "configurePreset": "win64-native-debug" },
+    { "name": "win32-native", "configurePreset": "win32-native" },
+    { "name": "win64-native-msvc", "configurePreset": "win64-native-msvc", "configuration": "Release" },
+    { "name": "win64-unity-msvc", "configurePreset": "win64-unity-msvc", "configuration": "Release" },
+    { "name": "win32-native-msvc", "configurePreset": "win32-native-msvc", "configuration": "Release" }
+  ]
+}
