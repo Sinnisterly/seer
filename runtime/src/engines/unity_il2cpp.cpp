@@ -7,6 +7,7 @@
 // Unity allows most of its API only on the game's main thread, so anything that
 // runs game code (property getters, method calls, finding objects) is sent there
 // through core/main_thread. Plain field reads and writes go straight to memory.
+#include "core/unity_close.hpp"
 #include "core/main_thread.hpp"
 #include "engines/common.hpp"
 #include "engines/factories.hpp"
@@ -70,6 +71,8 @@ struct Api
 #define F(ret, name, ...) ret (*name)(__VA_ARGS__) = nullptr;
     F(void*, domain_get)
     F(void*, thread_attach, void*)
+    F(void*, thread_current)
+    F(void, thread_detach, void*)
     F(void**, domain_get_assemblies, void*, size_t*)
     F(void*, assembly_get_image, void*)
     F(const char*, image_get_name, void*)
@@ -158,7 +161,7 @@ public:
     explicit Il2cppEngine(HMODULE mod) : m_mod(mod)
     {
 #define L(name) m_api.name = reinterpret_cast<decltype(m_api.name)>(GetProcAddress(mod, "il2cpp_" #name));
-        L(domain_get) L(thread_attach) L(domain_get_assemblies) L(assembly_get_image) L(image_get_name)
+        L(domain_get) L(thread_attach) L(thread_current) L(thread_detach) L(domain_get_assemblies) L(assembly_get_image) L(image_get_name)
         L(image_get_class_count) L(image_get_class) L(class_get_name) L(class_get_namespace) L(class_get_parent)
         L(class_get_fields) L(class_get_methods) L(class_get_properties) L(class_from_name) L(class_get_type) L(class_from_type)
         L(class_is_enum) L(class_enum_basetype) L(class_is_valuetype) L(class_value_size) L(class_get_flags) L(class_is_interface)
@@ -199,7 +202,7 @@ public:
     // What the game says about itself: Application.version and friends.
     json info() override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         if (!attach()) return nullptr;
         load_images();
         try {
@@ -234,7 +237,7 @@ public:
 
     void resolve_bindings() override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         if (!attach()) return;
         load_images();
         json sec = targets::section("unity");
@@ -244,7 +247,7 @@ public:
 
     json layout_dump() override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         if (!attach()) return json::object();
         json out = json::object();
         json sec = targets::section("unity");
@@ -266,7 +269,7 @@ public:
 
     json tree(const json& a) override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         need();
         load_images();
         std::string parent = a.value("parent", "");
@@ -313,7 +316,7 @@ public:
 
     json inspect(const json& a) override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         need();
         load_images();
         std::string id = a.value("id", "");
@@ -351,7 +354,7 @@ public:
 
     json set(const json& a) override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         need();
         load_images();
         std::string id = a.value("id", ""), name = a.value("member", "");
@@ -381,7 +384,7 @@ public:
 
     json invoke(const json& a) override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         need();
         load_images();
         std::string id = a.value("id", ""), name = a.value("member", "");
@@ -409,7 +412,7 @@ public:
 
     json classes(const json& a) override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         need();
         load_images();
         std::string f = util::lower(a.value("filter", ""));
@@ -428,7 +431,7 @@ public:
 
     json class_info(const json& a) override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         need();
         void* k = cls_from_id(a.value("id", ""));
         if (!k) throw std::runtime_error("pick a class");
@@ -449,7 +452,7 @@ public:
     {
         json r = self::search_generic(*this, a);
         std::string q = util::lower(util::trim(a.value("query", "")));
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         if (!attach()) return r;
         try {
             json objs = on_main([&] {
@@ -482,7 +485,7 @@ public:
     json discover(const json& a) override
     {
         json r = self::discover_generic(*this, a);
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         if (!attach() || !r.contains("categories")) return r;
         std::unordered_map<std::string, bool> live;
         try {
@@ -550,7 +553,7 @@ public:
     // The live object a class member belongs to, so the Explorer can open it.
     json locate(const json& a) override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         need();
         load_images();
         std::string id = a.value("id", ""), mname = a.value("member", "");
@@ -576,7 +579,7 @@ public:
     // scripts, and script.json (method names by address) for IDA and Ghidra scripts.
     json dump(const std::filesystem::path& dir) override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         if (!m_ok || !attach()) return { { "files", json::array() }, { "notes", { "IL2CPP is not ready, so only the metadata file and native dump ran" } } };
         load_images();
         namespace fs = std::filesystem;
@@ -690,7 +693,7 @@ public:
 
     json read_ref(const json& r) override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         if (!attach()) return nullptr;
         load_images();
         try {
@@ -704,7 +707,7 @@ public:
 
     json read_refs(const json& refs) override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         json out = json::array();
         if (!attach()) {
             for (size_t i = 0; i < refs.size(); i++) out.push_back(nullptr);
@@ -727,7 +730,7 @@ public:
 
     bool write_ref(const json& r, const json& v) override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         if (!attach()) return false;
         load_images();
         try {
@@ -758,7 +761,7 @@ public:
 
     json call_ref(const json& r, const json& args) override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         if (!attach()) return nullptr;
         load_images();
         json ref = expand(r);
@@ -778,7 +781,7 @@ public:
 
     bool skip_method(const json& r, bool on) override
     {
-        std::lock_guard lock(m_mutex);
+        Operation lock(*this);
         if (!attach()) return false;
         json ref = expand(r);
         void* m = method_for(ref, -1);
@@ -824,15 +827,39 @@ private:
         return out;
     }
 
+    // The recursive lock serializes calls and protects the attachment state.
+    // Only the outer operation releases a worker that Seer attached itself.
+    unsigned depth = 0;
+    void* owned_thread = nullptr;
+    struct Operation {
+        Il2cppEngine& engine;
+        std::lock_guard<std::recursive_mutex> lock;
+        explicit Operation(Il2cppEngine& e) : engine(e), lock(e.m_mutex) { ++engine.depth; }
+        ~Operation() {
+            if (--engine.depth || !engine.owned_thread) return;
+            auto* thread = engine.owned_thread;
+            engine.owned_thread = nullptr;
+            if (!detail::shutting_down())
+                guarded([&] { engine.m_api.thread_detach(thread); });
+        }
+    };
+
     bool attach()
     {
-        if (!m_ok) return false;
+        if (!m_ok || !m_domain || detail::shutting_down() || detail::unity_closing()) return false;
+        if (owned_thread) return true;
+        if (m_api.thread_current && m_api.thread_detach) {
+            void* current = nullptr;
+            if (!guarded([&] { current = m_api.thread_current(); }).ok) return false;
+            if (current) return true;
+            return guarded([&] { owned_thread = m_api.thread_attach(m_domain); }).ok && owned_thread;
+        }
+        // Older export sets cannot identify ownership. Preserve their behavior.
         thread_local bool attached = false;
-        if (attached) return true;
-        void* d = m_domain;
-        if (!d) return false;
-        void* thread = nullptr;
-        attached = guarded([&] { thread = m_api.thread_attach(d); }).ok && thread != nullptr;
+        if (!attached) {
+            void* thread = nullptr;
+            attached = guarded([&] { thread = m_api.thread_attach(m_domain); }).ok && thread;
+        }
         return attached;
     }
 

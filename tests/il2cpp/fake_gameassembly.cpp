@@ -473,7 +473,23 @@ API void fake_status(char* out, int n)
 }
 
 API void* il2cpp_domain_get() { return g_main ? &g_domain : nullptr; }
-API void* il2cpp_thread_attach(void*) { return &g_domain; }
+static thread_local bool worker_attached = false;
+static volatile LONG workers = 0, invalid_detach = 0, total = 0;
+API void* il2cpp_thread_current() { return GetCurrentThreadId() == g_main || worker_attached ? &g_domain : nullptr; }
+API void* il2cpp_thread_attach(void*) {
+    if (!il2cpp_thread_current()) {
+        worker_attached = true;
+        InterlockedIncrement(&workers);
+        InterlockedIncrement(&total);
+    }
+    return &g_domain;
+}
+API void il2cpp_thread_detach(void* thread) {
+    if (!worker_attached || thread != &g_domain) { InterlockedIncrement(&invalid_detach); return; }
+    worker_attached = false;
+    InterlockedDecrement(&workers);
+}
+API int fake_balanced() { return total > 0 && !workers && !invalid_detach; }
 API void** il2cpp_domain_get_assemblies(void*, size_t* n)
 {
     *n = g_asms.size();

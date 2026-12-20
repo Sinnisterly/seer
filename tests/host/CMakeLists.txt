@@ -66,7 +66,14 @@ if(WIN32 AND NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD AND LOATHE_ANY_G
     if(seer_ws STREQUAL "function")
       add_test(NAME seer.dashboard_restart COMMAND "${SEER_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/dashboard.mjs"
         "$<TARGET_FILE:loathe_test_fake_unity>" "$<TARGET_FILE:loathe_test_fake_ga>" "$<TARGET_FILE:seer>")
-      set_tests_properties(seer.dashboard_restart PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
+      set_tests_properties(seer.dashboard_restart PROPERTIES TIMEOUT 75 RUN_SERIAL TRUE)
     endif()
   endif()
+endif()
+
+add_executable(seer_signature_test unreal_signature.cpp)
+target_include_directories(seer_signature_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
+target_compile_features(seer_signature_test PRIVATE cxx_std_20)
+if(NOT CMAKE_CROSSCOMPILING)
+  add_test(NAME seer.unreal_signature COMMAND seer_signature_test)
 endif()

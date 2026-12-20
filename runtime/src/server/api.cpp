@@ -583,7 +583,7 @@ std::map<std::string, Handler>& table()
             if (!features::set_enabled(arg_str(a, "id"), a.value("on", true))) throw Fail("it could not be switched, see the log");
             return json{ { "ok", true } };
         };
-        h["features.value"] = [](const json& a) { if (!features::set_value(arg_str(a, "id"), a.value("value", 0.0))) throw Fail("Could not set or save the value. Refresh the list and check the log."); return json{ { "ok", true } }; };
+        h["features.value"] = [](const json& a) { if (!a.contains("value") || !a["value"].is_number()) throw Fail("A numeric value is required."); if (!features::set_value(arg_str(a, "id"), a.at("value").get<double>())) throw Fail("Could not set or save the value. Refresh the list and check the log."); return json{ { "ok", true } }; };
         h["features.hotkey"] = [](const json& a) {
             if (!features::set_hotkey(arg_str(a, "id"), a.value("hotkey", ""))) throw Fail("Could not set or save the hotkey. Check the key and folder permissions.");
             return json{ { "ok", true } };

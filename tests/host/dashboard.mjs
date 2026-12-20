@@ -1,8 +1,9 @@
+import { createInterface } from "node:readline";
 // Exercise the built SDK against the bundled host only. Each run owns its files.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, renameSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -28,31 +29,60 @@ function fixture(version, stride, count) {
   return b;
 }
 
-async function connect(previous) {
-  const log = join(dir, "seer.log");
-  for (let attempt = 0; attempt < 60; ++attempt) {
-    const text = existsSync(log) ? readFileSync(log, "utf8") : "";
-    const url = text.match(/http:\/\/127\.0\.0\.1:\d+\/\?t=\w+/)?.[0];
-    if (url && url !== previous) {
-      const socket = new WebSocket(url.replace("http:", "ws:").replace("/?", "/ws?"));
-      await once(socket, "open", {signal: AbortSignal.timeout(3000)});
-      let id = 0;
-      const request = (op, args = {}, expected = true) => new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(Error(op + " timed out")), 5000);
-        socket.onmessage = event => {
-          const m = JSON.parse(event.data);
-          if (m.id !== id) return;
-          clearTimeout(timer);
-          if (m.ok === expected) resolve(m.result);
-          else reject(Error(op + " unexpected reply " + m.error));
-        };
-        socket.send(JSON.stringify({ id: ++id, op, args }));
-      });
-      return {request, url, socket};
-    }
-    await sleep(100);
+async function connect(child, previous) {
+  const line = await once(createInterface({input:child.stdout}), "line", {signal: AbortSignal.timeout(9000)});
+  const url = line[0].toString().trim();
+  assert.ok(/^http:\/\/127\.0\.0\.1:\d+\/\?t=[0-9a-f]{32}$/.test(url), "Fixture did not return a session");
+  const current = new URL(url);
+  const key = current.searchParams.get("t");
+  const rejected = async path => {
+    const response = await fetch(current.origin + path);
+    assert.equal(response.status, 403);
+    await response.text();
+  };
+  await rejected("/");
+  await rejected("/export");
+  const crossSite = await fetch(current.origin + "/export" + current.search, {
+    headers: {Origin:"https://untrusted.invalid"}
+  });
+  assert.equal(crossSite.status, 403);
+  await crossSite.text();
+  assert.equal((await (await fetch(current.origin + "/health")).json()).ok, false);
+  assert.equal((await (await fetch(current.origin + "/health" + current.search)).json()).ok, true);
+  if (previous) {
+    const old = new URL(previous).searchParams.get("t");
+    assert.ok(key !== old, "Session key was reused");
+    await rejected("/?t=" + old);
   }
-  throw Error("Fixture dashboard did not start");
+  const page = await fetch(url);
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get("cache-control"), "no-store");
+  assert.equal(page.headers.get("x-frame-options"), "DENY");
+  await page.arrayBuffer();
+  const socket = new WebSocket(url.replace("http:", "ws:").replace("/?", "/ws?"));
+  await once(socket, "open", {signal: AbortSignal.timeout(3000)});
+  let id = 0;
+  const request = (op, args = {}, expected = true) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error(op + " timed out")), 5000);
+    socket.onmessage = event => {
+      const m = JSON.parse(event.data);
+      if (m.id !== id) return;
+      clearTimeout(timer);
+      if (m.ok === expected) resolve(m.result);
+      else reject(Error(op + " unexpected reply " + m.error));
+    };
+    socket.send(JSON.stringify({ id: ++id, op, args }));
+  });
+  return {request, url, socket};
+}
+
+async function expectGold(value) {
+  for (let i = 0; i < 35; ++i) {
+    const file = join(dir, "status.txt");
+    if (existsSync(file) && readFileSync(file, "utf8").includes("gold " + value + " ")) return;
+    await sleep(80);
+  }
+  throw Error("Game did not report gold " + value);
 }
 
 async function exportMetadata(request, input, expectedError) {
@@ -74,28 +104,71 @@ async function exportMetadata(request, input, expectedError) {
 }
 
 let previous;
-for (let run = 0; run < 2; ++run) {
-  const child = spawn(join(dir, basename(host)), ["8", "600"], {cwd: dir, windowsHide: true});
+for (let run = 0; run < 3; ++run) {
+  const child = spawn(join(dir, basename(host)), ["10", "600", "--test-pipe"], {cwd: dir, windowsHide: true});
   const exited = once(child, "exit");
-  const {socket, request, url} = await connect(previous);
+  const {socket, request, url} = await connect(child, previous);
   previous = url;
   try {
     assert.ok((await request("engines")).some(e => e.id === "unity" && e.ready));
     assert.ok((await request("explorer.classes", {engine: "unity"})).classes.length);
     const list = async () => (await request("features.list")).defs;
+    const target = {engine:"unity", ns:"Game", class:"Player", instance:"first", field:"gold"};
     if (!run) {
-      const f = await request("features.add", {feature: {kind: "set", target: {}, name: "Fixture", value: 4}});
+      const f = await request("features.add", {feature: {kind: "set", target, name: "Fixture?t=" + "a".repeat(32), value: 41}});
+      const log = JSON.stringify(await request("logs.tail"));
+      assert.ok(log.includes("Fixture?t=[redacted]") && !log.includes("a".repeat(32)));
       await request("features.update", {id: f.id, patch: {name: "Saved"}});
       await request("features.update", {id: f.id, patch: {kind: "invalid"}}, false);
       assert.equal((await list()).find(item => item.id === f.id).kind, "set");
+      await request("features.trigger", {id: f.id});
+      await expectGold(41);
+      const lock = await request("features.add", {feature: {kind:"freeze", target, name:"Hold gold", value:73}});
+      await request("features.toggle", {id:lock.id,on:true});
+      await expectGold(73);
+      await request("features.value", {id:lock.id,value:82});
+      await expectGold(82);
+      await request("features.value", {id:lock.id}, false);
+      const config = join(dir, "mod_features.json");
+      const saved = readFileSync(config);
+      const before = await list();
+      mkdirSync(config + ".tmp");
+      await request("features.add", {feature:{name:"Rejected",kind:"freeze",target,value:99}}, false);
+      await request("features.update", {id:lock.id,patch:{name:"Rejected",value:99}}, false);
+      await request("features.toggle", {id:lock.id,on:false}, false);
+      await request("features.hotkey", {id:lock.id,hotkey:"F9"}, false);
+      await request("features.remove", {id:lock.id}, false);
+      assert.deepEqual(await list(), before);
+      await request("features.value", {id:lock.id,value:99}, false);
+      renameSync(config + ".tmp", config + ".blocked");
+      assert.deepEqual(readFileSync(config), saved);
+      assert.equal((await list()).find(item => item.id === lock.id).value, 82);
+      await expectGold(82);
+      await request("features.update", {id:lock.id,patch:{name:"Saved freeze",value:91}});
+      await expectGold(91);
+      await request("features.hotkey", {id:lock.id,hotkey:"F9"});
       await request("settings.set", {hint: false});
       await exportMetadata(request, Buffer.alloc(4), /truncated/i);
       assert.ok(!existsSync(output));
       await exportMetadata(request, fixture(29, 8, 30));
-    } else {
+    } else if (run === 1) {
       assert.equal((await request("settings.get")).hint, false);
       const f = (await list()).find(item => item.name === "Saved");
       assert.ok(f);
+      const lock = (await list()).find(item => item.name === "Saved freeze");
+      assert.ok(lock?.enabled);
+      assert.equal(lock.value,91);
+      assert.equal(lock.hotkey,"F9");
+      await expectGold(91);
+      await request("features.trigger", {id:f.id});
+      await sleep(800);
+      await expectGold(91);
+      await request("features.toggle",{id:lock.id,on:false});
+      await request("features.trigger",{id:f.id});
+      await expectGold(41);
+      await sleep(750);
+      await expectGold(41);
+      await request("features.remove",{id:lock.id});
       await request("features.remove", {id: f.id});
       assert.equal((await list()).length, 0);
       const original = readFileSync(output);
@@ -103,9 +176,16 @@ for (let run = 0; run < 2; ++run) {
       assert.deepEqual(readFileSync(output), original);
       await exportMetadata(request, fixture(39, 12, 31));
       assert.match(readFileSync(join(dir, "dump", "il2cpp", "metadata.txt"), "utf8"), /v39.*31 sections/);
+    } else {
+      assert.equal((await list()).length, 0);
+      await expectGold(50);
     }
+    const key = new URL(url).searchParams.get("t");
+    assert.ok(!JSON.stringify(await request("logs.tail")).includes(key), "Session leaked to log history");
+    assert.ok(!readFileSync(join(dir, "seer.log"), "utf8").includes(key), "Session leaked to disk");
   } finally {
     socket.close();
     assert.equal((await exited)[0], 0);
+    renameSync(join(dir, "status.txt"), join(dir, "status-" + run + ".txt"));
   }
 }

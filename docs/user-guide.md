@@ -2,7 +2,7 @@
 
 ## Opening the dashboard
 
-Start the game with `version.dll` next to the exe. Press **Ctrl+F8**, or open the address from `seer.log`. It looks like `http://127.0.0.1:7777/?t=<key>`. The key changes every run, so an old link will not work.
+Start the game with `version.dll` next to the exe. Press **Ctrl+F8** to open the dashboard. Keep the link private. After a restart, use the hotkey again for a new session.
 
 The server stops on its own when the game closes or crashes, or after 10 minutes with nothing happening. Ctrl+F8 starts it again.
 

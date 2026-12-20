@@ -88,6 +88,17 @@ Level level_from(std::string_view name, Level fallback)
     return fallback;
 }
 
+// Redact dashboard query keys before dispatch to any log sink.
+static void redact(std::string& s)
+{
+    for (size_t i = 0; (i = s.find_first_of("?&", i)) != std::string::npos; ++i) {
+        if (s.compare(i + 1, 2, "t=") != 0) continue;
+        auto end = s.find_first_not_of("0123456789abcdefABCDEF", i + 3);
+        if ((end == std::string::npos ? s.size() : end) - (i + 3) >= 32)
+            s.replace(i + 3, 32, "[redacted]");
+    }
+}
+
 void write(Level level, std::string_view tag, std::string_view text)
 {
     if (level < g_level) return;
@@ -96,6 +107,10 @@ void write(Level level, std::string_view tag, std::string_view text)
     e.level = level;
     e.tag = tag;
     e.text = text;
+    redact(e.tag);
+    redact(e.text);
+    tag = e.tag;
+    text = e.text;
     std::function<void(const Entry&)> sink;
     {
         std::lock_guard lock(g_mutex);

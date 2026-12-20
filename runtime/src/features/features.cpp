@@ -1,3 +1,4 @@
+#include "core/unity_close.hpp"
 #include "loathe/features.hpp"
 #include "core/internal.hpp"
 #include "features/hotkey.hpp"
@@ -292,6 +293,11 @@ void tick(State& s)
 {
     if (!s.enabled) return;
     std::string k = kind_of(s), why;
+    // Saved value features can load before their engine finishes starting.
+    if (auto* engine = engine_of(ref_of(s)); engine && !engine->ready()) {
+        if (s.available) check(s);
+        return;
+    }
     // A null pointer in a chain (main menu, loading screen) just waits. A broken
     // target turns the feature off.
     auto fail = [&] {
@@ -412,7 +418,8 @@ void add_state(json def, bool enabled)
 void loop()
 {
     int n = 0;
-    while (g_run) {
+    while (g_run && !detail::shutting_down()) {
+        if (detail::unity_closing()) { Sleep(50); continue; }
         {
             std::lock_guard lock(g_mutex);
             for (auto& id : g_order) {
@@ -420,7 +427,8 @@ void loop()
                 try {
                     if (s.key.valid() && s.watch.pressed(s.key)) {
                         if (is_action(kind_of(s))) run_action(s);
-                        else apply_enabled(s, !s.enabled);
+                        else if (!set_enabled(id, !s.enabled))
+                            log::warn("Features", "Hotkey change could not be saved");
                         changed();
                     }
                     tick(s);
@@ -493,9 +501,19 @@ bool set_enabled(const std::string& id, bool on)
     auto it = g_items.find(id);
     if (it == g_items.end()) return false;
     if (is_action(kind_of(it->second))) return on ? run_action(it->second) : true;
-    bool ok = apply_enabled(it->second, on);
+    auto& s = it->second;
+    bool was = s.enabled;
+    if (was == on) return true;
+    if (!apply_enabled(s, on)) return false;
+    if (!save()) {
+        if (!apply_enabled(s, was)) {
+            log::warn("Features", "Save and rollback failed for {}", id);
+            changed();
+        }
+        return false;
+    }
     changed();
-    return save() && ok;
+    return true;
 }
 
 bool toggle(const std::string& id)
@@ -510,10 +528,15 @@ bool set_value(const std::string& id, double value)
     std::lock_guard lock(g_mutex);
     auto it = g_items.find(id);
     if (it == g_items.end() || !std::isfinite(value)) return false;
-    it->second.def["value"] = value;
-    it->second.has_base = false;
+    auto& def = it->second.def;
+    auto previous = def;
+    def["value"] = value;
+    if (!save()) {
+        def = std::move(previous);
+        return false;
+    }
     changed();
-    return save();
+    return true;
 }
 
 bool set_hotkey(const std::string& id, const std::string& key)
@@ -523,10 +546,15 @@ bool set_hotkey(const std::string& id, const std::string& key)
     if (it == g_items.end()) return false;
     auto k = hotkey::parse(key);
     if (!key.empty() && !k.valid()) return false;
-    it->second.key = k;
+    auto previous = it->second.def;
     it->second.def["hotkey"] = hotkey::format(k);
+    if (!save()) {
+        it->second.def = std::move(previous);
+        return false;
+    }
+    it->second.key = k;
     changed();
-    return save();
+    return true;
 }
 
 bool trigger(const std::string& id)
@@ -634,10 +662,16 @@ json add(const json& def)
     d.erase("available");
     d.erase("reason");
     add_state(d, false);
-    check(g_items[g_order.back()]);
+    try {
+        check(g_items.at(g_order.back()));
+        if (!save()) throw std::runtime_error("Creation canceled. Check folder permissions.");
+    } catch (...) {
+        g_items.erase(g_order.back());
+        g_order.pop_back();
+        throw;
+    }
     log::info("Features", "Added feature \"{}\"", def.value("name", "?"));
     changed();
-    if (!save()) throw std::runtime_error("Feature changed in memory but could not be saved. Check folder permissions.");
     return g_items[g_order.back()].def;
 }
 
@@ -652,14 +686,30 @@ json update(const std::string& id, const json& patch)
         if (k != "id" && k != "enabled" && k != "available" && k != "reason") candidate[k] = v;
     std::string why;
     if (!valid(candidate, why)) throw std::runtime_error(why);
-    bool was = s.enabled;
-    if (was) apply_enabled(s, false);
-    s.def = std::move(candidate);
-    s.key = hotkey::parse(s.def.value("hotkey", ""));
-    s.healed_once = false;
-    if (was) apply_enabled(s, true);
+    const bool was = s.enabled;
+    if (was && !apply_enabled(s, false)) throw std::runtime_error("Could not disable the previous feature.");
+    State previous = std::move(s);
+    s = State{};
+    try {
+        s.def = std::move(candidate);
+        s.key = hotkey::parse(s.def.value("hotkey", ""));
+        check(s);
+        if (was && !is_action(kind_of(s)) && !apply_enabled(s, true))
+            throw std::runtime_error("Edited feature could not start.");
+        if (!save()) throw std::runtime_error("Edit canceled. Check folder permissions.");
+    } catch (...) {
+        if (s.enabled && !apply_enabled(s, false)) {
+            changed();
+            throw std::runtime_error("Rollback failed. The edited feature is still active.");
+        }
+        s = std::move(previous);
+        if (was && !apply_enabled(s, true)) {
+            changed();
+            throw std::runtime_error("Rollback restored the definition but could not reactivate it.");
+        }
+        throw;
+    }
     changed();
-    if (!save()) throw std::runtime_error("Feature changed in memory but could not be saved. Check folder permissions.");
     return s.def;
 }
 
@@ -668,11 +718,21 @@ bool remove(const std::string& id)
     std::lock_guard lock(g_mutex);
     auto it = g_items.find(id);
     if (it == g_items.end()) return false;
-    if (it->second.enabled) apply_enabled(it->second, false);
-    g_items.erase(it);
+    auto order = g_order;
+    bool was = it->second.enabled;
+    if (was && !apply_enabled(it->second, false)) return false;
     g_order.erase(std::remove(g_order.begin(), g_order.end(), id), g_order.end());
+    if (!save()) {
+        g_order.swap(order);
+        if (was && !apply_enabled(it->second, true)) {
+            log::warn("Features", "Could not reactivate {} after failed deletion", id);
+            changed();
+        }
+        return false;
+    }
+    g_items.erase(it);
     changed();
-    return save();
+    return true;
 }
 
 // What goes on disk: each def plus whether it was on. Runtime state such as
@@ -689,8 +749,9 @@ json file_doc()
     return doc;
 }
 
-bool save()
+bool save() try
 {
+    std::lock_guard transaction(g_mutex);
     if (detail::player()) {
         json choices = json::object();
         {
@@ -707,6 +768,9 @@ bool save()
     bool ok = files::write_atomic(path, doc.dump(2));
     if (ok) files::keep_backup(path);
     return ok;
+} catch (const std::exception& e) {
+    log::warn("Features", "Save failed: {}", e.what());
+    return false;
 }
 
 }

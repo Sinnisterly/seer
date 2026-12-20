@@ -21,7 +21,7 @@
 namespace loathe::detail {
 
 namespace {
-std::atomic<bool> g_stop{ false };
+std::atomic<bool> g_stop{ false }, g_unity_exit{ false };
 std::atomic<bool> g_exiting{ false };
 HANDLE g_worker = nullptr;
 LPTOP_LEVEL_EXCEPTION_FILTER g_prev_filter = nullptr;
@@ -111,6 +111,11 @@ DWORD WINAPI worker(LPVOID)
         }
         Sleep(50);
     }
+    if (g_unity_exit && !g_exiting) {
+        log::info("Runtime", "Unity window destroyed, ending background work");
+        dashboard::stop();
+        log::info("Runtime", "Runtime worker exiting");
+    }
     return 0;
 }
 
@@ -135,7 +140,9 @@ void worker_tick(hotkey::Watch& open_key, hotkey::Watch& repair_key, const hotke
 }
 }
 
-bool shutting_down() { return g_exiting; }
+// Signal from the Unity window thread. Never join workers inside its window procedure.
+void unity_window_destroyed() { g_unity_exit = true; g_stop = true; }
+bool shutting_down() { return g_exiting || g_unity_exit; }
 
 void attach(void* self)
 {

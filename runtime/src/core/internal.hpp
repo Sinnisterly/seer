@@ -46,6 +46,7 @@ std::optional<uintptr_t> native_ref_address(const json& ref, std::string& why);
 // Runtime lifecycle (runtime.cpp).
 void attach(void* self);
 void detach(bool process_exit);
+void unity_window_destroyed();
 bool shutting_down();
 
 }

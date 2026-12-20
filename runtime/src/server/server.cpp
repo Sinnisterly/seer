@@ -99,7 +99,7 @@ void http_reply(SOCKET s, const char* status, const char* type, const std::strin
 {
     std::string head = std::format(
         "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n"
-        "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n{}\r\n",
+        "X-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n{}\r\n",
         status, type, body.size(), extra);
     send_all(s, head.data(), head.size());
     send_all(s, body.data(), body.size());
@@ -203,6 +203,12 @@ void serve_one(const std::shared_ptr<Client>& c)
         if (r <= 0) break;
         req.append(buf, r);
     }
+    auto end = req.find("\r\n\r\n");
+    if (end == std::string::npos || end + 4 > 16384) {
+        http_reply(c->s, "400 Bad Request", "text/plain", "Invalid headers.");
+        return;
+    }
+    req.resize(end + 4);
     auto line_end = req.find("\r\n");
     auto parts = util::split(req.substr(0, line_end), ' ');
     if (parts.size() < 2 || parts[0] != "GET") {
@@ -212,7 +218,7 @@ void serve_one(const std::shared_ptr<Client>& c)
     } else {
         std::string path = parts[1];
         std::string route = path.substr(0, path.find('?'));
-        bool token_ok = query(path, "t") == g_token;
+        bool token_ok = !g_token.empty() && query(path, "t") == g_token;
         if (route == "/ws" && util::lower(header(req, "upgrade")) == "websocket") {
             if (!token_ok || !origin_ok(header(req, "origin"))) {
                 http_reply(c->s, "403 Forbidden", "text/plain", "Not allowed.");
@@ -231,13 +237,13 @@ void serve_one(const std::shared_ptr<Client>& c)
             if (!token_ok) {
                 http_reply(c->s, "403 Forbidden", "text/html; charset=utf-8",
                            "<!doctype html><meta charset=utf-8><title>Dashboard</title><body style=\"font:15px system-ui;background:#0f1218;color:#e6e9ef;padding:40px\">"
-                           "<h2>This link needs its key</h2><p>Open the dashboard from the game (default Ctrl+F8) or copy the full link from seer.log.</p>");
+                           "<h2>This link needs its key</h2><p>Open the dashboard from the game (default Ctrl+F8).</p>");
             } else if (g_page.empty()) {
                 http_reply(c->s, "404 Not Found", "text/plain", "This build has no dashboard.");
             } else {
                 touch();
                 http_reply(c->s, "200 OK", "text/html; charset=utf-8", g_page,
-                           "Content-Encoding: gzip\r\nContent-Security-Policy: default-src 'self' 'unsafe-inline' data: ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:\r\n");
+                           "Content-Encoding: gzip\r\nContent-Security-Policy: frame-ancestors 'none'; base-uri 'none'; object-src 'none'; default-src 'self' 'unsafe-inline' data: ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:\r\n");
             }
         } else if (route == "/export") {
             // The exported menu DLL. Needs the key, and only the dashboard page itself may ask:
@@ -393,7 +399,7 @@ bool start()
     g_watchdog = std::thread(watchdog);
     lock.unlock();
     api::start_watches();
-    log::info("Dashboard", "Dashboard ready at http://127.0.0.1:{}/?t={}", g_port, g_token);
+    log::info("Dashboard", "Dashboard ready on loopback port {}. Use the dashboard hotkey to open it.", g_port);
     return true;
 }
 

@@ -29,7 +29,7 @@ cmake --preset win64-native
 cmake --build build/win64-native
 ```
 
-The native preset is for the bundled ExampleGame fixture. For other supported games, use the universal preset listed below. Press **Ctrl+F8** to open the dashboard. The address is also in `seer.log`.
+The native preset is for the bundled ExampleGame fixture. For other supported games, use the universal preset listed below. Press **Ctrl+F8** to open the dashboard. Keep the browser link private.
 
 | Preset | What it builds |
 | --- | --- |

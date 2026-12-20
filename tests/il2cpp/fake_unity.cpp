@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -46,6 +47,13 @@ int main(int argc, char** argv)
         }
     }
     setup();
+    // Only the integration harness requests a private pipe. Never print a
+    // session link to an interactive console or redirected log file.
+    const bool testing = argc == 4 && std::strcmp(argv[3], "--test-pipe") == 0 &&
+                   GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) == FILE_TYPE_PIPE;
+    bool pending = testing;
+    auto url = reinterpret_cast<size_t (*)(char*, size_t)>(
+        GetProcAddress(GetModuleHandleW(L"version.dll"), "Loathe_DashboardUrl"));
     DWORD end = GetTickCount() + seconds * 1000, next = 0;
     while (GetTickCount() < end) {
         MSG msg;
@@ -53,6 +61,15 @@ int main(int argc, char** argv)
             if (msg.message == WM_QUIT) end = 0;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        if (pending && url) {
+            char link[256]{};
+            auto n = url(link, sizeof link);
+            if (n && n < sizeof link) {
+                puts(link);
+                fflush(stdout);
+                pending = false;
+            }
         }
         if (GetTickCount() >= next) {
             char buf[512];
@@ -64,6 +81,10 @@ int main(int argc, char** argv)
             next = GetTickCount() + 500;
         }
         Sleep(16);
+    }
+    if (testing) {
+        auto balanced = reinterpret_cast<int (*)()>(GetProcAddress(ga, "fake_balanced"));
+        if (!balanced || !balanced()) return 9;
     }
     DestroyWindow(wnd);
     return 0;

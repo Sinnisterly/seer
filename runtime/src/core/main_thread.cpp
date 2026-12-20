@@ -1,7 +1,9 @@
 // See main_thread.hpp. Jobs wait in a queue. A posted WM_NULL wakes the main
 // thread's message loop, and the hook runs the queue when the game reads that
 // message. A job that timed out before it started is dropped, never run late.
+#include "core/unity_close.hpp"
 #include "core/main_thread.hpp"
+#include "core/internal.hpp"
 #include "loathe/log.hpp"
 
 #include <windows.h>
@@ -81,7 +83,10 @@ void drain()
 
 LRESULT CALLBACK on_message(int code, WPARAM w, LPARAM l)
 {
-    if (code >= 0) drain();
+    if (code >= 0) {
+        detail::unity_pumping();
+        if (!detail::unity_closing() && !detail::shutting_down()) drain();
+    }
     return CallNextHookEx(nullptr, code, w, l);
 }
 
@@ -124,6 +129,7 @@ bool here()
 
 bool run(const std::function<void()>& fn, int timeout_ms)
 {
+    if (detail::shutting_down() || detail::unity_closing()) return false;
     auto job = std::make_shared<Job>();
     HWND window;
     {

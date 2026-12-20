@@ -301,7 +301,7 @@ void loop()
     bool bridge_failed = false;
     bool driver_checked = false;
     bool display_ready = false;
-    while (g_run) {
+    while (g_run && !detail::shutting_down()) {
         try {
             // Keys are read every 50 ms like the other hotkeys: a quick tap is shorter than 250 ms.
             auto s = settings::get();

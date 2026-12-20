@@ -3,6 +3,7 @@
 // objects, classes and reflected properties. Every offset can be overridden in
 // "unreal.offsets" because studios change engine structs.
 #include "engines/common.hpp"
+#include "engines/unreal_signature.hpp"
 #include "engines/factories.hpp"
 #include "loathe/game.hpp"
 #include "loathe/guard.hpp"
@@ -56,6 +57,7 @@ struct Layout
     int64_t ff_class = 0x08, ff_next = 0x20, ff_name = 0x28;
     // Property
     int64_t array_dim = 0x38, elem_size = 0x3C, offset = 0x4C, bool_bytes = 0x78, obj_class = 0x78;
+    int64_t property_flags = 0x40;
     int64_t process_event = -1;  // vtable index, -1 means invoke is off
 };
 
@@ -94,6 +96,7 @@ Layout layout_for(const std::string& id)
         l.ff_class = 0x08, l.ff_next = 0x20, l.ff_name = 0x28;
         l.array_dim = 0x38, l.elem_size = 0x3C, l.offset = 0x4C;
     }
+    l.property_flags = id == "ue3" ? -1 : l.elem_size + 4;
     return l;
 }
 
@@ -107,7 +110,7 @@ void apply_overrides(Layout& l, const json& o)
         { "UStruct.SuperStruct", &l.super }, { "UStruct.Children", &l.children }, { "UStruct.ChildProperties", &l.child_props },
         { "UStruct.PropertiesSize", &l.props_size }, { "UField.Next", &l.field_next },
         { "FField.Class", &l.ff_class }, { "FField.Next", &l.ff_next }, { "FField.Name", &l.ff_name },
-        { "Property.ArrayDim", &l.array_dim }, { "Property.ElementSize", &l.elem_size }, { "Property.Offset", &l.offset },
+        { "Property.PropertyFlags", &l.property_flags }, { "Property.ArrayDim", &l.array_dim }, { "Property.ElementSize", &l.elem_size }, { "Property.Offset", &l.offset },
         { "BoolProperty.FieldSize", &l.bool_bytes }, { "ObjectProperty.PropertyClass", &l.obj_class },
         { "UObject.ProcessEvent", &l.process_event },
     };
@@ -398,6 +401,7 @@ public:
                 if (name_of(s) == "Actor") return std::string("A");
             return std::string("U");
         };
+        build_index();
         for (uintptr_t o : all_objects()) {
             std::string cname = name_of(class_of(o));
             objects += std::format("{} {} {}\n", util::hex(o), cname, path_of(o));
@@ -419,11 +423,53 @@ public:
             line += std::format("\n{} {}{}", is_class ? "class" : "struct", prefix(o, is_struct), name_of(o));
             if (sup) line += std::format(" : public {}{}", prefix(sup, is_struct), name_of(sup));
             line += "\n{\n";
-            for (auto& p : own_props(o))
-                line += std::format("    {} {}{}; // 0x{:04X}(0x{:04X})\n", p.type, p.name, p.dim > 1 ? std::format("[{}]", p.dim) : "", p.offset, p.size * std::max(1, p.dim));
+            int32_t cursor = sup_size;
+            const bool sized = size > 0 && size <= 16 * 1024 * 1024 &&
+                               (!sup || (sup_size > 0 && sup_size <= size));
+            auto gap = [&](int32_t end) {
+                if (sized && cursor < end)
+                    line += std::format("    // Unreflected bytes at 0x{:04X}, length 0x{:X}\n", cursor, end - cursor);
+            };
+            for (const auto& p : own_props(o)) {
+                gap(p.offset);
+                int32_t bytes = p.size * p.dim; // bounded by fits_declaration
+                line += std::format("    {} {}{}; // 0x{:04X}(0x{:04X})", p.type, p.name,
+                                    p.dim > 1 ? std::format("[{}]", p.dim) : "", p.offset, bytes);
+                if (p.type == "BoolProperty" && p.byte_mask && p.byte_mask != 0xFF && p.byte_offset < p.size)
+                    line += std::format(" byte +{} mask 0x{:02X}", p.byte_offset, p.byte_mask);
+                if (p.offset < cursor) line += " shared or overlapping storage";
+                line += "\n";
+                cursor = std::max(cursor, p.offset + bytes);
+            }
+            gap(size);
+            // Function child properties can include locals. Don't infer a calling ABI.
+            std::unordered_set<uintptr_t> seen;
+            auto function = [&](uintptr_t f) {
+                if (outer_of(f) != o || name_of(class_of(f)) != "Function" || !seen.insert(f).second) return;
+                const auto fields = own_props(f);
+                std::string signature;
+                if (validated_properties && m_l.property_flags >= m_l.elem_size + 4 &&
+                    m_l.property_flags <= m_l.offset - 8 && m_l.property_flags >= 0) {
+                    std::vector<unreal_sdk::FrameMember> frame;
+                    for (const auto& field : fields) {
+                        auto flags = mem::read<uint64_t>(field.addr + m_l.property_flags);
+                        if (!flags) { frame.clear(); break; }
+                        frame.push_back({field.type, field.name, field.dim, *flags});
+                    }
+                    signature = unreal_sdk::signature(name_of(f), frame);
+                }
+                line += "    // function " + (signature.empty() ? name_of(f) : signature) + "\n";
+                for (const auto& field : fields)
+                    line += std::format("    //   frame +0x{:X}: {} {} ({} bytes)\n",
+                                        field.offset, field.type, field.name, field.size * field.dim);
+            };
             Walk children;
             for (uintptr_t f = ptr_at(o + m_l.children); children.visit(f); f = ptr_at(f + m_l.field_next))
-                if (name_of(class_of(f)) == "Function") line += "    // function " + name_of(f) + "\n";
+                function(f);
+            if (auto it = m_children.find(o); it != m_children.end()) {
+                auto owned = it->second; // own_props may refresh the index
+                for (auto f : owned) function(f);
+            }
             line += "};\n\n";
             packages[pname] += line;
             n_cls++;
@@ -446,13 +492,12 @@ public:
 
     std::vector<Prop> own_props(uintptr_t cls)
     {
-        auto all = props_of(cls);
-        uintptr_t sup = super_of(cls);
-        if (!sup) return all;
-        size_t inherited = props_of(sup).size();
-        // props_of lists the class's own properties first, then each super's.
-        size_t own = all.size() >= inherited ? all.size() - inherited : all.size();
-        all.resize(own);
+        // Walk just this declaration. Subtracting base counts loses fields
+        // when the combined traversal reaches its limit.
+        auto all = props_of(cls, true);
+        std::stable_sort(all.begin(), all.end(), [](const Prop& a, const Prop& b) {
+            return a.offset < b.offset;
+        });
         return all;
     }
 
@@ -785,6 +830,7 @@ private:
                 m_l = original;
                 m_l.array_dim += extra;
                 m_l.elem_size += extra;
+                m_l.property_flags = -1; // descriptor packing is not confirmed for flags
                 m_l.offset += extra + packing;
                 if (matches()) {
                     m_l.bool_bytes = -1;
@@ -798,12 +844,12 @@ private:
         return false;
     }
 
-    std::vector<Prop> props_of(uintptr_t cls)
+    std::vector<Prop> props_of(uintptr_t cls, bool declaration = false)
     {
         std::vector<Prop> out;
         Walk bases, members;
         if (m_l.props == Props::UProperty) build_index();
-        for (uintptr_t s = cls; bases.visit(s) && out.size() < 2000; s = super_of(s)) {
+        for (uintptr_t s = cls; bases.visit(s) && out.size() < 2000; s = declaration ? 0 : super_of(s)) {
             if (m_l.props == Props::FField) {
                 for (uintptr_t f = ptr_at(s + m_l.child_props); members.visit(f) && out.size() < 2000; f = ptr_at(f + m_l.ff_next)) {
                     Prop p;
@@ -812,7 +858,7 @@ private:
                     p.type = fname(ptr_at(f + m_l.ff_class));
                     p.owner_size = val_at<int32_t>(s + m_l.props_size);
                     fill_prop(p);
-                    out.push_back(p);
+                    if (!declaration || fits_declaration(p)) out.push_back(p);
                 }
             } else {
                 for (uintptr_t f = ptr_at(s + m_l.children); members.visit(f) && out.size() < 2000; f = ptr_at(f + m_l.field_next)) {
@@ -824,7 +870,7 @@ private:
                     p.type = t;
                     p.owner_size = val_at<int32_t>(s + m_l.props_size);
                     fill_prop(p);
-                    if (in_bounds(p)) out.push_back(p);
+                    if (declaration ? fits_declaration(p) : in_bounds(p)) out.push_back(p);
                 }
                 // The ownership index also covers incomplete linked lists.
                 if (auto it = m_children.find(s); it != m_children.end()) {
@@ -838,7 +884,7 @@ private:
                         p.type = type;
                         p.owner_size = val_at<int32_t>(s + m_l.props_size);
                         fill_prop(p);
-                        if (in_bounds(p)) out.push_back(p);
+                        if (declaration ? fits_declaration(p) : in_bounds(p)) out.push_back(p);
                     }
                 }
             }
@@ -884,6 +930,15 @@ private:
         };
         auto it = map.find(t);
         return it == map.end() ? "" : it->second;
+    }
+
+    // SDK declarations may include fixed arrays and zero-offset struct fields.
+    // Live access still requires the stricter scalar checks below.
+    static bool fits_declaration(const Prop& p)
+    {
+        return p.offset >= 0 && p.size > 0 && p.dim > 0 &&
+               p.owner_size >= p.offset && p.owner_size <= 16 * 1024 * 1024 &&
+               p.dim <= (p.owner_size - p.offset) / p.size;
     }
 
     static bool in_bounds(const Prop& p)

@@ -9,7 +9,9 @@
 //
 // This file is its own object library. Mods that ship their own ImGui build with
 // NO_OVERLAY and draw the menu themselves (see loathe/menu.hpp).
+#include "core/unity_close.hpp"
 #include "self/self.hpp"
+#include "core/internal.hpp"
 #include "loathe/guard.hpp"
 #include "loathe/hook.hpp"
 #include "loathe/log.hpp"
@@ -291,6 +293,13 @@ void draw_menu()
 
 LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l)
 {
+    if ((msg == WM_CLOSE || msg == WM_DESTROY) && h == g_hwnd && GetModuleHandleW(L"GameAssembly.dll")) {
+        wchar_t name[64]{};
+        if (GetClassNameW(h, name, 64) && !wcscmp(name, L"UnityWndClass")) {
+            if (msg == WM_CLOSE) detail::unity_close_requested();
+            else detail::unity_window_destroyed();
+        }
+    }
     if (g_inited && g_frame.visible) {
         ImGui_ImplWin32_WndProcHandler(h, msg, w, l);
         auto& io = ImGui::GetIO();

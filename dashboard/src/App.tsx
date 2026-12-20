@@ -162,7 +162,7 @@ export function App() {
   if (conn === "denied") {
     return (
       <Screen icon="lock" title="This link is out of date">
-        The dashboard was restarted with a new key. Open it again from the game with <Kbd>{settings?.keyDashboard ?? "Ctrl+F8"}</Kbd>, or copy the new link from seer.log.
+        The dashboard was restarted with a new key. Open it again from the game with <Kbd>{settings?.keyDashboard ?? "Ctrl+F8"}</Kbd>.
       </Screen>
     );
   }

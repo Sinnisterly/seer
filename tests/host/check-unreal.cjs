@@ -2,9 +2,11 @@
    This reads declarations only and never prints the dashboard access token. */
 const fs = require("node:fs");
 const { strict: assert } = require("node:assert");
-const matches = fs.readFileSync("seer.log", "utf8").match(/http:\/\/127\.0\.0\.1:\d+\/\?t=\w+/g);
-assert(matches?.length, "No local dashboard session in seer.log");
-const url = new URL(matches.at(-1));
+// Supply the current dashboard link via redirected stdin. Never pass it as an argument.
+if (process.stdin.isTTY) throw Error("Pipe the dashboard link to stdin.");
+const input = fs.readFileSync(0, "utf8").trim();
+assert(/^http:\/\/127\.0\.0\.1:\d{1,5}\/\?t=[a-f0-9]{32}$/.test(input), "Expected a local Seer dashboard link");
+const url = new URL(input);
 url.protocol = "ws:";
 url.pathname = "/ws";
 const socket = new WebSocket(url);
