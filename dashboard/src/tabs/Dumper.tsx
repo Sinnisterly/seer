@@ -19,7 +19,7 @@ function partsFor(engine: string): { id: Part; title: string; text: string }[] {
   else if (engine.startsWith("ue")) out.push({ id: "engine", title: "Unreal SDK", text: "objects.txt, enums.txt and one header per package with class sizes and field offsets." });
   else if (engine.startsWith("godot")) out.push({ id: "engine", title: "Godot classes", text: "C# games: every class, field and method of the game's code as dump.cs. GDScript games: every class the engine knows." });
   else if (engine === "dotnet") out.push({ id: "engine", title: "Game code (.NET)", text: "Every class, field and method as dump.cs, plus a list of loaded assemblies. The game's DLLs open in dnSpy or ILSpy for the full code." });
-  if (engine.startsWith("unity-il2cpp")) out.push({ id: "metadata", title: "global-metadata.dat", text: "A clean copy for Il2CppDumper. Only simple, easy to check fixes are tried: a bad magic number, a 4 byte XOR, or a copy from memory." });
+  if (engine.startsWith("unity-il2cpp")) out.push({ id: "metadata", title: "global-metadata.dat", text: "Checks the metadata version, section layout and file bounds. See metadata.txt for the detected format." });
   out.push({ id: "native", title: "Native scan", text: "Modules, exports, C++ classes found by RTTI, strings, and an offsets file with anchors you can copy into mod_offsets.json. Works for any game." });
   return out;
 }

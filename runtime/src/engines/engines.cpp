@@ -17,16 +17,6 @@ std::mutex g_mutex;
 // Never destroyed at process exit: engines may touch a runtime that is already gone.
 std::vector<std::unique_ptr<Engine>>& g_engines = *new std::vector<std::unique_ptr<Engine>>;
 
-// Waits up to `seconds` for one of the modules to load. Returns its handle.
-HMODULE wait_module(std::initializer_list<const wchar_t*> names, int seconds)
-{
-    for (int i = 0; i < seconds * 10; i++) {
-        for (auto* n : names)
-            if (HMODULE h = GetModuleHandleW(n)) return h;
-        Sleep(100);
-    }
-    return nullptr;
-}
 }
 
 void start()
@@ -50,15 +40,27 @@ void start()
     if (kind == "unity" || kind == "unity-mono" || kind == "unity-il2cpp" || kind == "auto") {
         int wait = kind == "auto" ? 2 : 60;
         if (kind != "auto") log::info("Engines", "Waiting up to {} seconds for Unity to load its scripting runtime", wait);
-        if (HMODULE il = wait_module({ L"GameAssembly.dll" }, kind == "unity-mono" ? 0 : 1)) {
-            found.push_back(make_unity_il2cpp(il));
-        } else if (HMODULE mono = wait_module({ L"mono-2.0-bdwgc.dll", L"mono-2.0-sgen.dll", L"mono.dll" }, wait)) {
-            found.push_back(make_unity_mono(mono));
-        } else if (HMODULE il2 = wait_module({ L"GameAssembly.dll" }, kind == "unity-il2cpp" ? wait : 0)) {
-            found.push_back(make_unity_il2cpp(il2));
-        } else if (kind != "auto") {
-            log::warn("Engines", "This should be a Unity game, but neither Mono nor IL2CPP loaded");
+        const auto deadline = GetTickCount64() + wait * 1000ULL;
+        while (!detail::shutting_down() && GetTickCount64() < deadline) {
+            if (kind != "unity-mono") {
+                if (auto il = GetModuleHandleW(L"GameAssembly.dll")) {
+                    log::info("Engines", "GameAssembly loaded. Checking Unity readiness on the window thread.");
+                    found.push_back(make_unity_il2cpp(il));
+                    break;
+                }
+            }
+            if (kind != "unity-il2cpp") {
+                for (auto name : { L"mono-2.0-bdwgc.dll", L"mono-2.0-sgen.dll", L"mono.dll" }) {
+                    if (auto mono = GetModuleHandleW(name)) {
+                        found.push_back(make_unity_mono(mono));
+                        break;
+                    }
+                }
+                if (!found.empty()) break;
+            }
+            Sleep(100);
         }
+        if (found.empty() && kind != "auto") log::warn("Engines", "Unity runtime did not load before the deadline");
     }
     if (kind == "unreal" || kind == "ue3" || kind == "ue4" || kind == "ue5") found.push_back(make_unreal());
     bool godot = kind == "godot" || kind == "godot3" || kind == "godot4";

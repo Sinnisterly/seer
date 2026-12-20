@@ -10,3 +10,9 @@ mod_offsets(*).json
 .vs/
 .vscode/
 CMakeUserPresets.json
+
+# .NET build outputs
+managed/**/bin/
+managed/**/obj/
+tests/**/bin/
+tests/**/obj/

@@ -114,7 +114,7 @@ export class MockBackend {
       log: (l, tag, text) => this.log(l, tag, text),
     });
     const boot: [LogLine["level"], string, string][] = [
-      ["info", "Runtime", "loathe_mock on loathe-boilerplate 0.4.0 (x64)"],
+      ["info", "Runtime", "Seer 0.4.0 (x64)"],
       ["info", "Runtime", "Game: Mock Game (all engines), exe ExampleGame.exe, build 1.4.2.0 pe-6578A1F0"],
       ["info", "Engines", "Unity (Mono) ready: yes"],
       ["info", "Unity", "bridge is up"],

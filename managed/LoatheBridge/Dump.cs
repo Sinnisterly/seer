@@ -37,7 +37,7 @@ namespace Loathe.Bridge
                 notes.Add(GodotApi.Present ? fromMemory + " assemblies have no file on disk. Godot loads the game's own code from memory, so this is normal."
                                            : fromMemory + " assemblies have no file on disk. They were loaded from memory, often by other mods.");
 
-            var cs = new StringBuilder("// Dumped by Seer (loathe-boilerplate). Game code only, engine and system assemblies are left out.\n\n");
+            var cs = new StringBuilder("// Dumped by Seer. Game code only, engine and system assemblies are left out.\n\n");
             int types = 0, members = 0;
             foreach (var t in Discover.GameTypes())
             {

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <DefineConstants>SEER_DOTNET</DefineConstants>
+    <StartupObject>Regression</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../managed/LoatheBridge/*.cs" Exclude="../../managed/LoatheBridge/Overlay.cs" />
+    <Compile Include="../dotnet/DotnetGame/Game.cs" />
+  </ItemGroup>
+</Project>

@@ -4,11 +4,29 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Linq;
 
 namespace Loathe.Bridge
 {
     public static class GameInfo
     {
+        // Read on the frame pump. A monitor-sized window may still be borderless.
+        public static object Display()
+        {
+            bool godot = GodotApi.Present;
+            string mode = godot ? Convert.ToString(Unity.Get(GodotApi.Root(), "Mode")) :
+                Prop(Unity.T("UnityEngine.Screen"), "fullScreenMode");
+            string api = Api(Prop(Unity.T("UnityEngine.SystemInfo"), "graphicsDeviceType"));
+            if (godot)
+            {
+                var method = Unity.T("Godot.RenderingServer")?.GetMethod("GetCurrentRenderingDriverName");
+                var name = method?.Invoke(null, null) as string;
+                api = name == "d3d12" ? "dx12" : name == "vulkan" ? "vulkan" : "";
+            }
+            bool exclusive = string.Equals(mode, "ExclusiveFullscreen", StringComparison.OrdinalIgnoreCase);
+            return J.Obj("mode", mode, "exclusive", exclusive, "graphics", api);
+        }
+
         public static object Read()
         {
             if (GodotApi.Present)
@@ -63,10 +81,17 @@ namespace Loathe.Bridge
         static string FromCode(out string from)
         {
             from = "";
-            foreach (var t in Discover.GameTypes())
+            // Prefer the game's own assembly over loader dependencies named BuildInfo.
+            string product = Prop(Unity.T("UnityEngine.Application"), "productName");
+            var candidates = Discover.GameTypes().Where(t => t.Name == "Version" || t.Name == "GameVersion" ||
+                t.Name == "BuildInfo" || t.Name == "AppVersion" || t.Name == "VersionInfo");
+            foreach (var t in candidates.OrderBy(type => {
+                string assembly = type.Assembly.GetName().Name;
+                if (product.Length != 0 && assembly.IndexOf(product, StringComparison.OrdinalIgnoreCase) >= 0) return 0;
+                if (assembly == "Assembly-CSharp" || assembly.StartsWith("assembly_", StringComparison.OrdinalIgnoreCase)) return 1;
+                return type.Name == "BuildInfo" ? 3 : 2;
+            }))
             {
-                string n = t.Name;
-                if (n != "Version" && n != "GameVersion" && n != "BuildInfo" && n != "AppVersion" && n != "VersionInfo") continue;
                 foreach (var m in t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
                 {
                     if (m.ReturnType != typeof(string) || m.IsGenericMethod || !m.Name.StartsWith("Get") || m.Name.IndexOf("Version", StringComparison.Ordinal) < 0) continue;
@@ -77,14 +102,14 @@ namespace Loathe.Bridge
                     var args = new object[ps.Length];
                     for (int i = 0; i < ps.Length; i++) args[i] = ps[i].DefaultValue;
                     string v = Safe(() => m.Invoke(null, args));
-                    if (Looks(v)) { from = t.Name + "." + m.Name + "()"; return v; }
+                    if (Looks(v)) { from = t.Assembly.GetName().Name + "/" + t.Name + "." + m.Name + "()"; return v; }
                 }
                 foreach (var name in new[] { "CurrentVersion", "Current", "version", "Version", "VERSION" })
                 {
                     var f = t.GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
                     var p = t.GetProperty(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
                     string v = f != null ? Safe(() => f.GetValue(null)) : p != null && p.GetGetMethod(true) != null ? Safe(() => p.GetValue(null, null)) : "";
-                    if (Looks(v)) { from = t.Name + "." + name; return v; }
+                    if (Looks(v)) { from = t.Assembly.GetName().Name + "/" + t.Name + "." + name; return v; }
                 }
             }
             return "";

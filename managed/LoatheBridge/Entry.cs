@@ -70,12 +70,13 @@ namespace Loathe.Bridge
                     return outp;
                 }
                 case "info": return GameInfo.Read();
+                case "display": return GameInfo.Display();
                 case "ref.skip": return J.Obj("ok", Skips.Set(J.Sub(a, "ref"), J.Bool(a, "on")));
                 case "search": return Discover.Search(a);
                 case "discover": return Discover.Run(a);
 #if SEER_DOTNET
-                case "menu.update":
-                case "menu.poll": throw new NotSupportedException("in .NET games the in-game menu is drawn by the ImGui overlay");
+                case "menu.update": return GodotMenu.Update(a);
+                case "menu.poll": return GodotMenu.Poll();
 #else
                 case "menu.update": return Overlay.Update(a);
                 case "menu.poll": return Overlay.Poll();
@@ -94,6 +95,8 @@ namespace Loathe.Bridge
         class Job
         {
             public Func<object> Work;
+            public bool Cancelled;
+            public bool Started;
             public object Result;
             public Exception Error;
             public readonly ManualResetEvent Done = new ManualResetEvent(false);
@@ -101,9 +104,10 @@ namespace Loathe.Bridge
 
         static readonly Queue<Job> Jobs = new Queue<Job>();
         static int mainThread = -1;
-        static bool installed;
-        static long ticks;
+        static volatile bool installed;
+        static volatile bool receivedFrame;
 
+        public static bool HasFrame { get { return receivedFrame; } }
         public static bool OnMainThread { get { return Thread.CurrentThread.ManagedThreadId == mainThread; } }
 
         public static void Install()
@@ -141,7 +145,7 @@ namespace Loathe.Bridge
         public static void Tick()
         {
             mainThread = Thread.CurrentThread.ManagedThreadId;
-            ticks++;
+            receivedFrame = true;
             // Keep each frame cheap: at most a few jobs and about 8 ms.
             var start = DateTime.UtcNow;
             for (int n = 0; n < 16; n++)
@@ -151,6 +155,8 @@ namespace Loathe.Bridge
                 {
                     if (Jobs.Count == 0) return;
                     job = Jobs.Dequeue();
+                    if (job.Cancelled) continue;
+                    job.Started = true;
                 }
                 try { job.Result = job.Work(); }
                 catch (Exception e) { job.Error = e; }
@@ -163,11 +169,26 @@ namespace Loathe.Bridge
         {
             if (!installed) Install();  // Godot's scene tree may not have existed at start
             if (OnMainThread) return work();
-            // No frames yet (loading screen, or the hook failed): run here and hope.
-            if (!installed || ticks == 0) return work();
+            if (!installed && !GodotApi.Present && Unity.T("UnityEngine.Application") == null)
+                return work(); // Plain .NET hosts do not have an engine frame loop.
+            if (!installed || !receivedFrame)
+                throw new InvalidOperationException("Waiting for an engine frame. Try again when loading finishes.");
             var job = new Job { Work = work };
             lock (Jobs) Jobs.Enqueue(job);
-            if (!job.Done.WaitOne(5000)) throw new TimeoutException("the game's main thread did not answer in 5 seconds (paused or loading?)");
+            if (!job.Done.WaitOne(5000))
+            {
+                lock (Jobs)
+                {
+                    if (!job.Started)
+                    {
+                        job.Cancelled = true;
+                        job.Work = null;
+                        job.Done.Dispose();
+                        throw new TimeoutException("The game did not respond in five seconds. The queued operation was cancelled.");
+                    }
+                }
+                throw new TimeoutException("Operation already started. Its result is unknown. Check the game before retrying.");
+            }
             if (job.Error != null) throw job.Error;
             return job.Result;
         }

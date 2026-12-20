@@ -1,12 +1,12 @@
-# loathe-boilerplate
+# Seer
 
 A modding SDK that builds into one proxy DLL (`version.dll` by default). The universal build works in Unity (Mono and IL2CPP), Unreal, Godot (GDScript and C#), .NET and custom engine games, and can be renamed to `winmm.dll`, `dinput8.dll`, `dxgi.dll` or `d3d9.dll` for games that do not load `version.dll`. Drop it next to a game's exe and you get:
 
 - **Export forwarding.** The game still gets the real `version.dll` functions. Unknown exes only forward and do nothing else.
 - **Self-healing offsets.** Targets are found by several anchors (signatures, string refs, RTTI). When an update moves something, the runtime finds it again, re-binds it live, and writes a dated dump you can review and save.
 - **Seer, a local web dashboard.** Finds the game's engine, version and graphics API by itself. Discover lists likely cheats by name, Find a value scans memory for a number you can see, and the Explorer browses and searches the whole game. Save what works as features.
-- **An in-game menu builder.** Lay out your features, preview them, and send the menu to the game. Drawn with ImGui on DirectX 9, 11, 12 and OpenGL, or Unity IMGUI in Unity Mono games. Where neither works (Vulkan), Seer says so and offers a pop-out window and hotkeys instead.
-- **Dumpers.** Unity Mono, IL2CPP (read from the running game, so encrypted metadata is no obstacle, plus `script.json` for IDA and Ghidra), .NET and Godot C#, Unreal (Dumper-7 style SDK headers), Godot, and a native scan for any game: modules, exports, RTTI classes, strings and an offsets scaffold. Written to a `dump` folder next to the DLL.
+- **An in-game menu builder.** Lay out your features, preview them, and send the menu to the game. Seer uses ImGui on DirectX and OpenGL, Unity IMGUI in Mono games, and Godot UI in Godot C# games. The Windows overlay supports windowed and borderless Vulkan. Exclusive fullscreen needs an in-engine renderer.
+- **Dumpers.** Unity Mono, IL2CPP (runtime declarations and validated metadata when available, plus `script.json` for IDA and Ghidra), .NET and Godot C#, Unreal (Dumper-7 style SDK headers), Godot, and a native scan for any game: modules, exports, RTTI classes, strings and an offsets scaffold. Written to a `dump` folder next to the DLL.
 - **In-game status text.** The top left of the game shows the dashboard key and whether it is ready. Ctrl+F7 hides it.
 - **User-made features.** Freeze, set, scale, clamp, byte patch or call. Saved in `mod_features.json` with hotkeys. They show up in your in-game menu's "Self-found" tab.
 - **Hooks.** MinHook (default) or SafetyHook.
@@ -21,14 +21,15 @@ By loathe. GPL-3.0.
 
 ## Quick start
 
-Needs CMake 3.24+, Ninja, MinGW-w64 (or Visual Studio 2022), and Node 20+ for the first dashboard build.
+Needs CMake 3.25+, Ninja, MinGW-w64 (or Visual Studio 2022), and Node 20.19 or 22.12+ for the first dashboard build.
 
 ```sh
+npm ci --prefix dashboard
 cmake --preset win64-native
 cmake --build build/win64-native
 ```
 
-Copy `build/win64-native/out/version.dll` next to the game exe and start the game. Press **Ctrl+F8** to open the dashboard. The address is also in `seer.log`.
+The native preset is for the bundled ExampleGame fixture. For other supported games, use the universal preset listed below. Press **Ctrl+F8** to open the dashboard. The address is also in `seer.log`.
 
 | Preset | What it builds |
 | --- | --- |

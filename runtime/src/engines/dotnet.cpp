@@ -92,6 +92,11 @@ public:
     bool ready() const override { return m_handle.load() != nullptr; }
     json info() const override { return { { "runtime", "coreclr" }, { "bridge", ready() } }; }
 
+    json menu(const json& a) override
+    {
+        if (ready() && a.value("op", "") == "display") return call("display", a);
+        return call(a.value("op", "update") == "poll" ? "menu.poll" : "menu.update", a);
+    }
     json tree(const json& a) override { return call("tree", a); }
     json inspect(const json& a) override { return call("inspect", a); }
     json set(const json& a) override { return call("set", a); }

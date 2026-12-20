@@ -107,6 +107,25 @@ std::string version_string(const fs::path& file, const wchar_t* key)
     return "";
 }
 
+// Shipping executables often expose the game version in ProductVersion.
+std::string unreal_build_version()
+{
+    auto file = exe_dir().parent_path().parent_path().parent_path() / L"Engine/Build/Build.version";
+    std::error_code ec;
+    if (fs::file_size(file, ec) > 65536 || ec) return {};
+    auto text = files::read(file);
+    if (!text) return {};
+    auto build = files::parse_relaxed(*text);
+    if (!build || !build->is_object()) return {};
+    for (auto key : { "MajorVersion", "MinorVersion", "PatchVersion" }) {
+        if (!build->contains(key) || !build->at(key).is_number_unsigned() ||
+            build->at(key).get<unsigned long long>() > 999) return {};
+    }
+    auto major = build->at("MajorVersion").get<int>();
+    if (major != 4 && major != 5) return {};
+    return std::format("{}.{}.{}", major, build->at("MinorVersion").get<int>(), build->at("PatchVersion").get<int>());
+}
+
 std::string detect_engine()
 {
     {
@@ -123,8 +142,10 @@ std::string detect_engine()
     else if (path.find("\\binaries\\win64\\") != std::string::npos || path.find("\\binaries\\win32\\") != std::string::npos ||
              exe.find("-shipping.exe") != std::string::npos || exe.find("-win64-") != std::string::npos) {
         std::string pv = version_string(paths::exe_path(), L"ProductVersion");  // "++UE5+Release-5.3-CL-..."
-        if (pv.find("UE4") != std::string::npos || pv.find("Release-4.") != std::string::npos) e = "ue4";
-        else if (pv.find("UE3") != std::string::npos || (path.find("\\binaries\\win32\\") != std::string::npos && pv.empty())) e = "ue3";
+        auto version = unreal_build_version();
+        if (!version.empty()) e = version.front() == '4' ? "ue4" : "ue5";
+        else if (pv.find("UE4") != std::string::npos || pv.find("Release-4.") != std::string::npos) e = "ue4";
+        else if (pv.find("UE3") != std::string::npos || (path.find("\\binaries\\win32\\") != std::string::npos && (pv.empty() || file_exists(dir.parent_path().parent_path() / L"Engine/Config/Xenon")))) e = "ue3";
         else e = "ue5";
     } else if (file_exists(dir / (exe_stem() + L".pck")) || exe_has_string("Godot Engine")) {
         e = "godot";
@@ -203,7 +224,9 @@ json game_info()
     } else if (engine.rfind("ue", 0) == 0) {
         std::string pv = version_string(paths::exe_path(), L"ProductVersion");
         auto r = pv.find("Release-");
-        engine_version = r != std::string::npos ? pv.substr(r + 8, pv.find('-', r + 8) - r - 8) : pv;
+        engine_version = unreal_build_version();
+        if (engine_version.empty() && r != std::string::npos)
+            engine_version = pv.substr(r + 8, pv.find('-', r + 8) - r - 8);
     } else if (engine == "godot") {
         engine_version = exe_find_prefixed("Godot Engine v");
         if (engine_version.rfind("Godot Engine v", 0) == 0) engine_version = engine_version.substr(14);

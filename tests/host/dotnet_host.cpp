@@ -8,9 +8,6 @@
 #include <cstdlib>
 #include <string>
 
-// Load version.dll the same way a game does: through its import table.
-extern "C" __declspec(dllimport) DWORD WINAPI GetFileVersionInfoSizeW(LPCWSTR, LPDWORD);
-
 namespace {
 
 typedef void* hostfxr_handle;

@@ -33,3 +33,40 @@ if(NOT MSVC)
   target_link_options(loathe_test_fake_ga PRIVATE -static -static-libgcc -static-libstdc++)
   target_link_options(loathe_test_fake_unity PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_GENERATOR_PLATFORM MATCHES "ARM")
+  target_sources(loathe_test_host PRIVATE fixture_x64.asm)
+  target_compile_definitions(loathe_test_host PRIVATE SEER_MASM_FIXTURE)
+endif()
+
+if(WIN32 AND NOT CMAKE_CROSSCOMPILING AND LOATHE_PROXY STREQUAL "version")
+  if("example-native" IN_LIST LOATHE_GAMES AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    add_test(NAME seer.native COMMAND ${CMAKE_COMMAND}
+      "-DHOST=$<TARGET_FILE:loathe_test_host>" "-DDLL=$<TARGET_FILE:seer>"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/smoke.cmake")
+  endif()
+  if(LOATHE_ANY_GAME)
+    add_test(NAME seer.delayed_unity COMMAND ${CMAKE_COMMAND}
+      "-DHOST=$<TARGET_FILE:loathe_test_fake_unity>" "-DDLL=$<TARGET_FILE:seer>"
+      "-DASSEMBLY=$<TARGET_FILE:loathe_test_fake_ga>"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/smoke.cmake")
+  endif()
+endif()
+
+add_executable(seer_metadata_test metadata_layout.cpp)
+target_include_directories(seer_metadata_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
+target_compile_features(seer_metadata_test PRIVATE cxx_std_20)
+if(NOT CMAKE_CROSSCOMPILING)
+  add_test(NAME seer.metadata_layout COMMAND seer_metadata_test)
+endif()
+
+if(WIN32 AND NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD AND LOATHE_ANY_GAME AND LOATHE_PROXY STREQUAL "version")
+  find_program(SEER_NODE node)
+  if(SEER_NODE)
+    execute_process(COMMAND ${SEER_NODE} -p "typeof WebSocket" OUTPUT_VARIABLE seer_ws OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(seer_ws STREQUAL "function")
+      add_test(NAME seer.dashboard_restart COMMAND "${SEER_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/dashboard.mjs"
+        "$<TARGET_FILE:loathe_test_fake_unity>" "$<TARGET_FILE:loathe_test_fake_ga>" "$<TARGET_FILE:seer>")
+      set_tests_properties(seer.dashboard_restart PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
+    endif()
+  endif()
+endif()

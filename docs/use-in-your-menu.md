@@ -1,6 +1,6 @@
 # Use it in your menu
 
-loathe-boilerplate is meant to sit inside your own mod menu repos. Your menu becomes the proxy DLL, with the runtime, dashboard and offsets built in.
+Seer is meant to sit inside your own mod menu repos. Your menu becomes the proxy DLL, with the runtime, dashboard and offsets built in.
 
 ## Add the SDK
 
@@ -9,7 +9,7 @@ FetchContent:
 ```cmake
 include(FetchContent)
 FetchContent_Declare(loathe
-  GIT_REPOSITORY https://github.com/Sinnisterly/loathe-boilerplate.git
+  GIT_REPOSITORY https://github.com/Sinnisterly/seer.git
   GIT_TAG v0.4.0)
 FetchContent_MakeAvailable(loathe)
 ```
@@ -17,7 +17,7 @@ FetchContent_MakeAvailable(loathe)
 Or a submodule:
 
 ```sh
-git submodule add https://github.com/Sinnisterly/loathe-boilerplate.git extern/loathe
+git submodule add https://github.com/Sinnisterly/Seer.git extern/loathe
 ```
 ```cmake
 add_subdirectory(extern/loathe)
@@ -46,7 +46,7 @@ Pick a proxy the game actually loads. `version` works for most games. Use `dxgi`
 | --- | --- | --- |
 | `LOATHE_HOOK_BACKEND` | `minhook` | `safetyhook` needs C++23 and x64 |
 | `LOATHE_WITH_MANAGED` | `OFF` | Builds the C# bridge and fetches Harmony |
-| `LOATHE_WITH_DASHBOARD` | `ON` | Needs Node 20+ the first time |
+| `LOATHE_WITH_DASHBOARD` | `ON` | Needs Node 20.19 or 22.12+ the first time |
 
 ## Opening the dashboard from your menu
 

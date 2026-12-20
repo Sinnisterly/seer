@@ -8,6 +8,8 @@
 //   dump/classes.txt      generic class list for engines without a dumper (Godot)
 // Every file says how it was made. Nothing here changes the game.
 #include "self/self.hpp"
+#include "self/metadata_layout.hpp"
+#include <fstream>
 #include "core/internal.hpp"
 #include "loathe/files.hpp"
 #include "loathe/guard.hpp"
@@ -294,6 +296,7 @@ void run(std::set<std::string> parts)
             step(what);
             fn();
         } catch (const std::exception& e) {
+            log::warn("Dump", "{} failed. {}", what, e.what());
             errors.push_back(std::format("{}: {}", what, e.what()));
         } catch (...) {
             errors.push_back(std::format("{}: failed", what));
@@ -432,14 +435,25 @@ json dump_il2cpp_metadata()
     json files = json::array(), notes = json::array();
     fs::path src = paths::exe_path().parent_path() / (paths::exe_path().stem().wstring() + L"_Data") / L"il2cpp_data" / L"Metadata" / L"global-metadata.dat";
     std::string data;
-    if (auto t = files::read(src)) data = std::move(*t);
+    // Use binary I/O. The settings reader strips a BOM and limits files to 64 MiB.
+    std::error_code ec;
+    auto length = fs::file_size(src, ec);
+    if (ec) throw std::runtime_error(std::format("Cannot read {}. {}", util::narrow(src.wstring()), ec.message()));
+    if (length < 12) throw std::runtime_error(std::format("Truncated metadata file ({} bytes).", length));
+    if (length > 512ull * 1024 * 1024) throw std::runtime_error("Metadata exceeds the 512 MiB safety limit.");
+    std::ifstream input(src, std::ios::binary);
+    if (!input) throw std::runtime_error("Cannot open global-metadata.dat. Check read permissions.");
+    data.resize(static_cast<size_t>(length));
+    if (!input.read(data.data(), static_cast<std::streamsize>(length)))
+        throw std::runtime_error("Short read from global-metadata.dat. Check whether the file changed during the dump.");
     std::string how, out;
     auto* d = reinterpret_cast<uint8_t*>(data.data());
     size_t len = data.size();
-    if (len == 0) notes.push_back("global-metadata.dat is not in the usual place, looking in memory instead");
-    else if (header_ok(d, len)) {
-        how = "The file on disk is fine, it was copied as is.";
-        out = data;
+    if (metadata::word(data, 0) == kMagic) {
+        const auto layout = metadata::validate(data);
+        how = std::format("Validated metadata v{} from disk. {} sections, {} bytes per record ({}). Copied {} bytes unchanged.",
+                          layout.version, layout.sections, layout.stride, layout.stride == 12 ? "offset, size, count" : "offset, size", len);
+        out = std::move(data);
     } else {
         // 1. Only the magic number was changed.
         std::string fixed = data;
@@ -473,7 +487,7 @@ json dump_il2cpp_metadata()
                 }
             }
         }
-        if (out.empty()) notes.push_back("The file on disk is encrypted with something more than the simple fixes. Looking for a clean copy in memory.");
+        if (out.empty()) notes.push_back("Unrecognized on-disk metadata signature. The file format could not be confirmed.");
     }
     // 3. The game has to decrypt it to run, so a clean copy is often in memory.
     if (out.empty()) {
@@ -504,15 +518,12 @@ json dump_il2cpp_metadata()
       });
       if (!g.ok) out.clear();
     }
-    if (out.empty()) {
-        notes.push_back("No usable global-metadata.dat was found. The dump.cs from the running game is still complete.");
-        return { { "files", files }, { "notes", notes } };
-    }
-    if (dump_write("il2cpp/global-metadata.dat", out)) files.push_back("il2cpp/global-metadata.dat");
-    int32_t version;
-    memcpy(&version, out.data() + 4, 4);
-    dump_write("il2cpp/metadata.txt", std::format("global-metadata.dat, metadata version {}\r\n{}\r\nUse it with Il2CppDumper and GameAssembly.dll.\r\n", version, how));
-    files.push_back("il2cpp/metadata.txt");
+    if (out.empty()) throw std::runtime_error("No validated metadata file was exported. The signature or format is unsupported. Check the separate engine export.");
+    if (!dump_write("il2cpp/global-metadata.dat", out))
+        throw std::runtime_error("Could not save global-metadata.dat. Check free space and write permissions.");
+    files.push_back("il2cpp/global-metadata.dat");
+    if (dump_write("il2cpp/metadata.txt", how + "\r\n")) files.push_back("il2cpp/metadata.txt");
+    else notes.push_back("Metadata was saved, but writing metadata.txt failed.");
     notes.push_back(how);
     return { { "files", files }, { "notes", notes } };
 }

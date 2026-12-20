@@ -18,6 +18,7 @@
 #include "loathe/targets.hpp"
 
 #include <windows.h>
+#include "core/internal.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -176,11 +177,23 @@ public:
                m_api.type_get_type && m_api.method_get_name && m_api.method_get_param_count && m_api.method_get_flags &&
                m_api.method_get_return_type && m_api.runtime_invoke && m_api.object_get_class && m_api.object_unbox;
         if (!m_ok) log::warn("Unity", "GameAssembly.dll is missing il2cpp exports (the game may hide or rename them), so the explorer stays off");
+        if (!m_ok) return;
+        // A loaded module can precede the first Unity frame. Never probe a domain on the loader worker.
+        const auto deadline = GetTickCount64() + 15000;
+        while (!detail::shutting_down() && GetTickCount64() < deadline) {
+            bool fault = false;
+            bool ran = main_thread::run([&] {
+                fault = !guarded([&] { m_domain = m_api.domain_get(); }).ok;
+            }, 250);
+            if (fault || (ran && m_domain)) break;
+            Sleep(100);
+        }
+        if (!m_domain) log::warn("Unity", "No responsive Unity domain. IL2CPP features are disabled for this session.");
     }
 
     std::string id() const override { return "unity"; }
     std::string label() const override { return "Unity (IL2CPP)"; }
-    bool ready() const override { return m_ok && m_api.domain_get() != nullptr; }
+    bool ready() const override { return m_ok && m_domain != nullptr; }
     json info() const override { return { { "runtime", "il2cpp" }, { "assemblies", (int)m_images.size() } }; }
 
     // What the game says about itself: Application.version and friends.
@@ -572,8 +585,8 @@ public:
         fs::create_directories(root, ec);
         HMODULE ga = GetModuleHandleW(L"GameAssembly.dll");
         uintptr_t gbase = reinterpret_cast<uintptr_t>(ga);
-        std::string cs = "// Dumped by Seer (loathe-boilerplate) from the game's live IL2CPP metadata.\n"
-                         "// The runtime has already decrypted it, so this works even when global-metadata.dat is encrypted on disk.\n"
+        std::string cs = "// Dumped by Seer from the game's live IL2CPP metadata.\n"
+                         "// This listing is independent of the on-disk metadata export.\n"
                          "// Offsets and RVAs are for this game build only. RVA is from GameAssembly.dll.\n\n";
         std::string csv = "assembly,namespace,class,method,rva,return,params,static\n";
         json script = json::array();
@@ -644,9 +657,15 @@ public:
                     std::string ret = friendly(m_api.method_get_return_type(m), true);
                     std::string params = param_list(m, true);
                     cs += std::format("    // RVA: {}\n    {}{} {}({}) {{ }}\n\n", rva.empty() ? "none" : rva, mods, ret, mn, params);
-                    std::string pcsv = params;
-                    std::replace(pcsv.begin(), pcsv.end(), ',', ';');
-                    csv += std::format("{},{},{},{},{},{},{},{}\n", aname, ns, cn, mn, rva, ret, pcsv, (mf & METHOD_STATIC) ? 1 : 0);
+                    for (const auto* value : { &aname, &ns, &cn, &mn, &rva, &ret, &params }) {
+                        csv += '"';
+                        for (char ch : *value) {
+                            if (ch == '"') csv += '"';
+                            csv += ch;
+                        }
+                        csv += "\",";
+                    }
+                    csv += (mf & METHOD_STATIC) ? "1\n" : "0\n";
                     if (!rva.empty()) script.push_back({ { "Address", code - gbase }, { "Name", script_name(ns, cn) + "$$" + mn } });
                     n_m++;
                 }
@@ -661,7 +680,7 @@ public:
         if (files::write_atomic(root / L"methods.csv", csv)) out_files.push_back("il2cpp/methods.csv");
         if (files::write_atomic(root / L"script.json", sj.dump(1))) out_files.push_back("il2cpp/script.json");
         return { { "files", out_files },
-                 { "notes", { std::format("{} assemblies, {} classes, {} methods, read from the live runtime (already decrypted)", m_images.size(), n_cls, n_m),
+                 { "notes", { std::format("{} assemblies, {} classes, {} methods, read from the live runtime. {} methods have no standalone RVA in this listing.", m_images.size(), n_cls, n_m, n_m - script.size()),
                               "script.json gives method names by address. Il2CppDumper's IDA and Ghidra scripts can load it." } } };
     }
 
@@ -780,6 +799,7 @@ private:
     HMODULE m_mod;
     Api m_api;
     bool m_ok = false;
+    void* m_domain = nullptr;
     std::recursive_mutex m_mutex;
     std::vector<void*> m_images;
     std::unordered_map<uintptr_t, mem::Patch> m_skips;
@@ -794,10 +814,10 @@ private:
     // ---- threading ----------------------------------------------------------
 
     // Runs f on the game's main thread and returns what it returned. Runs it here when
-    // already there or when the game has no window yet (Unity may then refuse some calls).
+    // already there. Fail closed if the window thread is unavailable.
     template <class F> json on_main(F&& f, int timeout_ms = 4000)
     {
-        if (main_thread::here() || !main_thread::available()) return f();
+        if (main_thread::here()) return f();
         json out;
         if (!main_thread::run([&] { out = f(); }, timeout_ms))
             throw std::runtime_error("The game's main thread did not answer in time. It may be loading or paused, so try again in a moment.");
@@ -809,9 +829,10 @@ private:
         if (!m_ok) return false;
         thread_local bool attached = false;
         if (attached) return true;
-        void* d = m_api.domain_get();
+        void* d = m_domain;
         if (!d) return false;
-        attached = guarded([&] { m_api.thread_attach(d); }).ok;
+        void* thread = nullptr;
+        attached = guarded([&] { thread = m_api.thread_attach(d); }).ok && thread != nullptr;
         return attached;
     }
 
@@ -826,7 +847,7 @@ private:
     {
         if (!m_images.empty()) return;
         size_t n = 0;
-        void** asms = m_api.domain_get_assemblies(m_api.domain_get(), &n);
+        void** asms = m_api.domain_get_assemblies(m_domain, &n);
         for (size_t i = 0; asms && i < n; i++)
             if (void* img = m_api.assembly_get_image(asms[i])) m_images.push_back(img);
     }
@@ -1952,11 +1973,18 @@ private:
             else hitm = find_method(k, n, b.contains("params") ? b.value("params", 0) : -1);
         };
         lookup(want);
+        const auto expected = b.value("type", "");
+        if (!expected.empty() && ((hitf && hitf->type_name != expected && prim_name(*hitf) != expected) ||
+                                  (hitp && friendly(hitp->type) != expected))) {
+            t.reason = "Type mismatch for " + want;
+            targets::report(t);
+            return;
+        }
         if (kind == "field") {
             for (auto& f : fields_of(k))
                 if (b.value("type", "").empty() || f.type_name == b.value("type", "") || prim_name(f) == b.value("type", "")) names.push_back(f.name);
         } else if (kind == "property") {
-            for (auto& p : props_of(k, false)) names.push_back(p.name);
+            for (auto& p : props_of(k, false)) if (expected.empty() || friendly(p.type) == expected) names.push_back(p.name);
         } else {
             for (void* m : methods_of(k)) names.push_back(safe(m_api.method_get_name(m)));
         }
@@ -1969,6 +1997,12 @@ private:
             t.via = "closest name";
             entry[kind] = guess;
             lookup(guess);
+            if (!hitf && !hitp && !hitm) {
+                t.status = targets::Status::Broken;
+                t.reason = "No compatible signature for " + want;
+                targets::report(t);
+                return;
+            }
             targets::Candidate c;
             c.note = t.reason;
             c.votes = 1;

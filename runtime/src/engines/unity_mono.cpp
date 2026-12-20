@@ -90,6 +90,7 @@ public:
     json discover(const json& a) override { return call("discover", a); }
     json menu(const json& a) override
     {
+        if (ready() && a.value("op", "") == "display") return call("display", a);
         if (!ready()) return json{ { "installed", false }, { "error", "the Unity bridge is still starting" } };
         std::string op = a.value("op", "update");
         return call(op == "poll" ? "menu.poll" : "menu.update", a);

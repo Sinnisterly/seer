@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Linq;
 using System.Text;
 
 namespace Loathe.Bridge
@@ -15,7 +16,7 @@ namespace Loathe.Bridge
 
         static readonly string[] NotGame = {
             "mscorlib", "System", "Mono.", "Unity", "netstandard", "0Harmony", "LoatheBridge", "Microsoft.", "Newtonsoft",
-            "DOTween", "I18N", "mcs", "Boo.", "nunit", "HarmonyX", "BepInEx", "MonoMod", "Mono.Cecil",
+            "DOTween", "I18N", "mcs", "Boo.", "nunit", "HarmonyX", "BepInEx", "MelonLoader", "MelonStartScreen", "Il2CppInterop", "MonoMod", "Mono.Cecil",
             "Godot", "WindowsBase", "Sentry", "FMOD", "Steamworks.NET", "Facepunch"
         };
 
@@ -64,7 +65,8 @@ namespace Loathe.Bridge
 
             // Classes and members (any thread).
             // Values (fields and properties) get their own budget so a long list of methods cannot push them out.
-            int classes = 0, values = 0, methods = 0;
+            int classes = 0;
+            var members = new List<MemberInfo>();
             foreach (var t in GameTypes())
             {
                 if (classes < 60 && t.Name.ToLowerInvariant().Contains(ql))
@@ -73,19 +75,25 @@ namespace Loathe.Bridge
                     results.Add(J.Obj("group", "class", "id", "t:" + t.AssemblyQualifiedName, "title", t.Name,
                                       "subtitle", Where(t), "kind", Kind(t)));
                 }
-                if (values >= 120 && methods >= 80) continue;
                 foreach (var m in t.GetMembers(Unity.All))
                 {
-                    bool isMethod = m is MethodInfo;
-                    if (isMethod ? methods >= 80 : values >= 120) continue;
+                    if (m.DeclaringType != t) continue;
                     if (Explorer.Hidden(m)) continue;
                     if (m.Name.Contains("<") || m.Name.StartsWith("get_") || m.Name.StartsWith("set_") || m.Name.StartsWith("add_") || m.Name.StartsWith("remove_")) continue;
                     if (!(m is FieldInfo || m is PropertyInfo || m is MethodInfo)) continue;
                     if (!m.Name.ToLowerInvariant().Contains(ql)) continue;
-                    if (isMethod) methods++; else values++;
-                    results.Add(J.Obj("group", "member", "id", "t:" + t.AssemblyQualifiedName, "member", m.Name, "title", t.Name + "." + m.Name,
-                                      "subtitle", MemberText(m), "kind", m is MethodInfo ? "method" : m is PropertyInfo ? "property" : "field"));
+                    members.Add(m);
                 }
+            }
+            // Rank before truncation so common substrings cannot crowd out exact matches.
+            int values = 0, methods = 0;
+            foreach (var m in members.OrderBy(x => x.Name.Equals(q, StringComparison.OrdinalIgnoreCase) ? 0 :
+                x.Name.EndsWith(q, StringComparison.OrdinalIgnoreCase) ? 1 : 2).ThenBy(x => x.Name.Length))
+            {
+                if (m is MethodInfo ? methods++ >= 80 : values++ >= 120) continue;
+                var t = m.DeclaringType;
+                results.Add(J.Obj("group", "member", "id", "t:" + t.AssemblyQualifiedName, "member", m.Name, "title", t.Name + "." + m.Name,
+                                  "subtitle", MemberText(m), "kind", m is MethodInfo ? "method" : m is PropertyInfo ? "property" : "field"));
             }
             return J.Obj("results", results, "query", q);
         }

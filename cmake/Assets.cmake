@@ -13,7 +13,8 @@ if(LOATHE_WITH_DASHBOARD)
   find_program(NPM_EXE NAMES npm npm.cmd)
   file(GLOB_RECURSE _dash_src CONFIGURE_DEPENDS
     ${_dash}/src/*.ts ${_dash}/src/*.tsx ${_dash}/src/*.css ${_dash}/src/*.svg)
-  list(APPEND _dash_src ${_dash}/index.html ${_dash}/package.json ${_dash}/vite.config.ts)
+  list(APPEND _dash_src ${_dash}/index.html ${_dash}/package.json ${_dash}/vite.config.ts
+    ${_dash}/package-lock.json ${_dash}/tsconfig.json ${_dash}/scripts/embed.mjs)
   if(NPM_EXE)
     add_custom_command(
       OUTPUT ${LOATHE_DASHBOARD_GZ}

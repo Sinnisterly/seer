@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { WsTransport } from "../src/transport/client";
+import { MockBackend } from "../src/mock/backend";
+
+test("expired and closed requests cannot reach the socket", async () => {
+  let expire!: () => void;
+  const sent: string[] = [];
+  class Socket {
+    static OPEN = 1;
+    readyState = 0;
+    onopen!: () => void;
+    constructor() { socket = this; }
+    send(message: string) { sent.push(JSON.parse(message).op); }
+    close() {}
+  }
+  let socket!: Socket;
+  const previous = globalThis.WebSocket;
+  Object.assign(globalThis, {
+    WebSocket: Socket,
+    window: { setTimeout(fn: () => void) { expire = fn; return 1; } },
+  });
+  try {
+    const client = new WsTransport("ws://localhost");
+    const expired = client.request("expired");
+    expire();
+    await assert.rejects(expired, /timed out/);
+    const live = client.request("live");
+    socket.readyState = 1;
+    socket.onopen();
+    assert.deepEqual(sent, ["live"]);
+    client.close();
+    await assert.rejects(live, /closed/);
+    await assert.rejects(client.request("late"), /closed/);
+    assert.deepEqual(sent, ["live"]);
+  } finally {
+    globalThis.WebSocket = previous;
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("mock features survive edits and reject updates after deletion", () => {
+  const backend = new MockBackend(() => {});
+  let id = 0;
+  const call = (op: string, args = {}, ok = true) => {
+    const reply = backend.handle({ id: ++id, op, args });
+    assert.equal(reply.ok, ok, op);
+    return reply.result as any;
+  };
+  try {
+    const original = call("features.list").defs;
+    const feature = structuredClone(original[0]);
+    delete feature.id;
+    feature.name = "Test";
+    const key = call("features.add", { feature }).id;
+    assert.ok(key);
+    call("features.update", { id: key, patch: { name: "Updated" } });
+    assert.equal(call("features.list").defs.find((f: any) => f.id === key).name, "Updated");
+    call("features.remove", { id: key });
+    call("features.update", { id: key, patch: {} }, false);
+    assert.equal(call("features.list").defs.length, original.length);
+  } finally { backend.stop(); }
+});

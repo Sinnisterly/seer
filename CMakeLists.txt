@@ -1,5 +1,5 @@
-cmake_minimum_required(VERSION 3.24)
-project(LoatheBoilerplate VERSION 0.4.0 LANGUAGES C CXX)
+cmake_minimum_required(VERSION 3.25)
+project(Seer VERSION 0.4.0 LANGUAGES C CXX)
 
 # The SDK can be built on its own (examples, tests) or pulled into a mod menu
 # repo with FetchContent / add_subdirectory. Mods then call loathe_add_mod().
@@ -27,7 +27,7 @@ endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(NOT WIN32)
-  message(FATAL_ERROR "loathe-boilerplate builds Windows DLLs. Use a MinGW preset or Visual Studio.")
+  message(FATAL_ERROR "Seer builds Windows DLLs. Use a MinGW preset or Visual Studio.")
 endif()
 if(MSVC)
   enable_language(ASM_MASM)
@@ -62,7 +62,8 @@ if(PROJECT_IS_TOP_LEVEL)
     ${_managed} ${_any}
     OUTPUT_DIR ${CMAKE_BINARY_DIR}/out)
   if(LOATHE_BUILD_TESTS)
+    enable_testing()
     add_subdirectory(tests/host)
   endif()
-  message(STATUS "loathe: ${LOATHE_PROXY}.dll, games: ${LOATHE_GAMES}, hooks: ${LOATHE_HOOK_BACKEND}, managed: ${LOATHE_WITH_MANAGED}, any game: ${LOATHE_ANY_GAME}")
+  message(STATUS "Seer: ${LOATHE_PROXY}.dll, games: ${LOATHE_GAMES}, hooks: ${LOATHE_HOOK_BACKEND}, managed: ${LOATHE_WITH_MANAGED}, any game: ${LOATHE_ANY_GAME}")
 endif()

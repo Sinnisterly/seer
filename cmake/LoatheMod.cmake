@@ -166,7 +166,7 @@ BEGIN
   BEGIN
     BLOCK \"040904b0\"
     BEGIN
-      VALUE \"FileDescription\", \"${target} (loathe-boilerplate ${LOATHE_SDK_VERSION})\"
+      VALUE \"FileDescription\", \"${target} (Seer ${LOATHE_SDK_VERSION})\"
       VALUE \"ProductName\", \"${target}\"
       VALUE \"ProductVersion\", \"${LOATHE_SDK_VERSION}\"
       VALUE \"FileVersion\", \"${LOATHE_SDK_VERSION}\"

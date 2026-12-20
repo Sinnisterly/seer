@@ -16,12 +16,17 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <limits>
+#include <charconv>
 #include <mutex>
 #include <stdexcept>
 #include <filesystem>
 #include <format>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
+#include "self/self.hpp"
 
 namespace loathe::engines {
 
@@ -71,6 +76,10 @@ Layout layout_for(const std::string& id)
         l.array_dim = P == 4 ? 0x40 : 0x68;
         l.elem_size = l.array_dim + 4;
         l.offset = P == 4 ? 0x60 : 0x90;
+    } else if (id == "ue4.13") {
+        l = layout_for("ue4");
+        l.name = id;
+        l.objects = Objects::Flat;
     } else if (id == "ue4" || id == "ue4.20") {  // 4.20 to 4.22
         l.names = Names::Chunked;
         l.props = Props::UProperty;
@@ -109,19 +118,41 @@ struct Prop
 {
     std::string name, type;
     uintptr_t addr = 0;  // the property object
-    int32_t offset = 0, size = 0, dim = 1;
+    int32_t offset = 0, size = 0, dim = 1, owner_size = 0;
     uint8_t byte_offset = 0, byte_mask = 0xFF;  // BoolProperty bitfields
 };
 
 class UnrealEngine : public Engine
 {
 public:
+    static std::string initial_layout()
+    {
+        const auto* game = current_game();
+        auto kind = game ? util::lower(game->engine) : "";
+        if (kind == "ue3") return "ue3";
+        if (kind != "ue4") return "ue5";
+        auto ver = self::unreal_build_version();
+        if (ver.starts_with("4.")) {
+            int minor = -1;
+            auto parsed = std::from_chars(ver.data() + 2, ver.data() + ver.size(), minor);
+            if (parsed.ec == std::errc{} && minor >= 0) {
+                if (minor < 20) return "ue4.13";
+                if (minor < 23) return "ue4.20";
+                if (minor < 25) return "ue4.23";
+            }
+        }
+        return "ue4.25";
+    }
+
+    UnrealEngine() : m_l(layout_for(initial_layout())) {}
+
     std::string id() const override { return "unreal"; }
-    std::string label() const override { return "Unreal (" + m_l.name + ")"; }
-    bool ready() const override { return m_objects && m_names; }
+    std::string label() const override { std::lock_guard lock(m_mutex); return "Unreal (" + m_l.name + ")"; }
+    bool ready() const override { std::lock_guard lock(m_mutex); return m_objects && m_names; }
     json info() const override
     {
-        return { { "layout", m_l.name }, { "GObjects", util::hex(m_objects) }, { "GNames", util::hex(m_names) }, { "objects", count() } };
+        std::lock_guard lock(m_mutex);
+        return { { "layout", m_l.name }, { "propertiesValidated", validated_properties }, { "GObjects", util::hex(m_objects) }, { "GNames", util::hex(m_names) }, { "objects", count() } };
     }
 
     // ---- setup --------------------------------------------------------------
@@ -131,16 +162,47 @@ public:
         std::lock_guard lock(m_mutex);
         json sec = targets::section("unreal");
         std::string lay = util::lower(sec.value("layout", ""));
-        if (lay.empty()) {
-            const GameInfo* g = current_game();
-            lay = g && util::lower(g->engine) == "ue3" ? "ue3" : g && util::lower(g->engine) == "ue4" ? "ue4.25" : "ue5";
-        }
+        if (lay.empty()) lay = initial_layout();
         m_l = layout_for(lay);
         apply_overrides(m_l, sec.value("offsets", json::object()));
+        // Respect supplied layouts and bindings. Only try alternatives for
+        // automatically selected UE4/5 tables, never for explicit offsets.
+        bool automatic = sec.value("layout", "").empty() && !sec.contains("offsets") &&
+                         !sec.contains("GObjects") && !sec.contains("GNames") && lay != "ue3";
         m_objects = find_global(sec, "GObjects");
         m_names = find_global(sec, "GNames");
+        if (automatic && m_objects && !m_names) {
+            // UE4.23 changed the name table independently of the object table.
+            auto original = m_l;
+            m_l = layout_for(original.names == Names::Pool ? "ue4.20" : "ue4.23");
+            m_l.objects = original.objects;
+            m_names = find_global(sec, "GNames");
+            if (!m_names) m_l = original;
+        }
+        if (automatic && !m_objects && m_names && m_l.names == Names::Chunked) {
+            auto original = m_l;
+            m_l = layout_for(original.objects == Objects::Flat ? "ue4.20" : "ue4.13");
+            m_objects = find_global(sec, "GObjects");
+            if (!m_objects) m_l = original;
+        }
         m_name_cache.clear();
         m_index_time = {};
+        m_children.clear();
+        m_ref_cache.clear();
+        if (automatic && ready()) {
+            int named = 0;
+            for (int i = 0; i < 16; ++i) {
+                auto o = object_at_from(m_objects, i);
+                if (o && !name_of(o).empty() && !name_of(class_of(o)).empty()) ++named;
+            }
+            if (named < 3) {
+                log::warn("Unreal", "Rejected {} because sampled objects lacked names or classes", m_l.name);
+                m_names = 0;
+                m_name_cache.clear();
+            }
+        }
+        validated_properties = false;
+        if (ready()) validated_properties = select_properties(sec.value("layout", "").empty() && !sec.contains("offsets"));
         if (ready()) log::info("Unreal", "{} objects, layout {}", count(), m_l.name);
 
         // Property bindings: {"Player.Health": {"class":"MyCharacter","property":"Health"}}
@@ -285,7 +347,32 @@ public:
         for (auto& p : props_of(c)) fields.push_back({ { "name", p.name }, { "type", p.type }, { "offset", util::hex(p.offset) }, { "static", false } });
         for (auto f : funcs_of(c)) methods.push_back({ { "name", name_of(f) }, { "returns", "" }, { "params", json::array() }, { "static", false } });
         json supers = json::array();
-        for (uintptr_t s = super_of(c); s; s = super_of(s)) supers.push_back(name_of(s));
+        Walk bases;
+        // Some UField chains expose only the first declaration. Supplement them
+        // from the same ownership index as the tree, without inventing offsets.
+        bool indexed = m_l.name == "ue3" || m_l.name == "ue4.13";
+        std::unordered_set<std::string> known_fields, known_methods;
+        if (indexed) {
+            build_index();
+            for (auto& field : fields) known_fields.insert(field.at("name").get<std::string>());
+            for (auto& method : methods) known_methods.insert(method.at("name").get<std::string>());
+        }
+        for (uintptr_t s = c; bases.visit(s); s = super_of(s)) {
+            if (s != c) supers.push_back(name_of(s));
+            if (!indexed) continue;
+            auto it = m_children.find(s);
+            if (it == m_children.end()) continue;
+            for (auto child : it->second) {
+                if (outer_of(child) != s) continue;
+                auto kind = name_of(class_of(child));
+                auto name = name_of(child);
+                if (name.empty()) continue;
+                if (kind.ends_with("Property") && known_fields.insert(name).second)
+                    fields.push_back({ { "name", name }, { "type", kind }, { "static", false } });
+                if (kind == "Function" && known_methods.insert(name).second)
+                    methods.push_back({ { "name", name }, { "returns", "" }, { "params", json::array() }, { "static", false } });
+            }
+        }
         return { { "name", name_of(c) }, { "base", supers }, { "fields", fields }, { "methods", methods } };
     }
 
@@ -306,7 +393,8 @@ public:
         size_t n_obj = 0, n_cls = 0;
         auto prefix = [&](uintptr_t c, bool is_struct) {
             if (is_struct) return std::string("F");
-            for (uintptr_t s = c; s; s = super_of(s))
+            Walk bases;
+            for (uintptr_t s = c; bases.visit(s); s = super_of(s))
                 if (name_of(s) == "Actor") return std::string("A");
             return std::string("U");
         };
@@ -333,7 +421,8 @@ public:
             line += "\n{\n";
             for (auto& p : own_props(o))
                 line += std::format("    {} {}{}; // 0x{:04X}(0x{:04X})\n", p.type, p.name, p.dim > 1 ? std::format("[{}]", p.dim) : "", p.offset, p.size * std::max(1, p.dim));
-            for (uintptr_t f = ptr_at(o + m_l.children); f; f = ptr_at(f + m_l.field_next))
+            Walk children;
+            for (uintptr_t f = ptr_at(o + m_l.children); children.visit(f); f = ptr_at(f + m_l.field_next))
                 if (name_of(class_of(f)) == "Function") line += "    // function " + name_of(f) + "\n";
             line += "};\n\n";
             packages[pname] += line;
@@ -349,7 +438,7 @@ public:
             std::string safe = pkg;
             for (char& c : safe)
                 if (!isalnum((unsigned char)c) && c != '_' && c != '-') c = '_';
-            put(root / L"sdk" / util::widen(safe + ".hpp"), "// Dumped by Seer (loathe-boilerplate). Offsets are for this game build only.\n#pragma once\n\n" + text);
+            put(root / L"sdk" / util::widen(safe + ".hpp"), "// Dumped by Seer. Offsets are for this game build only.\n#pragma once\n\n" + text);
         }
         return { { "files", files },
                  { "notes", { std::format("{} objects, {} classes and structs in {} packages ({} layout)", n_obj, n_cls, packages.size(), m_l.name) } } };
@@ -387,8 +476,9 @@ public:
     }
 
 private:
-    std::recursive_mutex m_mutex;
+    mutable std::recursive_mutex m_mutex;
     Layout m_l;
+    bool validated_properties = false;
     uintptr_t m_objects = 0, m_names = 0;
     std::unordered_map<int32_t, std::string> m_name_cache;
     std::unordered_map<uintptr_t, std::vector<uintptr_t>> m_children;
@@ -397,7 +487,10 @@ private:
 
     void need_ready() const
     {
-        if (!ready()) throw std::runtime_error("GObjects or GNames not found yet. Add anchors under \"unreal\" in mod_offsets.json");
+        if (!ready()) {
+            auto missing = !m_objects && !m_names ? "GObjects and GNames" : !m_objects ? "GObjects" : "GNames";
+            throw std::runtime_error(std::format("Unreal {} could not resolve {}. Object and class browsing are unavailable.", m_l.name, missing));
+        }
     }
 
     static std::string obj_id(uintptr_t o) { return "uobj:" + util::hex(o); }
@@ -425,7 +518,7 @@ private:
             auto exe = scan::module();
             t.status = targets::Status::Ok;
             t.address = found;
-            t.rva = exe && found > exe->base ? static_cast<uint32_t>(found - exe->base) : 0;
+            t.rva = exe && found > exe->base && found - exe->base < exe->size ? static_cast<uint32_t>(found - exe->base) : 0;
             t.module = exe ? exe->name : "";
             t.via = "data scan";
         } else {
@@ -470,14 +563,17 @@ private:
                 uintptr_t b0 = ptr_at(a + m_l.pool_blocks);
                 return b0 && is_none(b0 + 2) && val_at<uint32_t>(a + 8) > 0;
             });
-        case Names::Chunked:
+        case Names::Chunked: {
             // GNames is a pointer to TNameEntryArray, whose first chunk's first entry is "None".
-            return scan_data([&](uintptr_t a) {
+            auto slot = scan_data([&](uintptr_t a) {
                 uintptr_t arr = ptr_at(a);
                 uintptr_t chunk = ptr_at(arr);
                 uintptr_t e0 = ptr_at(chunk);
                 return e0 && is_none(e0 + m_l.entry_name);
             });
+            // name_text indexes the chunk array, not the slot holding its address.
+            return slot ? ptr_at(slot) : 0;
+        }
         case Names::Array:
             return scan_data([&](uintptr_t a) {
                 uintptr_t data = ptr_at(a);
@@ -492,9 +588,10 @@ private:
 
     uintptr_t scan_objects()
     {
-        // Object 0 and 1 must have their own index stored inside them.
+        // The first two indices alone also matched unrelated arrays at UE3 startup.
+        // Require independent samples before exposing this table to Explorer.
         auto ok = [&](uintptr_t base) {
-            for (int i = 0; i < 2; i++) {
+            for (int i : {0, 1, 3, 7, 15}) {
                 uintptr_t o = object_at_from(base, i);
                 if (!o || val_at<int32_t>(o + m_l.index, -1) != i) return false;
             }
@@ -567,6 +664,12 @@ private:
 
     uintptr_t class_of(uintptr_t o) const { return o ? ptr_at(o + m_l.cls) : 0; }
     uintptr_t outer_of(uintptr_t o) const { return o ? ptr_at(o + m_l.outer) : 0; }
+    // Broken links must not leave the dashboard worker looping under m_mutex.
+    struct Walk {
+        std::unordered_set<uintptr_t> seen;
+        bool visit(uintptr_t p) { return p && seen.size() < 4096 && seen.insert(p).second; }
+    };
+
     uintptr_t super_of(uintptr_t s) const { return s ? ptr_at(s + m_l.super) : 0; }
 
     // ---- names --------------------------------------------------------------
@@ -644,29 +747,99 @@ private:
 
     // ---- properties ---------------------------------------------------------
 
+    // Canvas has stable pairs of numeric fields across Unreal releases. A
+    // layout must describe both pairs coherently before we use it for edits.
+    bool select_properties(bool adaptive)
+    {
+        auto canvas = find_class("Canvas");
+        if (!canvas) return false;
+        const Layout original = m_l;
+        auto matches = [&]() {
+            auto props = props_of(canvas);
+            auto offset = [&](const char* name, const char* type) {
+                for (const auto& p : props)
+                    if (p.name == name && p.type == type && valid_scalar(p)) return p.offset;
+                return -1;
+            };
+            int x = offset("OrgX", "FloatProperty"), y = offset("OrgY", "FloatProperty");
+            int cx = offset("ClipX", "FloatProperty"), cy = offset("ClipY", "FloatProperty");
+            return x > 0 && x % 4 == 0 && y == x + 4 && cx == y + 4 && cy == cx + 4;
+        };
+        if (matches()) return true;
+        if (!adaptive) return false;
+        // Keep table selection independent of the reflection generation.
+        // Try only known property families on a shared pooled-name layout.
+        if (original.names == Names::Pool) {
+            m_l = layout_for(original.props == Props::FField ? "ue4.23" : "ue4.25");
+            if (matches()) {
+                log::info("Unreal", "Canvas validated the {} reflection layout", m_l.name);
+                return true;
+            }
+            m_l = original;
+        }
+        // Validate descriptor packing against the same four fields. Keep
+        // booleans read-only when their separate mask layout is unknown.
+        for (int extra : { 0, 8, 16 }) {
+            for (int packing : { 0, -4, 4, 8, 12, -8 }) {
+                if (!extra && !packing) continue;
+                m_l = original;
+                m_l.array_dim += extra;
+                m_l.elem_size += extra;
+                m_l.offset += extra + packing;
+                if (matches()) {
+                    m_l.bool_bytes = -1;
+                    log::info("Unreal", "Validated {} descriptor (prefix {}, packing {})", m_l.name, extra, packing);
+                    return true;
+                }
+            }
+        }
+        m_l = original;
+        log::warn("Unreal", "Canvas declarations did not validate the property layout. Editing is disabled");
+        return false;
+    }
+
     std::vector<Prop> props_of(uintptr_t cls)
     {
         std::vector<Prop> out;
-        for (uintptr_t s = cls; s && out.size() < 2000; s = super_of(s)) {
+        Walk bases, members;
+        if (m_l.props == Props::UProperty) build_index();
+        for (uintptr_t s = cls; bases.visit(s) && out.size() < 2000; s = super_of(s)) {
             if (m_l.props == Props::FField) {
-                for (uintptr_t f = ptr_at(s + m_l.child_props); f && out.size() < 2000; f = ptr_at(f + m_l.ff_next)) {
+                for (uintptr_t f = ptr_at(s + m_l.child_props); members.visit(f) && out.size() < 2000; f = ptr_at(f + m_l.ff_next)) {
                     Prop p;
                     p.addr = f;
                     p.name = fname(f + m_l.ff_name);
                     p.type = fname(ptr_at(f + m_l.ff_class));
+                    p.owner_size = val_at<int32_t>(s + m_l.props_size);
                     fill_prop(p);
                     out.push_back(p);
                 }
             } else {
-                for (uintptr_t f = ptr_at(s + m_l.children); f && out.size() < 2000; f = ptr_at(f + m_l.field_next)) {
+                for (uintptr_t f = ptr_at(s + m_l.children); members.visit(f) && out.size() < 2000; f = ptr_at(f + m_l.field_next)) {
                     std::string t = name_of(class_of(f));
                     if (t == "Function" || t.find("Property") == std::string::npos) continue;
                     Prop p;
                     p.addr = f;
                     p.name = name_of(f);
                     p.type = t;
+                    p.owner_size = val_at<int32_t>(s + m_l.props_size);
                     fill_prop(p);
-                    out.push_back(p);
+                    if (in_bounds(p)) out.push_back(p);
+                }
+                // The ownership index also covers incomplete linked lists.
+                if (auto it = m_children.find(s); it != m_children.end()) {
+                    for (auto f : it->second) {
+                        if (out.size() >= 2000 || !members.visit(f) || outer_of(f) != s) continue;
+                        auto type = name_of(class_of(f));
+                        if (!type.ends_with("Property")) continue;
+                        Prop p;
+                        p.addr = f;
+                        p.name = name_of(f);
+                        p.type = type;
+                        p.owner_size = val_at<int32_t>(s + m_l.props_size);
+                        fill_prop(p);
+                        if (in_bounds(p)) out.push_back(p);
+                    }
                 }
             }
         }
@@ -678,7 +851,7 @@ private:
         p.offset = val_at<int32_t>(p.addr + m_l.offset);
         p.size = val_at<int32_t>(p.addr + m_l.elem_size);
         p.dim = val_at<int32_t>(p.addr + m_l.array_dim, 1);
-        if (p.type == "BoolProperty" && m_l.name != "ue3") {
+        if (p.type == "BoolProperty" && m_l.name != "ue3" && m_l.bool_bytes >= 0) {
             p.byte_offset = val_at<uint8_t>(p.addr + m_l.bool_bytes + 1);
             p.byte_mask = val_at<uint8_t>(p.addr + m_l.bool_bytes + 3, 0xFF);
         }
@@ -687,8 +860,9 @@ private:
     std::vector<uintptr_t> funcs_of(uintptr_t cls)
     {
         std::vector<uintptr_t> out;
-        for (uintptr_t s = cls; s && out.size() < 2000; s = super_of(s))
-            for (uintptr_t f = ptr_at(s + m_l.children); f && out.size() < 2000; f = ptr_at(f + m_l.field_next))
+        Walk bases, members;
+        for (uintptr_t s = cls; bases.visit(s) && out.size() < 2000; s = super_of(s))
+            for (uintptr_t f = ptr_at(s + m_l.children); members.visit(f) && out.size() < 2000; f = ptr_at(f + m_l.field_next))
                 if (name_of(class_of(f)) == "Function") out.push_back(f);
         return out;
     }
@@ -712,15 +886,35 @@ private:
         return it == map.end() ? "" : it->second;
     }
 
-    static bool editable(const Prop& p)
+    static bool in_bounds(const Prop& p)
     {
-        return p.type == "BoolProperty" || (!prim(p.type).empty() && prim(p.type) != "ptr");
+        return p.offset >= static_cast<int32_t>(P) && p.size > 0 && p.dim == 1 &&
+               p.owner_size >= p.size && p.owner_size <= 16 * 1024 * 1024 &&
+               p.offset <= p.owner_size - p.size;
+    }
+
+    bool editable(const Prop& p) const { return validated_properties && valid_scalar(p); }
+
+    bool valid_scalar(const Prop& p) const
+    {
+        if (!in_bounds(p) || p.offset < m_l.outer + static_cast<int64_t>(P)) return false;
+        if (p.type == "BoolProperty")
+            return m_l.name != "ue3" && m_l.bool_bytes >= 0 && p.byte_offset < p.size && p.byte_mask != 0;
+        if (p.type == "EnumProperty" || p.type == "WeakObjectProperty") return false;
+        auto t = prim(p.type);
+        if (t == "uint8" || t == "int8") return p.size == 1;
+        if (t == "uint16" || t == "int16") return p.size == 2;
+        if (t == "int32" || t == "uint32" || t == "float") return p.size == 4;
+        if (t == "int64" || t == "uint64" || t == "double") return p.size == 8;
+        return false;
     }
 
     json read_prop(uintptr_t o, const Prop& p)
     {
+        if (!validated_properties || !in_bounds(p)) return nullptr;
         uintptr_t at = o + p.offset;
         if (p.type == "BoolProperty") {
+            if (!valid_scalar(p)) return nullptr;
             auto b = mem::read<uint8_t>(at + p.byte_offset);
             return b ? json((*b & p.byte_mask) != 0) : json();
         }
@@ -736,6 +930,23 @@ private:
 
     bool write_prop(uintptr_t o, const Prop& p, const json& v)
     {
+        if (!o || !editable(p)) return false;
+        if (p.type == "BoolProperty") {
+            if (!v.is_boolean() && v != 0 && v != 1) return false;
+        } else {
+            if (!v.is_number()) return false;
+            double value = v.get<double>();
+            if (!std::isfinite(value)) return false;
+            auto type = prim(p.type);
+            if (type == "float" && std::abs(value) > std::numeric_limits<float>::max()) return false;
+            if (type != "float" && type != "double") {
+                bool sign = type.starts_with("int");
+                double limit = std::ldexp(1.0, p.size * 8 - int(sign));
+                if (std::trunc(value) != value || value < (sign ? -limit : 0) || value >= limit) return false;
+            }
+        }
+        int32_t index = val_at<int32_t>(o + m_l.index, -1);
+        if (index < 0 || index >= count() || object_at_from(m_objects, index) != o) return false;
         uintptr_t at = o + p.offset;
         if (p.type == "BoolProperty") {
             auto b = mem::read<uint8_t>(at + p.byte_offset);

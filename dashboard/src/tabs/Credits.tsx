@@ -27,7 +27,7 @@ export function Credits() {
         <div className="card hero">
           <span dangerouslySetInnerHTML={{ __html: logo }} />
           <p className="muted" style={{ position: "relative", margin: "14px 0 0" }}>
-            Seer, part of loathe-boilerplate {hello?.sdk ? `v${hello.sdk}` : ""}. One proxy DLL for Unity, Unreal, Godot and native games.
+            Seer {hello?.sdk ? `v${hello.sdk}` : ""}. One proxy DLL for Unity, Unreal, Godot and native games.
           </p>
         </div>
         <div className="grid2">

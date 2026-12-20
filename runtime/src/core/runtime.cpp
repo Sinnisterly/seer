@@ -32,7 +32,7 @@ LONG WINAPI on_crash(EXCEPTION_POINTERS* ep)
     static std::atomic<bool> once{ false };
     if (!once.exchange(true)) {
         g_exiting = true;
-        log::error("Runtime", "The game crashed ({}). Closing the dashboard.", exception_name(ep->ExceptionRecord->ExceptionCode));
+        log::error("Runtime", "The game crashed ({}), thread {}, address {}. Closing the dashboard.", exception_name(ep->ExceptionRecord->ExceptionCode), GetCurrentThreadId(), ep->ExceptionRecord->ExceptionAddress);
         dashboard::stop();
         log::shutdown();
     }
@@ -51,20 +51,21 @@ DWORD WINAPI worker(LPVOID)
     auto s = settings::get();
     log::set_level(log::level_from(s.log_level));
     log::init(paths::file("seer.log").wstring(), s.console);
-    log::info("Runtime", "{} on loathe-boilerplate {} ({}), loaded as {}", m.mod_name, LOATHE_SDK_VERSION_STR, LOATHE_ARCH_NAME, export_file_name());
+    log::info("Runtime", "Seer {} ({}), loaded as {}", LOATHE_SDK_VERSION_STR, LOATHE_ARCH_NAME, export_file_name());
     if (player()) log::info("Runtime", "Exported menu ({}), made {}. {}", pack_section("game").value("display", "?"), m.pack.value("made", "?"), credit());
     log::info("Runtime", "Game: {} ({}), exe {}, build {}", g ? g->display : "unknown", g ? g->engine : "?", paths::exe_name(), game_build());
     log::info("Runtime", "Files go in {}", util::narrow(paths::data_dir().wstring()));
 
     guard_init();
-    self::overlay_early();
     g_prev_filter = SetUnhandledExceptionFilter(on_crash);
     atexit(on_exit);
 
     try {
-        // The status hint and menu come up first, so the hint can say "Not ready" while Unity loads.
+        // Watch DXGI creation before Unity starts drawing. Keep domain access on the window thread.
+        self::overlay_early();
         self::set_runtime_state("starting");
         engines::start();
+        if (shutting_down()) return 0;
         self::menu_start();
         targets::load();
         targets::resolve_all();
@@ -88,8 +89,20 @@ DWORD WINAPI worker(LPVOID)
     auto k_repair = hotkey::parse(s.key_repair);
     auto flag = paths::file("mod_repair.flag");
     bool env_repair = GetEnvironmentVariableW(L"LOATHE_REPAIR", nullptr, 0) > 0;
+    auto* unreal = engines::get("unreal");
+    unsigned retries = 0;
+    auto next_check = GetTickCount64() + 10000;
     while (!g_stop) {
         try {
+            if (unreal && retries < 2 && GetTickCount64() >= next_check) {
+                if (unreal->ready()) retries = 2;
+                else {
+                    ++retries;
+                    next_check = GetTickCount64() + 20000;
+                    log::info("Runtime", "Checking Unreal after startup (attempt {} of 2)", retries);
+                    targets::rescan("GObjects");
+                }
+            }
             worker_tick(open_key, repair_key, k_open, k_repair, flag, env_repair);
         } catch (const std::exception& e) {
             log::warn("Runtime", "{}", e.what());

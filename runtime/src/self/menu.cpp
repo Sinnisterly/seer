@@ -3,7 +3,7 @@
 //   unity  - Unity IMGUI through the C# bridge (Unity Mono games)
 //   imgui  - the runtime's own ImGui overlay (DirectX 11 and OpenGL games)
 //   in-tab - the mod's own menu, after menu::claim()
-//   none   - nothing can draw in this game (Vulkan, or a build without the overlay)
+//   none   - nothing can draw in this game (for example, a build without an overlay)
 #include "self/self.hpp"
 #include "core/internal.hpp"
 #include <stdexcept>
@@ -27,6 +27,7 @@
 #include <mutex>
 #include <regex>
 #include <thread>
+#include "desktop_menu.hpp"
 
 namespace loathe {
 
@@ -40,10 +41,12 @@ std::atomic<bool> g_visible{ false };
 std::atomic<bool> g_run{ false };
 std::thread* g_thread = nullptr;
 const OverlayApi* g_overlay = nullptr;
+std::string g_display_mode;
+bool g_exclusive = false;
 std::string g_renderer = "none";     // what is drawing right now
 std::string g_reason;                // why nothing (or something limited) is drawing
 std::string g_state = "starting", g_state_why;
-bool g_overlay_installed = false;
+std::atomic<bool> g_overlay_installed{false};
 const char* kFile = "mod_menu.json";
 
 json default_layout()
@@ -77,7 +80,7 @@ json clean(const json& in, std::vector<std::string>* problems)
     if (in.contains("enabled") && in["enabled"].is_boolean()) d["enabled"] = in["enabled"];
     if (in.contains("renderer") && in["renderer"].is_string()) {
         std::string r = in["renderer"];
-        if (r == "auto" || r == "imgui" || r == "unity" || r == "off") d["renderer"] = r;
+        if (r == "desktop" || r == "auto" || r == "imgui" || r == "unity" || r == "off") d["renderer"] = r;
     }
     if (in.contains("tabs") && in["tabs"].is_array()) {
         json tabs = json::array();
@@ -182,6 +185,12 @@ bool is_unity_mono()
     return e && e->label().find("Mono") != std::string::npos;
 }
 
+bool godot_ui()
+{
+    auto* e = engines::get("dotnet");
+    return e && e->label().find("Godot") != std::string::npos;
+}
+
 // Decides who draws. Called when the layout or the game's state changes.
 void pick_renderer()
 {
@@ -189,6 +198,7 @@ void pick_renderer()
     std::string want = l.value("renderer", "auto");
     std::string api = graphics();
     std::string r = "none", why;
+    bool godot = godot_ui();
     bool hint_on = settings::get().hint;
     std::unique_lock lock(g_mutex);
     if (!g_claimed.empty()) {
@@ -196,14 +206,19 @@ void pick_renderer()
         why = "drawn inside " + g_claimed;
     } else if (want == "off") {
         why = "turned off in the Menu Builder";
+    } else if (g_exclusive && api == "vulkan" && (godot || is_unity_mono())) {
+        r = godot ? "godot" : "unity";
+        why = "Exclusive Vulkan fullscreen requires the in-game renderer";
     } else if ((want == "auto" || want == "unity") && is_unity_mono()) {
         r = "unity";
     } else if (want == "unity") {
         why = "Unity IMGUI needs a Unity Mono game";
+    } else if (want == "auto" && godot) {
+        r = "godot";
     } else if (!g_overlay) {
         why = "this build has no in-game overlay (NO_OVERLAY)";
-    } else if (api == "vulkan") {
-        why = "Vulkan games are not supported by the built-in overlay yet";
+    } else if (want == "desktop" || api == "vulkan") {
+        r = "desktop";
     } else {
         r = "imgui";
     }
@@ -226,7 +241,7 @@ void pick_renderer()
     }
     if (r != g_renderer || why != g_reason) {
         if (r == "none" && !why.empty()) log::info("Menu", "No in-game menu: {}.{}", why, detail::player() ? " Feature hotkeys still work." : " The browser pop-out still works.");
-        else if (r != "none") log::info("Menu", "In-game menu and status text drawn by {}", r == "unity" ? "Unity IMGUI" : r == "imgui" ? "the ImGui overlay" : g_claimed);
+        else if (r != "none") log::info("Menu", "In-game menu and status text drawn by {}", r == "desktop" ? "Windows desktop overlay" : r == "godot" ? "Godot UI" : r == "unity" ? "Unity IMGUI" : r == "imgui" ? "the ImGui overlay" : g_claimed);
         g_renderer = r;
         g_reason = why;
         g_rev++;
@@ -266,12 +281,26 @@ json state_hint()
              { "tip", std::format("{} hides this", s.key_hint) }, { "state", state }, { "color", color } };
 }
 
+void report_driver(const json& res)
+{
+    if (res.contains("driver")) {
+        auto driver = res.value("driver", "");
+        if (driver == "vulkan") set_graphics("vulkan", true);
+        else if (driver == "d3d12") set_graphics("dx12", true);
+        else if (driver.rfind("opengl", 0) == 0) set_graphics("opengl", true);
+        log::debug("Menu", "Godot UI {}", res.dump());
+    }
+}
+
 void loop()
 {
+    DesktopMenu desktop;
     hotkey::Watch menu_key, hint_key;
     std::string last_sent;
-    int tick = 0;
-    bool unity_failed = false;
+    unsigned tick = 0;
+    bool bridge_failed = false;
+    bool driver_checked = false;
+    bool display_ready = false;
     while (g_run) {
         try {
             // Keys are read every 50 ms like the other hotkeys: a quick tap is shorter than 250 ms.
@@ -291,10 +320,36 @@ void loop()
                 g_rev++;
                 changed = true;
             }
-            if (tick % 40 == 0) pick_renderer();  // the graphics API and the bridge can show up late
+            // A late DXGI load can still precede swap-chain creation by less than a second.
+            const auto current = tick++;
+            if (current % 40 == 0) {
+                pick_renderer();
+                if (godot_ui() || is_unity_mono()) {
+                    auto* engine = engines::get(godot_ui() ? "dotnet" : "unity");
+                    if (engine && engine->ready()) {
+                        json display;
+                        try { display = engine->menu({ { "op", "display" } }); }
+                        catch (const std::exception& e) { log::debug("Menu", "Waiting for display info: {}", e.what()); }
+                        if (display.is_object() && display.contains("mode")) {
+                            display_ready = true;
+                            auto api = display.value("graphics", "");
+                            if (!api.empty()) set_graphics(api, true);
+                            {
+                                std::lock_guard lock(g_mutex);
+                                auto mode = display.value("mode", "");
+                                if (mode != g_display_mode) log::info("Menu", "Display mode {} ({})", mode, api);
+                                g_display_mode = mode;
+                                g_exclusive = display.value("exclusive", false);
+                            }
+                            pick_renderer();
+                        }
+                    }
+                }
+            }
             // The bridge is fed every 250 ms, or every 50 ms while the menu is open or right after a key.
-            bool feed = changed || g_visible || tick % 5 == 0;
-            tick++;
+            // Owned windows must not join the game window during its initial mode switch.
+            desktop.tick(menu::renderer() == "desktop" && (display_ready || (!godot_ui() && !is_unity_mono())));
+            bool feed = changed || g_visible || current % 5 == 0;
             if (!feed) {
                 Sleep(50);
                 continue;
@@ -305,33 +360,41 @@ void loop()
                 std::lock_guard lock(g_mutex);
                 r = g_renderer;
             }
-            Engine* unity = engines::get("unity");
-            if (r != "unity" && !last_sent.empty() && unity && unity->ready()) {
-                // Another renderer took over (or the menu was removed): clear what Unity was drawing.
+            bool managed = r == "unity" || r == "godot";
+            Engine* bridge = engines::get(godot_ui() ? "dotnet" : "unity");
+            if (!managed && (!last_sent.empty() || (godot_ui() && !driver_checked)) && bridge && bridge->ready()) {
+                // Another renderer took over (or the menu was removed): clear the managed UI.
                 json off = { { "op", "update" }, { "menu", { { "enabled", false }, { "visible", false } } },
                              { "hint", { { "visible", false } } } };
-                unity->menu(off);
+                auto res = bridge->menu(off);
+                if (godot_ui() && res.contains("driver")) {
+                    report_driver(res);
+                    driver_checked = true;
+                }
                 last_sent.clear();
             }
-            if (r == "unity" && unity && unity->ready() && !unity_failed) {
+            if (managed && bridge && bridge->ready() && !bridge_failed) {
                 json m = menu::resolved();
                 m["enabled"] = l.value("enabled", false);
                 m["visible"] = g_visible.load();
                 json msg = { { "op", "update" }, { "menu", m }, { "hint", menu::hint() } };
                 std::string body = msg.dump();
                 if (body != last_sent) {
-                    json res = unity->menu(msg);
-                    last_sent = body;
+                    json res = bridge->menu(msg);
+                    // Retry pending startup on the next update, even if the layout is unchanged.
+                    if (res.is_object() && res.value("waitingForFrame", false)) last_sent.clear();
+                    else last_sent = body;
+                    if (r == "godot") report_driver(res);
                     if (res.is_object() && res.contains("error") && res["error"].is_string()) {
                         std::lock_guard lock(g_mutex);
                         g_renderer = "none";
-                        g_reason = "Unity IMGUI failed: " + res["error"].get<std::string>();
-                        unity_failed = true;
+                        g_reason = r + " UI failed: " + res["error"].get<std::string>();
+                        bridge_failed = true;
                         log::warn("Menu", "{}", g_reason);
                     }
                 }
                 if (g_visible) {
-                    json res = unity->menu({ { "op", "poll" } });
+                    json res = bridge->menu({ { "op", "poll" } });
                     if (res.is_object() && res.contains("actions"))
                         for (auto& a : res["actions"]) menu::act(a);
                 }
@@ -458,8 +521,8 @@ json status()
     std::lock_guard lock(self::g_mutex);
     std::string active = self::g_overlay && self::g_overlay_installed ? self::g_overlay->active_api() : "";
     bool can = self::g_renderer != "none";
-    return { { "renderer", self::g_renderer },
-             { "rendererName", self::g_renderer == "unity" ? "Unity IMGUI (drawn by the game)" :
+    return { { "renderer", self::g_renderer }, { "displayMode", self::g_display_mode }, { "exclusive", self::g_exclusive },
+             { "rendererName", self::g_renderer == "desktop" ? "Windows overlay (windowed or borderless)" : self::g_renderer == "godot" ? "Godot UI" : self::g_renderer == "unity" ? "Unity IMGUI (drawn by the game)" :
                                self::g_renderer == "imgui" ? std::string("ImGui overlay") + (active.empty() ? "" : " on " + active) :
                                self::g_renderer == "in-tab" ? "Inside " + self::g_claimed : "None" },
              { "available", can }, { "reason", self::g_reason }, { "graphics", api }, { "overlayBuilt", self::g_overlay != nullptr },
@@ -485,12 +548,13 @@ json menu_set(const json& layout_in, bool send)
     std::vector<std::string> problems;
     json d = clean(layout_in, &problems);
     if (send) d["enabled"] = true;
+    if (!files::write_atomic(paths::file(kFile), d.dump(2)))
+        throw std::runtime_error("Could not save the menu. The previous layout is still active.");
     if (!d.value("enabled", false)) g_visible = false;  // removed from the game
     {
         std::lock_guard lock(g_mutex);
         g_layout = d;
     }
-    files::write_atomic(paths::file(kFile), d.dump(2));
     g_rev++;
     pick_renderer();
     if (send) {

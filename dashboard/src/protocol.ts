@@ -160,9 +160,9 @@ export interface ScanResults { total: number; offset: number; rows: ScanRow[]; t
 export type MenuItemType = "feature" | "text" | "header" | "separator" | "all-features";
 export interface MenuItem { type: MenuItemType; id?: string; text?: string; style?: string }
 export interface MenuTab { name: string; items: MenuItem[] }
-export interface MenuLayout { version: number; title: string; hotkey: string; accent: string; width: number; renderer: "auto" | "imgui" | "unity" | "off"; enabled: boolean; tabs: MenuTab[] }
+export interface MenuLayout { version: number; title: string; hotkey: string; accent: string; width: number; renderer: "auto" | "desktop" | "imgui" | "unity" | "off"; enabled: boolean; tabs: MenuTab[] }
 export interface MenuStatus {
-  renderer: "unity" | "imgui" | "in-tab" | "none"; rendererName: string; available: boolean; reason: string; graphics: string;
+  renderer: "desktop" | "godot" | "unity" | "imgui" | "in-tab" | "none"; rendererName: string; available: boolean; reason: string; graphics: string;
   overlayBuilt: boolean; enabled: boolean; visible: boolean; hotkey: string; claimed: string; alternative: string;
 }
 export interface Hint { visible: boolean; key: string; hideKey: string; text: string; tip: string; state: "ready" | "not-ready" | "error" | "off"; color: string }

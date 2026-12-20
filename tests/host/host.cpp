@@ -29,7 +29,9 @@ int TakeDamage(Player* p, int amount);
 Player* GetPlayer();
 }
 
-#if defined(__x86_64__)
+#if defined(SEER_MASM_FIXTURE)
+// Implemented by fixture_x64.asm.
+#elif defined(__x86_64__)
 // Hand written so the bytes never change between compilers.
 asm(R"(
     .section .rdata,"dr"

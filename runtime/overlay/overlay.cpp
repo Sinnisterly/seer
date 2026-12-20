@@ -16,6 +16,9 @@
 #include "loathe/menu.hpp"
 
 #include <windows.h>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 #include <d3d11.h>
 #include <d3d12.h>
 #include <d3d9.h>
@@ -533,7 +536,7 @@ void init_dxgi(IDXGISwapChain* sc)
     q = queue_for(sc);
     if (!q || FAILED(q->GetDevice(__uuidof(ID3D12Device), reinterpret_cast<void**>(&d12))) || !d12) {
         g_broken = true;
-        log::warn("Overlay", "This game presents with a DirectX version the overlay does not know");
+        log::warn("Overlay", "Could not obtain a DirectX 11 device or DirectX 12 command queue for this swap chain");
         return;
     }
     g12.queue = q;
@@ -837,7 +840,11 @@ BOOL WINAPI swap_buffers(HDC dc)
 {
     int b = g_backend;
     if (g_broken || (b != NONE && b != GL)) return o_swap(dc);
+#ifdef _MSC_VER
+    if (b == NONE && from_direct3d(_ReturnAddress())) return o_swap(dc);
+#else
     if (b == NONE && from_direct3d(__builtin_return_address(0))) return o_swap(dc);
+#endif
     auto g = guarded([&] {
             refresh();
             if (!g_inited) {
@@ -889,15 +896,15 @@ struct ProbeWindow
 // Last resort, for a swap chain the game made before Seer was watching: a throwaway
 // DX11 swap chain. Making a device while the game draws can stall some drivers, so this
 // only runs when no swap chain has been seen for a while.
-bool probe_dxgi()
+void probe_dxgi()
 {
     HMODULE d3d11 = GetModuleHandleW(L"d3d11.dll");
     if (!d3d11) d3d11 = LoadLibraryW(L"d3d11.dll");
-    if (!d3d11) return false;
+    if (!d3d11) return;
     auto create = reinterpret_cast<decltype(&D3D11CreateDeviceAndSwapChain)>(GetProcAddress(d3d11, "D3D11CreateDeviceAndSwapChain"));
-    if (!create) return false;
+    if (!create) return;
     ProbeWindow pw;
-    if (!pw.w) return false;
+    if (!pw.w) return;
     DXGI_SWAP_CHAIN_DESC d{};
     d.BufferCount = 1;
     d.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -914,11 +921,10 @@ bool probe_dxgi()
         hr = create(nullptr, type, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d, &sc, &dev, nullptr, &ctx);
         if (SUCCEEDED(hr)) break;
     }
-    if (SUCCEEDED(hr) && sc) adopt_locked(sc);  // the factory hook may have adopted it already
+    if (SUCCEEDED(hr) && sc) adopt(sc);  // the factory hook may have adopted it already
     if (sc) sc->Release();
     if (ctx) ctx->Release();
     if (dev) dev->Release();
-    return g_fns.present != nullptr;
 }
 
 // DXGI's swap chain makers, from a factory alone (no device, so nothing to wait on).
@@ -996,14 +1002,21 @@ template <class Fn> bool hook_one(const char* name, void* target, Fn detour, Fn*
 
 bool install(std::string* why)
 {
-    std::lock_guard lock(g_install_mutex);
+    std::unique_lock lock(g_install_mutex);
     bool before = g_installed.any();
     auto& I = g_installed;
     // Swap chains are normally caught as DXGI makes them (see early()). The probe is for
     // a game that made its swap chain before Seer was watching.
     if (!g_fns.present && (GetModuleHandleW(L"d3d11.dll") || GetModuleHandleW(L"d3d12.dll")) && GetTickCount64() - g_early_at > 8000 && !g_probed) {
         g_probed = true;
-        if (!probe_dxgi() && why) *why = "could not find the DirectX present call";
+        // Device creation can reenter adopt() via the DXGI factory callback.
+        lock.unlock();
+        probe_dxgi();
+        lock.lock();
+        if (!g_fns.present) {
+            log::warn("Overlay", "No DirectX frame callback found after probing.");
+            if (why) *why = "could not find the DirectX present call";
+        }
     }
     if (!I.factory && GetModuleHandleW(L"dxgi.dll")) {
         void *mk = nullptr, *mkh = nullptr;

@@ -35,6 +35,8 @@ namespace Loathe.Bridge
             lock (Lock) { menu = m; hint = h; }
             if ((J.Bool(m, "enabled") || J.Bool(h, "visible")) && host == null && error == null)
             {
+                // The bridge can start before Unity sends its first frame.
+                if (!Pump.HasFrame) return J.Obj("installed", false, "waitingForFrame", true);
                 try { Pump.Run(Install); }
                 catch (Exception e) { error = e.Message; }
             }

@@ -46,3 +46,25 @@ Add `runtime/proxy/exports/<name>.txt` with one export per line (`tools/gen_expo
 ## Pull requests
 
 One change per PR. Say what you tested and on which game or example. By contributing you agree your code is licensed under GPL-3.0.
+
+## Regression tests
+
+From the repository root, run the dashboard tests with Node and the bridge tests with the .NET 8 SDK or later.
+
+```sh
+npm ci --prefix dashboard
+npm test --prefix dashboard
+dotnet run --project tests/managed
+```
+
+For a native Windows x64 Release build with the example game, universal mode and tests enabled, run `ctest --test-dir <build-directory> -C Release --output-on-failure`. Each host runs in a separate folder under the build tree. The native test expects only the intentionally missing Hud.Draw target to fail. The Unity fixture delays initialization and checks that Seer waits for the runtime before reporting readiness.
+
+The Unity fixture cannot establish compatibility with a specific game. During a real-game investigation, record the build, startup stage and faulting thread. Remove dashboard URLs and session keys before sharing logs.
+
+### Metadata and dashboard checks
+
+The metadata suite runs in Release mode. It checks both record layouts, a version 39 table with 31 sections, and failures involving bad sizes, overlap, truncation, and unsupported versions. These are synthetic format tests. A passing test does not establish support for every Unity release.
+
+With a universal Windows build, dashboard enabled, and Node with a built-in WebSocket client, CTest also runs `seer.dashboard_restart`. It starts the fake Unity host twice in an isolated folder and verifies class enumeration, feature and hint persistence, rejected edits, and byte-for-byte export of versions 29 and 39. A rejected export must leave the previous file intact and exclude it from the new result.
+
+For a new Unity build, run the standard dump into a fresh folder. Compare the reported section count, output size and SHA-256 with the installed metadata. Check that the game still responds after the dump. Record game and engine versions separately. A missing method RVA alone does not establish an export failure.

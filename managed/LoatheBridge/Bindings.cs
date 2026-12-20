@@ -73,6 +73,12 @@ namespace Loathe.Bridge
                 if (t == null) { r["reason"] = "class " + J.Str(e, "class") + " not found"; continue; }
                 string kind = Kind(e), want = J.Str(e, kind);
                 var m = Member(t, kind, want, (int)J.Num(e, "params", -1));
+                string expected = J.Str(e, "type");
+                if (m != null && expected.Length != 0 && TypeName(m) != expected)
+                {
+                    r["reason"] = "Expected " + expected + ", found " + TypeName(m);
+                    continue;
+                }
                 var entry = new Dictionary<string, object>(e);
                 if (m != null)
                 {
@@ -83,7 +89,12 @@ namespace Loathe.Bridge
                 {
                     string guess = Unity.Closest(want, Names(t, kind, J.Str(e, "type")));
                     if (guess == null) { r["reason"] = want + " not found on " + t.FullName; continue; }
-                    m = Member(t, kind, guess);
+                    m = Member(t, kind, guess, (int)J.Num(e, "params", -1));
+                    if (m == null || guess == want || (expected.Length != 0 && TypeName(m) != expected))
+                    {
+                        r["reason"] = "No compatible signature for " + want;
+                        continue;
+                    }
                     r["status"] = auto ? "healed" : "pending";
                     r["reason"] = "renamed: " + want + " -> " + guess;
                     r["via"] = "closest name";

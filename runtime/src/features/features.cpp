@@ -495,8 +495,7 @@ bool set_enabled(const std::string& id, bool on)
     if (is_action(kind_of(it->second))) return on ? run_action(it->second) : true;
     bool ok = apply_enabled(it->second, on);
     changed();
-    save();
-    return ok;
+    return save() && ok;
 }
 
 bool toggle(const std::string& id)
@@ -514,8 +513,7 @@ bool set_value(const std::string& id, double value)
     it->second.def["value"] = value;
     it->second.has_base = false;
     changed();
-    save();
-    return true;
+    return save();
 }
 
 bool set_hotkey(const std::string& id, const std::string& key)
@@ -528,8 +526,7 @@ bool set_hotkey(const std::string& id, const std::string& key)
     it->second.key = k;
     it->second.def["hotkey"] = hotkey::format(k);
     changed();
-    save();
-    return true;
+    return save();
 }
 
 bool trigger(const std::string& id)
@@ -638,9 +635,9 @@ json add(const json& def)
     d.erase("reason");
     add_state(d, false);
     check(g_items[g_order.back()]);
-    log::info("Features", "Saved new feature \"{}\"", def.value("name", "?"));
+    log::info("Features", "Added feature \"{}\"", def.value("name", "?"));
     changed();
-    save();
+    if (!save()) throw std::runtime_error("Feature changed in memory but could not be saved. Check folder permissions.");
     return g_items[g_order.back()].def;
 }
 
@@ -650,17 +647,19 @@ json update(const std::string& id, const json& patch)
     auto it = g_items.find(id);
     if (it == g_items.end()) throw std::runtime_error("no feature with that id");
     auto& s = it->second;
+    auto candidate = s.def;
+    for (auto& [k, v] : patch.items())
+        if (k != "id" && k != "enabled" && k != "available" && k != "reason") candidate[k] = v;
+    std::string why;
+    if (!valid(candidate, why)) throw std::runtime_error(why);
     bool was = s.enabled;
     if (was) apply_enabled(s, false);
-    for (auto& [k, v] : patch.items())
-        if (k != "id" && k != "enabled" && k != "available" && k != "reason") s.def[k] = v;
-    std::string why;
-    if (!valid(s.def, why)) throw std::runtime_error(why);
+    s.def = std::move(candidate);
     s.key = hotkey::parse(s.def.value("hotkey", ""));
     s.healed_once = false;
     if (was) apply_enabled(s, true);
     changed();
-    save();
+    if (!save()) throw std::runtime_error("Feature changed in memory but could not be saved. Check folder permissions.");
     return s.def;
 }
 
@@ -673,8 +672,7 @@ bool remove(const std::string& id)
     g_items.erase(it);
     g_order.erase(std::remove(g_order.begin(), g_order.end(), id), g_order.end());
     changed();
-    save();
-    return true;
+    return save();
 }
 
 // What goes on disk: each def plus whether it was on. Runtime state such as

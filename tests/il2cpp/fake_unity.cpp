@@ -1,7 +1,7 @@
 // FakeUnity.exe: a windowed "game" that loads the fake GameAssembly.dll next to it
 // and imports version.dll, to test Seer's IL2CPP engine. It pumps messages on its
 // main thread like Unity does, and writes the player's state to status.txt.
-// Usage: FakeUnity.exe <seconds>
+// Usage: FakeUnity.exe <seconds> [startup delay in ms for unattended tests]
 #include <windows.h>
 
 #include <cstdio>
@@ -22,11 +22,29 @@ int main(int argc, char** argv)
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"FakeUnity";
     RegisterClassW(&wc);
-    HWND wnd = CreateWindowW(L"FakeUnity", L"Fake IL2CPP Game", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 640, 480, nullptr, nullptr, wc.hInstance, nullptr);
+    // Exercise the normal window message path without drawing over the desktop.
+    bool unattended = argc > 2;
+    HWND wnd = CreateWindowExW(unattended ? WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE : 0,
+                               L"FakeUnity", L"Fake IL2CPP Game", WS_OVERLAPPEDWINDOW | (unattended ? 0 : WS_VISIBLE),
+                               0, 0, 640, 480, nullptr, nullptr, wc.hInstance, nullptr);
+    if (!wnd) return 3;
+    if (unattended) {
+        if (!SetLayeredWindowAttributes(wnd, 0, 0, LWA_ALPHA)) return 4;
+        ShowWindow(wnd, SW_HIDE);
+        ShowWindow(wnd, SW_SHOWNOACTIVATE);
+    }
     HMODULE ga = LoadLibraryW(L"GameAssembly.dll");
     if (!ga) return 2;
     auto setup = (void (*)())GetProcAddress(ga, "fake_setup");
     auto status = (void (*)(char*, int))GetProcAddress(ga, "fake_status");
+    if (unattended) {
+        const ULONGLONG until = GetTickCount64() + strtoul(argv[2], nullptr, 10);
+        while (GetTickCount64() < until) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+            Sleep(10);
+        }
+    }
     setup();
     DWORD end = GetTickCount() + seconds * 1000, next = 0;
     while (GetTickCount() < end) {

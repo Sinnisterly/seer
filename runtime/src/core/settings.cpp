@@ -34,7 +34,7 @@ bool parse_bool(const std::string& v, bool& out)
 std::string render(const Data& d)
 {
     return std::format(
-        "; Seer settings (loathe-boilerplate). Delete this file to get the defaults back.\r\n"
+        "; Seer settings. Delete this file to get the defaults back.\r\n"
         "[dashboard]\r\n"
         "; Accent color for the web dashboard, as #RRGGBB.\r\n"
         "accent={}\r\n"

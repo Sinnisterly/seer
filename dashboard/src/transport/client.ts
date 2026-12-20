@@ -43,7 +43,7 @@ export class WsTransport implements Transport {
   private state: ConnState = "connecting";
   private retry = 0;
   private stopped = false;
-  private queue: string[] = [];
+  private queue = new Map<number, string>();
 
   constructor(private url: string) {
     this.connect();
@@ -62,7 +62,8 @@ export class WsTransport implements Transport {
     ws.onopen = () => {
       this.retry = 0;
       this.setState("open");
-      for (const m of this.queue.splice(0)) ws.send(m);
+      for (const m of this.queue.values()) ws.send(m);
+      this.queue.clear();
     };
     ws.onmessage = (e) => {
       let msg: Reply & EventMsg;
@@ -85,7 +86,7 @@ export class WsTransport implements Transport {
     ws.onclose = (e) => {
       // Requests that never went out are dropped, not replayed on the next connection:
       // a late write or call could surprise the user.
-      this.queue.length = 0;
+      this.queue.clear();
       for (const [, p] of this.pending) {
         clearTimeout(p.timer);
         p.reject(new Error("connection lost"));
@@ -117,16 +118,18 @@ export class WsTransport implements Transport {
   }
 
   request<T>(op: string, args?: unknown): Promise<T> {
+    if (this.stopped || this.state === "denied") return Promise.reject(new Error("connection closed"));
     const id = this.next++;
     const text = JSON.stringify({ id, op, args: args ?? {} });
     return new Promise<T>((resolve, reject) => {
       const timer = window.setTimeout(() => {
+        this.queue.delete(id);
         this.pending.delete(id);
         reject(new Error(`${op} timed out`));
       }, 15000);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(text);
-      else this.queue.push(text);
+      else this.queue.set(id, text);
     });
   }
 
@@ -144,6 +147,12 @@ export class WsTransport implements Transport {
 
   close() {
     this.stopped = true;
+    this.queue.clear();
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new Error("connection closed"));
+    }
+    this.pending.clear();
     this.ws?.close();
   }
 }

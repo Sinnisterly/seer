@@ -1,11 +1,12 @@
 {
-  "name": "loathe-dashboard",
+  "name": "seer-dashboard",
   "private": true,
   "version": "0.4.0",
   "type": "module",
-  "description": "Web dashboard embedded in the loathe-boilerplate proxy DLL",
+  "description": "Web dashboard embedded in the Seer proxy DLL",
   "license": "GPL-3.0-only",
   "scripts": {
+    "test": "tsx --test tests/regression.test.ts",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "build:embed": "npm run build && node scripts/embed.mjs",

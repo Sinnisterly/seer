@@ -18,10 +18,14 @@ There is one file for every engine: Unity (Mono and IL2CPP), Unreal, Godot (GDSc
 - **32-bit games** (older games, many Unreal Engine 3 titles): the file in the `32-bit` folder. Windows can not load a 64-bit DLL into a 32-bit game. A wrong one stops the game from starting (error 0xc000007b), so try the other one if that happens.
 - **The name matters.** The game has to load the file by that name. Most games load `version.dll`. If Seer never shows up (no `seer.log`), rename the file to one the game does load: `winmm.dll` or `dinput8.dll` (Godot games, including Slay the Spire 2), `dxgi.dll` or `d3d9.dll`. It works the same under any of these names.
 
+### Using an existing mod loader
+
+Keep the loader's files in place. Use an unused DLL name supported by the universal build and back up any files you replace. In separate Valheim tests, BepInEx used `winhttp.dll` alongside Seer's `version.dll`, and MelonLoader used `version.dll` alongside Seer's `winmm.dll`. The game must load both names. Verify both startup logs before testing plugins.
+
 ### Godot C# games (example: Slay the Spire 2)
 
-1. Copy `version.dll` into the game folder (next to the exe) and rename it to `winmm.dll`.
-2. Start the game with `launch_d3d12.bat` or `launch_opengl.bat`. The in-game overlay does not draw on Vulkan, but the dashboard works either way.
+1. Place the universal DLL next to the game executable under an unused supported name.
+2. Start the game normally and leave **Draw with** on **Auto** to use Godot UI.
 3. Press Ctrl+F8. The Explorer's C# tab shows the scene tree.
 
 ### IL2CPP games
@@ -64,7 +68,7 @@ Lay out an in-game menu: tabs, single features, *All features* (grouped, new one
 - **Save** writes `mod_menu.json`. **Send to game** saves and turns the menu on. Its hotkey (Insert by default) shows or hides it.
 - Once it is in the game, the button reads **Update in game**: press it after changing the look or **Draw with**, and the game switches over. **Remove from game** takes the menu out and keeps it saved.
 - The status card says how the game will draw it: ImGui on DirectX 9, 11, 12 or OpenGL, Unity IMGUI in Unity Mono games, or inside your own mod's menu if it claimed the layout.
-- Vulkan games cannot show it yet. Use **Pop-out window**, a small browser window with the same menu, and give features hotkeys.
+- For windowed or borderless Vulkan games, use **Windows overlay**. When Godot C# or Unity Mono reports exclusive Vulkan fullscreen, Seer switches to its in-engine UI. Other engines may require borderless mode, the browser pop-out, or hotkeys.
 
 ![Menu Builder](screenshots/24-menu-builder.png)
 
@@ -88,7 +92,7 @@ Writes to the `dump` folder next to the DLL. **Open the dump folder** opens it.
 | Unity Mono | `mono/dump.cs`, `mono/assemblies.txt` |
 | Unity IL2CPP | `il2cpp/dump.cs` (fields with offsets, properties, methods with RVAs and parameters, enum values), `methods.csv`, `script.json` for Il2CppDumper's IDA and Ghidra scripts. Read from the running game, so it works even when the metadata file is encrypted |
 | .NET and Godot C# | `dotnet/dump.cs`, `dotnet/assemblies.txt` |
-| IL2CPP metadata | `il2cpp/global-metadata.dat`, fixed only when the fix is simple and checks out: bad magic, a 4 byte XOR, or a copy from memory. `metadata.txt` says what was done |
+| IL2CPP metadata | Seer checks the version and section boundaries before copying a standard file unchanged. It supports legacy offset/size pairs and offset/size/count records, including version 39. See `il2cpp/metadata.txt` for the selected layout and `README.txt` for errors. The runtime listing is independent of this copy. |
 | Unreal | `unreal/objects.txt`, `enums.txt`, `sdk/<Package>.hpp` with sizes and offsets |
 | Native (any game) | `native/modules.txt`, `exports/`, `rtti_classes.txt`, `classes.hpp`, `strings.txt`, `offsets_scaffold.json` |
 
@@ -97,6 +101,8 @@ Writes to the `dump` folder next to the DLL. **Open the dump folder** opens it.
 ![Dumper](screenshots/25-dumper.png)
 
 ## Explorer
+
+Unreal games can start before the object and name tables are available. Seer retries twice during startup. Explicit layout settings take precedence. For automatic detection, Seer checks compatible layout variants against reflected fields. If those checks fail, you can still browse declarations when the tables are available, but property editing stays disabled. Class declarations alone do not establish valid instance values.
 
 Pick the engine at the top: Unity, C# (.NET and Godot C#), Unreal, Godot or Native (always there).
 

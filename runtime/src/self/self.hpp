@@ -12,6 +12,7 @@ namespace loathe::self {
 // ---- game info (gameinfo.cpp) ----
 // Engine guess from files and strings: unity-mono, unity-il2cpp, ue3, ue4, ue5, godot or native.
 std::string detect_engine();
+std::string unreal_build_version();
 json game_info();                 // everything the Home page shows
 std::string graphics();           // dx11, dx12, vulkan, opengl, dx9 or ""
 void set_graphics(const std::string& api, bool confirmed);  // the overlay confirms what actually draws

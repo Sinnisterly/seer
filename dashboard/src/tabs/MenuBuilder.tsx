@@ -243,7 +243,8 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
             <label className="field"><span>Draw with</span>
               <select className="select" value={layout.renderer} onChange={(e) => edit((l) => ({ ...l, renderer: e.target.value as MenuLayout["renderer"] }))}>
                 <option value="auto">Pick for me</option>
-                <option value="imgui">ImGui overlay (DirectX 11, OpenGL)</option>
+                <option value="imgui">ImGui overlay (DirectX, OpenGL)</option>
+                <option value="desktop">Windows overlay (Vulkan, windowed or borderless)</option>
                 <option value="unity">Unity IMGUI (Unity Mono games)</option>
                 <option value="off">Off</option>
               </select>

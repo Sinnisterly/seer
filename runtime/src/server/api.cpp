@@ -578,14 +578,14 @@ std::map<std::string, Handler>& table()
         h["features.list"] = [](const json&) { return json{ { "features", feature_views() }, { "defs", features::list_json() }, { "revision", features::revision() } }; };
         h["features.add"] = [](const json& a) { return features::add(a.value("feature", json::object())); };
         h["features.update"] = [](const json& a) { return features::update(arg_str(a, "id"), a.value("patch", json::object())); };
-        h["features.remove"] = [](const json& a) { return json{ { "ok", features::remove(arg_str(a, "id")) } }; };
+        h["features.remove"] = [](const json& a) { if (!features::remove(arg_str(a, "id"))) throw Fail("Could not remove or save this feature. Refresh the list and check the log."); return json{ { "ok", true } }; };
         h["features.toggle"] = [](const json& a) {
             if (!features::set_enabled(arg_str(a, "id"), a.value("on", true))) throw Fail("it could not be switched, see the log");
             return json{ { "ok", true } };
         };
-        h["features.value"] = [](const json& a) { return json{ { "ok", features::set_value(arg_str(a, "id"), a.value("value", 0.0)) } }; };
+        h["features.value"] = [](const json& a) { if (!features::set_value(arg_str(a, "id"), a.value("value", 0.0))) throw Fail("Could not set or save the value. Refresh the list and check the log."); return json{ { "ok", true } }; };
         h["features.hotkey"] = [](const json& a) {
-            if (!features::set_hotkey(arg_str(a, "id"), a.value("hotkey", ""))) throw Fail("that key is not valid. Try F5 or Ctrl+Shift+G.");
+            if (!features::set_hotkey(arg_str(a, "id"), a.value("hotkey", ""))) throw Fail("Could not set or save the hotkey. Check the key and folder permissions.");
             return json{ { "ok", true } };
         };
         h["features.trigger"] = [](const json& a) {
