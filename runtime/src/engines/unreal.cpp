@@ -617,8 +617,9 @@ public:
         for (auto o : all_objects()) {
             auto cls = class_of(o);
             auto name = name_of(cls);
-            const bool viewport = name.ends_with("GameViewportClient");
-            if (!viewport && !name.ends_with("GameEngine")) continue;
+            if (!name.ends_with("ViewportClient") && !name.ends_with("Engine")) continue;
+            const bool viewport = engine_class(cls, "GameViewportClient");
+            if (!viewport && !engine_class(cls, "GameEngine")) continue;
             if (name_of(o).starts_with("Default__") || !registered_object(o) || !roots.insert(name).second) continue;
             // Follow the engine's player list so a menu camera or an NPC cannot win a class search.
             const std::string prefix = viewport ? "GameInstance.LocalPlayers[0].PlayerController." : "GamePlayers[0].Actor.";
@@ -977,6 +978,16 @@ private:
         return payload;
     }
 
+    bool engine_class(uintptr_t cls, const std::string& requested)
+    {
+        if (name_of(cls) == requested) return true;
+        if (requested != "GameEngine" && requested != "GameViewportClient") return false;
+        Walk visited;
+        for (auto base = super_of(cls); visited.visit(base); base = super_of(base))
+            if (name_of(base) == requested) return true;
+        return false;
+    }
+
     bool registered_object(uintptr_t o) const
     {
         if (!o) return false;
@@ -1281,16 +1292,17 @@ private:
 
     std::pair<uintptr_t, std::optional<Prop>> resolve_ref(const json& ref, json* element = nullptr)
     {
+        retry_properties();
         std::string cname = ref.value("class", ""), pname = ref.value("property", ""), oname = ref.value("object", "");
         std::string key = cname + "|" + oname;
         uintptr_t o = 0;
         if (auto it = m_ref_cache.find(key); it != m_ref_cache.end() && registered_object(it->second) && name_of(it->second) != "" &&
-                                             name_of(class_of(it->second)) == cname && (oname.empty() || name_of(it->second) == oname))
+                                             engine_class(class_of(it->second), cname) && (oname.empty() || name_of(it->second) == oname))
             o = it->second;
         if (!o) {
             for (uintptr_t x : all_objects()) {
                 std::string n = name_of(x);
-                if (n.rfind("Default__", 0) == 0 || name_of(class_of(x)) != cname) continue;
+                if (n.rfind("Default__", 0) == 0 || !engine_class(class_of(x), cname)) continue;
                 if (!oname.empty() && n != oname) continue;
                 o = x;
                 break;
