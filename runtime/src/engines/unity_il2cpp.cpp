@@ -1896,6 +1896,30 @@ private:
             void* r = invoke(p->get, (void*)o, nullptr);
             return returned(p->get, r);
         }
+        // Read primitive vector elements on the main thread. Never retain an interior pointer.
+        CollectionStep step;
+        if (!step.parse(ref.value("field", ""))) return nullptr;
+        if (step.index >= 0) {
+            auto field = field_named(k, step.member);
+            if (!field || m_api.type_get_type(field->type) != T_SZARRAY ||
+                !m_api.class_get_element_class || !m_api.class_get_type || !m_api.array_length) return nullptr;
+            uintptr_t array = 0;
+            if (field->is_static) {
+                if (!m_api.field_static_get_value ||
+                    !guarded([&] { m_api.field_static_get_value(field->f, &array); }).ok) return nullptr;
+            } else {
+                auto owner = instance_for(ref, k);
+                if (!owner) return nullptr;
+                array = val_at<uintptr_t>(owner + field->offset);
+            }
+            if (!array || !alive(array)) return nullptr;
+            auto element = m_api.class_get_element_class(class_of(array));
+            auto type = element ? m_api.class_get_type(element) : nullptr;
+            auto stride = type ? kPrimSize(m_api.type_get_type(type)) : 0;
+            if (!stride || size_t(step.index) > (UINTPTR_MAX - array - 4 * P) / stride ||
+                uint32_t(step.index) >= m_api.array_length((void*)array)) return nullptr;
+            return value_of(type, array + 4 * P + size_t(step.index) * stride);
+        }
         auto f = field_named(k, ref.value("field", ""));
         if (!f) return nullptr;
         if (f->is_static) return value_of(f->type, 0, &*f);
