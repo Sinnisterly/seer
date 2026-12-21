@@ -74,7 +74,7 @@ export interface Member {
   property?: boolean;
 }
 
-export interface Inspection { title: string; type: string; address?: string; sections: { name: string; members: Member[] }[] }
+export interface Inspection { instance?: string | null; title: string; type: string; address?: string; sections: { name: string; members: Member[] }[] }
 
 export interface ClassRow { id: string; name: string; ns: string; assembly: string }
 

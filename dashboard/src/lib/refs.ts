@@ -33,10 +33,11 @@ export function pickMember(engine: EngineId, insp: Inspection, m: Member): Picke
     if (cls === "GameObject" || cls === "class" || cls === "Assembly" || cls === "Scene") return null;
     const kind = m.kind === "method" ? "method" : m.property ? "property" : "field";
     const entry: Record<string, Json> = { ns, class: cls, [kind]: m.name };
+    if (insp.instance && !m.static && insp.type !== "class") entry.instance = insp.instance;
     if (kind !== "method") entry.type = m.type;
     if (kind === "method") entry.params = Array.isArray(m.params) ? m.params.length : 0;
     return {
-      engine, label: `${cls}.${m.name}`, ref: { engine, ...entry, instance: m.static || insp.type === "class" ? "static" : "first" },
+      engine, label: `${cls}.${m.name}`, ref: { engine, ...entry, instance: m.static || insp.type === "class" ? "static" : insp.instance || "first" },
       valueType: valueTypeOf(engine, m.type), value: m.value, isMethod: kind === "method",
       boolArg: kind === "method" && Array.isArray(m.params) && m.params.length === 1 && /bool/i.test(String(m.params[0])),
       pin: { section: engine, name: `${cls}.${m.name}`, entry },
@@ -46,7 +47,8 @@ export function pickMember(engine: EngineId, insp: Inspection, m: Member): Picke
     if (m.kind === "method") return { engine, label: `${insp.type}.${m.name}`, ref: { engine: "unreal", class: insp.type, function: m.name }, valueType: "float", isMethod: true };
     if (!m.offset) return null;
     const entry: Record<string, Json> = { class: insp.type, property: m.name, type: m.type };
-    return { engine, label: `${insp.type}.${m.name}`, ref: { engine: "unreal", class: insp.type, property: m.name }, valueType: valueTypeOf(engine, m.type), value: m.value, pin: { section: "unreal.bindings", name: `${insp.type}.${m.name}`, entry } };
+    if (insp.title) entry.object = insp.title;
+    return { engine, label: `${insp.type}.${m.name}`, ref: { engine: "unreal", ...entry }, valueType: valueTypeOf(engine, m.type), value: m.value, pin: { section: "unreal.bindings", name: `${insp.type}.${m.name}`, entry } };
   }
   if (engine === "godot") {
     const path = insp.sections.flatMap((s) => s.members).find((x) => x.name === "path")?.value;

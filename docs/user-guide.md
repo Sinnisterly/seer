@@ -46,6 +46,8 @@ Shows the game Seer found (name, engine, version, graphics API, exe) and the nex
 
 Seer looks through the game's classes for names like health, gold, speed, god mode and debug, and lists the best matches per category. Switches can be flipped and numbers changed right there, and values refresh every 2 seconds. Test in game, then **Save as feature**. Actions (methods with no arguments) have a **Run** button. Methods that take one true or false value, like `SetGodMode(bool)`, get **On** and **Off** buttons. Get and Set pairs such as `GetHealth()` and `SetHealth(float)` show as one value: some games keep the real value there, not in a field.
 
+In Unity Mono and .NET games, Discover also checks stored player and world data, including up to 64 entries per array or list. The owner column shows which entry supplied the value. For example, `Players[1]` is the second slot. An index follows the slot if the game reorders its players. Open Discover again after a scene change to find new objects. The scan limits how many objects it visits, and each category shows up to ten matches.
+
 ![Discover](screenshots/21-discover.png)
 
 ## Find a value
@@ -88,6 +90,12 @@ When the menu is how you want it, press **Export**. Seer builds a `version.dll` 
 For Unity Mono and .NET games, including Godot C#, you can set a feature's `target.instance` in `mod_features.json` to a path such as `static:Game.RunManager::Instance.State.Players[0].Combat`. Use the actual names from your game. Set the target class to the class of the final object and specify the field or property on that object.
 
 The first member must be static. Each following step reads an instance field or property. Use `[0]` for the first list entry, `[1]` for the second, and so on. An index follows the slot, so a different player can occupy it after a reorder. Use `[only]` if you want the feature to wait unless the list has exactly one entry. Paths support up to 12 steps and indexed collections that implement `IList`. Missing entries resolve to no target.
+
+### Native feature paths
+
+In an IL2CPP feature, an `instance` such as `static:Game.World::Instance.Players[0].Stats` follows reference fields and properties. An index selects an object from a one-dimensional reference array or an integer indexer. The target class must match the final object. You can also use `named:Hero` for a Unity object with a unique name.
+
+In an Unreal feature, use a property path such as `Stats.Health` for an embedded struct, `Scores[2]` for a fixed array, or `Players[1].Health` for a reflected array of object references. These examples use placeholder names. Dynamic arrays of scalar values and live map entries are unsupported. SDK declarations alone do not establish that a container can be edited.
 
 ## Dumper
 

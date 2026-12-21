@@ -1,3 +1,4 @@
+#include "engines/collection_path.hpp"
 #include "engines/unreal_sdk.hpp"
 
 #include <map>
@@ -5,6 +6,11 @@
 
 int main()
 {
+    loathe::engines::CollectionStep step;
+    if (!step.parse("Players[12]") || step.member != "Players" || step.index != 12) return 30;
+    if (!step.parse("Stats") || step.index != -1) return 31;
+    for (const auto* bad : {"", "[2]", "a[-1]", "a[]", "a[2]x", "a[2][3]", "a[99999999999]", "a]"})
+        if (step.parse(bad)) return 32;
     using namespace loathe::engines::unreal_sdk;
     using Node = std::pair<uintptr_t, std::string>;
     std::map<std::pair<uintptr_t, unsigned>, Node> edges{

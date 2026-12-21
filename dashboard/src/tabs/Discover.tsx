@@ -15,14 +15,14 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function pickedOf(engine: EngineId, it: DiscoverItem): Picked | null {
   if (!it.ref) return null;
-  const { engine: _e, instance: _i, ...entry } = it.ref as Record<string, Json>;
+  const { engine: _e, ...entry } = it.ref as Record<string, Json>;
   return {
     engine, label: `${it.owner}.${it.member}`, ref: { engine, ...it.ref }, valueType: it.action ? "float" : valueTypeOf(engine, it.type),
     value: it.value, isMethod: it.action, boolArg: it.argType === "bool", pin: { section: engine === "unity" ? "unity" : engine, name: `${it.owner}.${it.member}`, entry },
   };
 }
 
-const keyOf = (it: DiscoverItem) => `${it.owner}.${it.member}`;
+const keyOf = (it: DiscoverItem) => JSON.stringify([it.owner, it.member, it.ref]);
 
 // "t:Player, assembly_valheim": what the Explorer and the bridge use to find a class.
 export function classIdOf(it: DiscoverItem) {

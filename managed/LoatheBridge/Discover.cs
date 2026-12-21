@@ -320,6 +320,86 @@ namespace Loathe.Bridge
             }
         }
 
+        // Walk stored references only. Avoid evaluating arbitrary properties or enumerators.
+        static string StoredName(FieldInfo f)
+        {
+            if (!f.Name.StartsWith("<")) return f.Name;
+            int end = f.Name.IndexOf('>');
+            return end > 1 && f.Name.EndsWith("k__BackingField") ? f.Name.Substring(1, end - 1) : null;
+        }
+
+        static bool StateName(string name)
+        {
+            string n = name.ToLowerInvariant();
+            return LooksSingleton(n) || n.Contains("player") || n.Contains("state") ||
+                n.Contains("world") || n.Contains("hero") || n.Contains("character") ||
+                n.Contains("combat") || n.Contains("stats") || n.Contains("inventory");
+        }
+
+        internal static void Nested(IEnumerable<FieldInfo> roots, List<Dictionary<string, object>> hits)
+        {
+            var pending = new Queue<Tuple<object,string,int>>();
+            var seen = new HashSet<object>(new IdentityComparer());
+            int budget = 4096, limit = hits.Count + 256;
+            foreach (var f in roots.Take(96))
+            {
+                try
+                {
+                    var v = f.GetValue(null);
+                    if (v != null) pending.Enqueue(Tuple.Create(v, "static:" + f.DeclaringType.FullName + "::" + StoredName(f), 1));
+                }
+                catch (Exception) { }
+            }
+            while (pending.Count > 0 && budget > 0 && hits.Count < limit)
+            {
+                var node = pending.Dequeue();
+                object o = node.Item1;
+                if (o == null || node.Item3 > 9 || !seen.Add(o)) continue;
+                var t = o.GetType();
+                if (t.IsArray || (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>)))
+                {
+                    var list = (System.Collections.IList)o;
+                    if (t.IsArray && t.GetArrayRank() != 1) continue;
+                    for (int i = 0; i < Math.Min(64, list.Count) && --budget > 0; ++i)
+                        pending.Enqueue(Tuple.Create(list[i], node.Item2 + "[" + i + "]", node.Item3 + 1));
+                    continue;
+                }
+                if (!IsGameAssembly(t.Assembly) || t.IsValueType || t.IsNested || t.IsGenericType) continue;
+                foreach (var f in t.GetFields(Unity.All))
+                {
+                    if (--budget <= 0 || hits.Count >= limit) break;
+                    if (f.IsStatic) continue;
+                    var name = StoredName(f);
+                    if (name == null) continue;
+                    try
+                    {
+                        if (!Numeric(f.FieldType))
+                        {
+                            if (!f.FieldType.IsValueType && StateName(name))
+                                pending.Enqueue(Tuple.Create(f.GetValue(o), node.Item2 + "." + name, node.Item3 + 1));
+                            continue;
+                        }
+                        var cat = Match(name);
+                        if (cat == null || f.IsInitOnly) continue;
+                        string kind = name == f.Name ? "field" : "property";
+                        if (kind == "property" && t.GetProperty(name, Unity.All)?.GetSetMethod(true) == null) continue;
+                        var r = J.Obj("assembly", t.Assembly.GetName().Name, "ns", t.Namespace ?? "", "class", t.Name,
+                            kind, name, "type", f.FieldType.Name, "instance", node.Item2);
+                        hits.Add(J.Obj("category", cat.Id, "label", Plain(name), "owner", node.Item2.Substring(node.Item2.IndexOf("::") + 2),
+                            "member", name, "kind", kind, "type", Unity.Friendly(f.FieldType), "action", false,
+                            "score", 85L - node.Item3, "ref", r, "argType", ""));
+                    }
+                    catch (Exception) { }
+                }
+            }
+        }
+
+        sealed class IdentityComparer : IEqualityComparer<object>
+        {
+            public new bool Equals(object a, object b) { return ReferenceEquals(a, b); }
+            public int GetHashCode(object o) { return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(o); }
+        }
+
         public static object Run(Dictionary<string, object> a)
         {
             var hits = new List<Dictionary<string, object>>();
@@ -384,13 +464,39 @@ namespace Loathe.Bridge
                 }
                 Accessors(t, playerish, how, hits);
             }
-            hits.Sort((x, y) => ((long)y["score"]).CompareTo((long)x["score"]));
+            var roots = GameTypes().Where(t => !t.ContainsGenericParameters && !t.IsNested)
+                .SelectMany(t => t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                .Where(f => !f.FieldType.IsValueType && StoredName(f) != null && StateName(StoredName(f)))
+                .OrderByDescending(f => StateName(f.DeclaringType.Name) || f.DeclaringType.Name.EndsWith("RunManager"))
+                .ToArray();
+            Pump.Run(() => { Nested(roots, hits); return null; });
+            foreach (var hit in hits)
+            {
+                var words = Words((string)hit["member"]);
+                var path = J.Str((Dictionary<string, object>)hit["ref"], "instance", "");
+                long bonus = words.Count == 1 ? 30 : words.Contains("current") ? 20 : 0;
+                if (path.IndexOf("localPlayer", StringComparison.OrdinalIgnoreCase) >= 0) bonus += 12;
+                if (path.Contains("Players[")) bonus += 8;
+                hit["score"] = (long)hit["score"] + bonus - words.Count;
+            }
+            hits.Sort((x, y) => {
+                int rank = ((long)y["score"]).CompareTo((long)x["score"]);
+                if (rank != 0) return rank;
+                return string.CompareOrdinal((string)x["owner"] + "." + x["member"], (string)y["owner"] + "." + y["member"]);
+            });
 
             // Keep the best few per category, then read their current values on the main thread.
             var per = new Dictionary<string, int>();
             var keep = new List<Dictionary<string, object>>();
+            var routes = new HashSet<string>();
             foreach (var h in hits)
             {
+                var target = (Dictionary<string, object>)h["ref"];
+                var path = J.Str(target, "instance", "");
+                var ns = J.Str(target, "ns", "");
+                var owner = (ns.Length == 0 ? "" : ns + ".") + J.Str(target, "class", "");
+                if (path.StartsWith("static:") && !path.Contains("::")) path = "static:" + owner + "::" + path.Substring(7);
+                if (!routes.Add(J.Str(target, "assembly", "") + "|" + owner + "|" + path + "|" + h["member"])) continue;
                 string c = (string)h["category"];
                 int n;
                 per.TryGetValue(c, out n);

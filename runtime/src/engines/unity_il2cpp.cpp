@@ -1,3 +1,4 @@
+#include "engines/collection_path.hpp"
 // Unity IL2CPP explorer. IL2CPP compiles the game's C# to native code, but the
 // runtime keeps the full metadata (assemblies, classes, fields, properties, methods)
 // in memory, already decrypted, and offers it through the il2cpp_* exports of
@@ -703,6 +704,30 @@ public:
         } catch (const std::exception&) {
             return nullptr;
         }
+    }
+
+    json ref_owner(const json& r) override
+    {
+        Operation lock(*this);
+        if (!attach()) return "";
+        auto ref = expand(r);
+        if (ref.value("instance", "") == "static") return "static";
+        return on_main([&]() -> json {
+            auto k = find_class(ref);
+            if (!k) return "";
+            if (ref.contains("field")) {
+                auto f = field_named(k, ref.value("field", ""));
+                if (f && f->is_static) return "static";
+            } else if (ref.contains("property")) {
+                auto p = prop_named(k, ref.value("property", ""));
+                if (p && p->is_static) return "static";
+            } else if (ref.contains("method")) {
+                auto m = find_method(k, ref.value("method", ""), ref.value("params", -1));
+                if (m && is_static(m)) return "static";
+            }
+            auto o = instance_for(ref, k);
+            return o ? obj_id(o) : std::string{};
+        }, 1000);
     }
 
     json read_refs(const json& refs) override
@@ -1841,7 +1866,8 @@ private:
     // A field read or write that needs no game code: static, or an instance we already know.
     std::optional<std::pair<Field, uintptr_t>> fast_field(const json& ref)
     {
-        if (!ref.contains("field")) return std::nullopt;
+        if (!ref.contains("field") || ref.contains("_seerOwner") ||
+            ref.value("instance", "first") != "first") return std::nullopt;
         void* k = find_class(ref);
         if (!k) return std::nullopt;
         auto f = field_named(k, ref.value("field", ""));
@@ -1877,10 +1903,89 @@ private:
         return o ? value_of(f->type, o + f->offset) : json();
     }
 
+    bool reference_type(void* type)
+    {
+        if (!type) return false;
+        auto kind = m_api.type_get_type(type);
+        return kind == T_CLASS || kind == T_OBJECT || kind == T_SZARRAY ||
+            (kind == T_GENERICINST && m_api.class_from_type && m_api.class_is_valuetype &&
+             m_api.class_from_type(type) && !value_type(type));
+    }
+
     uintptr_t instance_for(const json& ref, void* k)
     {
         if (ref.contains("address")) return (uintptr_t)jnum(ref, "address", 0);
-        return find_instance(k, true);
+        const auto selector = ref.value("instance", "first");
+        uintptr_t o = 0;
+        if (selector.starts_with("named:")) {
+            for (auto x : instances(k, 1024, true)) {
+                if (obj_name((void*)x) != selector.substr(6)) continue;
+                if (o) return 0;
+                o = x;
+            }
+        } else if (selector.starts_with("static:")) {
+            auto name = selector.substr(7);
+            auto sep = name.find("::");
+            auto root = k;
+            if (sep != std::string::npos) {
+                auto type = name.substr(0, sep);
+                auto dot = type.rfind('.');
+                root = find_class({ { "ns", dot == std::string::npos ? "" : type.substr(0, dot) },
+                                    { "class", type.substr(dot + 1) } });
+                name.erase(0, sep + 2);
+            }
+            if (!root) return 0;
+            size_t start = 0;
+            for (int depth = 0; ; ++depth) {
+                if (depth >= 12) return 0;
+                auto end = name.find('.', start);
+                CollectionStep step;
+                if (!step.parse(name.substr(start, end - start))) return 0;
+                void* type = nullptr;
+                if (auto f = field_named(root, step.member)) {
+                    if (f->is_static != (depth == 0) || !reference_type(f->type)) return 0;
+                    type = f->type;
+                    if (f->is_static) {
+                        uintptr_t value = 0;
+                        if (!m_api.field_static_get_value || !guarded([&] { m_api.field_static_get_value(f->f, &value); }).ok) return 0;
+                        o = value;
+                    } else {
+                        o = val_at<uintptr_t>(o + f->offset);
+                    }
+                } else {
+                    auto prop = prop_named(root, step.member);
+                    if (!prop || !prop->get || prop->is_static != (depth == 0) ||
+                        m_api.method_get_param_count(prop->get) || !reference_type(prop->type)) return 0;
+                    type = prop->type;
+                    o = (uintptr_t)invoke(prop->get, (void*)o, nullptr);
+                }
+                if (!o || !alive(o)) return 0;
+                root = class_of(o);
+                if (step.index >= 0) {
+                    if (m_api.type_get_type(type) == T_SZARRAY) {
+                        if (!m_api.class_get_element_class || !m_api.class_get_type || !m_api.array_length) return 0;
+                        auto element = m_api.class_get_element_class(root);
+                        if (!element || !reference_type(m_api.class_get_type(element)) ||
+                            (uint32_t)step.index >= m_api.array_length((void*)o)) return 0;
+                        o = val_at<uintptr_t>(o + 4 * P + size_t(step.index) * P);
+                    } else {
+                        auto item = find_method(root, "get_Item", 1);
+                        if (!item || is_static(item) || !m_api.method_get_param ||
+                            m_api.type_get_type(m_api.method_get_param(item, 0)) != 0x08 ||
+                            !reference_type(m_api.method_get_return_type(item))) return 0;
+                        o = (uintptr_t)invoke_args(item, (void*)o, json::array({step.index}));
+                    }
+                    if (!o || !alive(o)) return 0;
+                    root = class_of(o);
+                }
+                if (end == std::string::npos) break;
+                start = end + 1;
+            }
+            if (!is_a(root, k)) return 0;
+        } else if (selector == "first" || selector.empty()) {
+            o = find_instance(k, true);
+        }
+        return o && (!ref.contains("_seerOwner") || ref.at("_seerOwner") == obj_id(o)) ? o : 0;
     }
 
     // Static fields in the game's own classes that hold an object, by the field's class.

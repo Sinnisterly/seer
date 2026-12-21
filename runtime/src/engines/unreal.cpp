@@ -1,3 +1,4 @@
+#include "engines/collection_path.hpp"
 // Unreal explorer for UE3, UE4 and UE5. Finds GObjects and GNames (anchors from the
 // "unreal" section of mod_offsets.json first, a data scan second), then walks
 // objects, classes and reflected properties. Every offset can be overridden in
@@ -619,6 +620,14 @@ public:
     // ---- user features ------------------------------------------------------
     // ref: {"engine":"unreal","class":"MyCharacter","property":"Health","object":"optional name"}
 
+    json ref_owner(const json& ref) override
+    {
+        std::lock_guard lock(m_mutex);
+        if (!ready()) return "";
+        auto [o, p] = resolve_ref(ref);
+        return o && p ? obj_id(o) : std::string{};
+    }
+
     json read_ref(const json& ref) override
     {
         std::lock_guard lock(m_mutex);
@@ -1216,7 +1225,7 @@ private:
         std::string key = cname + "|" + oname;
         uintptr_t o = 0;
         if (auto it = m_ref_cache.find(key); it != m_ref_cache.end() && name_of(it->second) != "" &&
-                                             name_of(class_of(it->second)) == cname)
+                                             name_of(class_of(it->second)) == cname && (oname.empty() || name_of(it->second) == oname))
             o = it->second;
         if (!o) {
             for (uintptr_t x : all_objects()) {
@@ -1229,7 +1238,75 @@ private:
             if (o) m_ref_cache[key] = o;
         }
         if (!o) return { 0, std::nullopt };
-        return { o, find_prop(class_of(o), pname) };
+        // Keep the UObject as the lifetime anchor, including for fields inside structs.
+        size_t start = 0;
+        uintptr_t schema = class_of(o);
+        int base = 0, extent = 0;
+        for (int depth = 0; depth < 12; ++depth) {
+            auto end = pname.find('.', start);
+            CollectionStep step;
+            if (!step.parse(pname.substr(start, end - start))) break;
+            auto prop = find_prop(schema, step.member);
+            if (base || step.index >= 0) {
+                prop.reset();
+                Walk visited;
+                for (auto c = schema; !prop && visited.visit(c); c = super_of(c))
+                    for (auto& candidate : props_of(c, true))
+                        if (candidate.name == step.member) { prop = candidate; break; }
+            }
+            if (!prop || !fits_declaration(*prop)) break;
+            if (!base) extent = prop->owner_size;
+            if (prop->owner_size > extent - base) break;
+            prop->offset += base;
+            prop->owner_size = extent;
+            if (prop->dim > 1) {
+                if (step.index < 0 || step.index >= prop->dim) break;
+                prop->offset += step.index * prop->size;
+                prop->dim = 1;
+            } else if (step.index >= 0) {
+                // Only dereference reflected object arrays. Never write into a reallocatable buffer.
+                if (!validated_properties || prop->type != "ArrayProperty" || !in_bounds(*prop) ||
+                    prop->size != P + 8 || end == std::string::npos) break;
+                auto inner = ptr_at(prop->addr + m_l.obj_class);
+                if (!inner || inner == prop->addr) break;
+                auto kind = m_l.props == Props::UProperty ? name_of(class_of(inner)) : fname(ptr_at(inner + m_l.ff_class));
+                if (kind != "ObjectProperty" || val_at<int32_t>(inner + m_l.elem_size) != P) break;
+                auto at = o + prop->offset;
+                auto data = ptr_at(at);
+                auto num = val_at<int32_t>(at + P, -1), cap = val_at<int32_t>(at + P + 4, -1);
+                if (!data || step.index >= num || num > cap || cap > 1000000) break;
+                auto item = ptr_at(data + P * size_t(step.index));
+                auto index = item ? val_at<int32_t>(item + m_l.index, -1) : -1;
+                if (index < 0 || index >= count() || object_at_from(m_objects, index) != item ||
+                    ptr_at(at) != data || val_at<int32_t>(at + P, -1) != num || ptr_at(data + P * size_t(step.index)) != item) break;
+                o = item;
+                schema = class_of(o);
+                base = 0;
+                start = end + 1;
+                continue;
+            }
+            if (!in_bounds(*prop)) break;
+            if (end == std::string::npos) {
+                if (ref.contains("_seerOwner") && ref.at("_seerOwner") != obj_id(o)) break;
+                return { o, prop };
+            }
+            if (!validated_properties) break;
+            if (prop->type == "StructProperty") {
+                schema = ptr_at(prop->addr + m_l.obj_class);
+                if (!schema || name_of(class_of(schema)) != "ScriptStruct" ||
+                    val_at<int32_t>(schema + m_l.props_size) != prop->size) break;
+                base = prop->offset;
+                extent = base + prop->size;
+            } else {
+                if (prop->type != "ObjectProperty" || prop->size != sizeof(uintptr_t)) break;
+                o = ptr_at(o + prop->offset);
+                if (!o || name_of(o).empty() || !class_of(o)) break;
+                schema = class_of(o);
+                base = 0;
+            }
+            start = end + 1;
+        }
+        return { 0, std::nullopt };
     }
 };
 

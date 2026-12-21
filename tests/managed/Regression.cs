@@ -17,6 +17,11 @@ class Regression
     static Regression Root { get; } = new Regression();
     readonly System.Collections.Generic.List<DotnetGame.Player> Players = new System.Collections.Generic.List<DotnetGame.Player>();
 
+    static JsonElement Inspect(string id)
+    {
+        return JsonSerializer.SerializeToElement(Explorer.Inspect(J.Obj("id", id)));
+    }
+
     static void Main()
     {
         Check("\"field\":\"Health\",\"type\":\"Int32\"", "ok");
@@ -28,6 +33,22 @@ class Regression
             {"ns", "DotnetGame"}, {"class","Player"}, {"field","Health"},
             {"instance","static:DotnetGame.World::LocalPlayer"}
         };
+        var root = Inspect("t:DotnetGame.World");
+        string players = null;
+        foreach (var row in root.GetProperty("sections")[0].GetProperty("members").EnumerateArray())
+            if (row.GetProperty("name").GetString() == "Players") players = row.GetProperty("link").GetString();
+        var items = Inspect(players).GetProperty("sections")[0].GetProperty("members");
+        var second = Inspect(items[1].GetProperty("link").GetString()).GetProperty("instance").GetString();
+        var selected = new System.Collections.Generic.Dictionary<string, object>(r);
+        selected["instance"] = second;
+        if (second != "static:DotnetGame.World::Players[1]" || !Refs.Write(selected, 65) ||
+            DotnetGame.World.Players[1].Health != 65 || DotnetGame.World.Players[0].Health != 100)
+            throw new Exception("Explorer lost the selected player");
+        var discovered = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object>>();
+        Discover.Nested(new[] { typeof(DotnetGame.World).GetField("Players") }, discovered);
+        if (!discovered.Exists(h => (string)h["member"] == "Health" &&
+            (string)((System.Collections.Generic.Dictionary<string,object>)h["ref"])["instance"] == second))
+            throw new Exception("Discovery missed the second player");
         var nested = new System.Collections.Generic.Dictionary<string, object>(r);
         nested["instance"] = "static:Regression::Root.Players[only]";
         if (Refs.Owner(nested) != "") throw new Exception("Empty list resolved");

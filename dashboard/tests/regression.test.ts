@@ -61,3 +61,13 @@ test("mock features survive edits and reject updates after deletion", () => {
     assert.equal(call("features.list").defs.length, original.length);
   } finally { backend.stop(); }
 });
+
+import { pickMember } from "../src/lib/refs";
+
+test("Explorer preserves the selected list slot for features and pins", () => {
+  const instance = "static:Game.World::Players[1]";
+  const picked = pickMember("dotnet", { title: "Player", type: "Game.Player", instance, sections: [] },
+    { name: "Health", type: "Int32", kind: "field", editable: true, value: 100 });
+  assert.equal(picked?.ref.instance, instance);
+  assert.equal(picked?.pin?.entry.instance, instance);
+});

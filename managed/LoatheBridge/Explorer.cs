@@ -42,6 +42,8 @@ namespace Loathe.Bridge
 
         public static object Resolve(string id)
         {
+            int cut = id.IndexOf("|static:", StringComparison.Ordinal);
+            if (cut >= 0) id = id.Substring(0, cut);
             if (id.StartsWith("gd:"))
             {
                 var g = GodotApi.FromId(id);
@@ -168,6 +170,8 @@ namespace Loathe.Bridge
             if (id.StartsWith("scene:")) return Scene(id);
             if (id.StartsWith("asm:")) return AssemblyPage(id.Substring(4));
             object o = Resolve(id);
+            int cut = id.IndexOf("|static:", StringComparison.Ordinal);
+            string path = cut < 0 ? null : id.Substring(cut + 1);
             var sections = new List<object>();
             if (GodotApi.IsNode(o))
             {
@@ -181,10 +185,10 @@ namespace Loathe.Bridge
                     kids.Add(r);
                 }
                 sections.Add(Section("Node", info));
-                sections.Add(Section("Fields", Members(o, o.GetType(), false)));
+                sections.Add(Section("Fields", Members(o, o.GetType(), false, path)));
                 sections.Add(Section("Methods", Methods(o.GetType(), false)));
                 sections.Add(Section("Children", kids));
-                return J.Obj("title", GodotApi.Name(o) + " (" + o.GetType().Name + ")", "type", o.GetType().FullName, "address", id, "sections", sections);
+                return J.Obj("title", GodotApi.Name(o) + " (" + o.GetType().Name + ")", "type", o.GetType().FullName, "instance", path, "address", id, "sections", sections);
             }
             if (Unity.GameObject != null && Unity.GameObject.IsInstanceOfType(o))
             {
@@ -213,7 +217,7 @@ namespace Loathe.Bridge
                 sections.Add(Section("Components", comps));
                 return J.Obj("title", Unity.Name(o), "type", "GameObject", "address", id, "sections", sections);
             }
-            sections.Add(Section("Fields", Members(o, o.GetType(), false)));
+            sections.Add(Section("Fields", Members(o, o.GetType(), false, path)));
             sections.Add(Section("Methods", Methods(o.GetType(), false)));
             var en = o as IEnumerable;
             if (en != null && !(o is string))
@@ -223,12 +227,15 @@ namespace Loathe.Bridge
                 foreach (var x in en)
                 {
                     if (n++ >= 200) break;
-                    items.Add(Value("[" + (n - 1) + "]", x == null ? "null" : Unity.Friendly(x.GetType()), x, false));
+                    var index = "[" + (n - 1) + "]";
+                    var item = Value(index, x == null ? "null" : Unity.Friendly(x.GetType()), x, false);
+                    if (path != null && o is IList) PathLink(item, path + index);
+                    items.Add(item);
                 }
                 sections.Insert(0, Section("Items", items));
             }
             return J.Obj("title", Unity.IsUnityObject(o) || GodotApi.IsObject(o) ? Unity.Name(o) + " (" + o.GetType().Name + ")" : Unity.Friendly(o.GetType()),
-                         "type", o.GetType().FullName, "address", id, "sections", sections);
+                         "type", o.GetType().FullName, "instance", path, "address", id, "sections", sections);
         }
 
         // A scene is a folder of objects, not an object itself. Show what is in it.
@@ -356,10 +363,18 @@ namespace Loathe.Bridge
             return false;
         }
 
-        static List<object> Members(object o, Type type, bool statics)
+        // Keep the route on the link, since the same object may occupy multiple slots.
+        static void PathLink(Dictionary<string, object> row, string path)
+        {
+            if (row.ContainsKey("link") && path.Length <= 1024)
+                row["link"] = row["link"] + "|" + path;
+        }
+
+        static List<object> Members(object o, Type type, bool statics, string path = null)
         {
             var rows = new List<object>();
             var seen = new HashSet<string>();
+            var prefix = statics ? "static:" + type.FullName + "::" : path == null ? null : path + ".";
             for (var t = type; t != null && (statics ? t == type : !StopAt(t) || t == type); t = t.BaseType)
             {
                 foreach (var f in t.GetFields(Unity.All))
@@ -367,7 +382,9 @@ namespace Loathe.Bridge
                     if (f.IsStatic != statics || f.Name.Contains("<") || Hidden(f) || !seen.Add(f.Name)) continue;
                     object v;
                     try { v = f.GetValue(o); } catch (Exception e) { v = "(error: " + e.Message + ")"; }
-                    rows.Add(Value(f.Name, Unity.Friendly(f.FieldType), v, Unity.Simple(f.FieldType) && !f.IsLiteral && !f.IsInitOnly));
+                    var field = Value(f.Name, Unity.Friendly(f.FieldType), v, Unity.Simple(f.FieldType) && !f.IsLiteral && !f.IsInitOnly);
+                    if (prefix != null) PathLink(field, prefix + f.Name);
+                    rows.Add(field);
                 }
                 foreach (var p in t.GetProperties(Unity.All))
                 {
@@ -376,6 +393,7 @@ namespace Loathe.Bridge
                     object v;
                     try { v = p.GetValue(o, null); } catch (Exception e) { v = "(error: " + (e.InnerException ?? e).Message + ")"; }
                     var r = Value(p.Name, Unity.Friendly(p.PropertyType), v, Unity.Simple(p.PropertyType) && p.GetSetMethod(true) != null);
+                    if (prefix != null) PathLink(r, prefix + p.Name);
                     r["property"] = true;
                     rows.Add(r);
                 }
