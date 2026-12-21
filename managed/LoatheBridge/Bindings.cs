@@ -141,6 +141,48 @@ namespace Loathe.Bridge
         static readonly Dictionary<Type, WeakReference> Cache = new Dictionary<Type, WeakReference>();
         static readonly Dictionary<Type, string> HowCache = new Dictionary<Type, string>();
 
+        // static:Game.Manager::Instance.State.Players[only].Combat
+        // Resolve each time. A cached player or an arbitrary first player is unsafe.
+        static object Follow(Type root, string path, Type expected)
+        {
+            var parts = path.Split('.');
+            if (parts.Length > 12) return null;
+            object current = null;
+            foreach (var part in parts)
+            {
+                bool only = part.EndsWith("[only]", StringComparison.Ordinal);
+                int bracket = part.EndsWith("]", StringComparison.Ordinal) ? part.LastIndexOf('[') : -1;
+                int index = 0;
+                if (bracket >= 0 && !only && !int.TryParse(part.Substring(bracket + 1, part.Length - bracket - 2),
+                    System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out index))
+                    return null;
+                var name = bracket >= 0 ? part.Substring(0, bracket) : part;
+                if (name.Length == 0) return null;
+                var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly |
+                    (current == null ? BindingFlags.Static : BindingFlags.Instance);
+                object next = null;
+                for (var b = current == null ? root : current.GetType(); b != null; b = b.BaseType)
+                {
+                    var f = b.GetField(name, flags);
+                    if (f != null) { next = f.GetValue(current); break; }
+                    var p = b.GetProperty(name, flags);
+                    if (p == null) continue;
+                    if (p.GetIndexParameters().Length != 0 || p.GetGetMethod(true) == null) return null;
+                    next = p.GetValue(current, null);
+                    break;
+                }
+                if (bracket >= 0)
+                {
+                    var list = next as System.Collections.IList;
+                    if (list == null || index >= list.Count || (only && list.Count != 1)) return null;
+                    next = list[index];
+                }
+                if (next == null || (Unity.IsUnityObject(next) && !Unity.Alive(next))) return null;
+                current = next;
+            }
+            return expected.IsInstanceOfType(current) ? current : null;
+        }
+
         public static object Instance(Type t, Dictionary<string, object> r)
         {
             string how = J.Str(r, "instance", "first");
@@ -148,6 +190,7 @@ namespace Loathe.Bridge
             // "static:m_localPlayer": a static member that holds the object to use (local player, singleton).
             if (how.StartsWith("static:"))
             {
+                var expected = t;
                 string n = how.Substring(7);
                 int sep = n.IndexOf("::", StringComparison.Ordinal);
                 if (sep > 0)
@@ -157,15 +200,7 @@ namespace Loathe.Bridge
                     t = sub;
                     n = n.Substring(sep + 2);
                 }
-                for (var b = t; b != null; b = b.BaseType)
-                {
-                    var f = b.GetField(n, Unity.All);
-                    if (f != null && f.IsStatic) { var v = f.GetValue(null); return Unity.IsUnityObject(v) && !Unity.Alive(v) ? null : v; }
-                    var p = b.GetProperty(n, Unity.All);
-                    var g = p != null ? p.GetGetMethod(true) : null;
-                    if (g != null && g.IsStatic) { var v = p.GetValue(null, null); return Unity.IsUnityObject(v) && !Unity.Alive(v) ? null : v; }
-                }
-                return null;
+                return Follow(t, n, expected);
             }
             if (how.StartsWith("path:"))
             {
@@ -195,6 +230,37 @@ namespace Loathe.Bridge
             return o;
         }
 
+        // Tokens do not root the player and are never written to feature files.
+        sealed class Identity
+        {
+            static long next;
+            public readonly string Token = System.Threading.Interlocked.Increment(ref next).ToString();
+        }
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, Identity> Owners =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<object, Identity>();
+        static string Token(object instance)
+        {
+            return instance == null ? "" : Owners.GetValue(instance, _ => new Identity()).Token;
+        }
+
+        public static string Owner(Dictionary<string, object> r)
+        {
+            var t = Bindings.FindType(r);
+            if (t == null) return "";
+            bool accessor = J.Has(r, "getter");
+            string kind = accessor ? "method" : Bindings.Kind(r);
+            var m = Bindings.Member(t, kind, J.Str(r, accessor ? "getter" : kind),
+                accessor ? 0 : (int)J.Num(r, "params", -1));
+            if (m == null) return "";
+            return Static(m) ? "static" : Token(Instance(t, r));
+        }
+
+        static bool Matches(Dictionary<string, object> r, object inst)
+        {
+            string expected = J.Str(r, "_seerOwner");
+            return string.IsNullOrEmpty(expected) || expected == Token(inst);
+        }
+
         static bool Static(MemberInfo m)
         {
             var f = m as FieldInfo;
@@ -215,7 +281,7 @@ namespace Loathe.Bridge
             if (m == null) return false;
             if (Static(m)) return true;
             inst = Instance(t, r);
-            return inst != null;
+            return inst != null && Matches(r, inst);
         }
 
         // A value reached through a getter and setter pair, like GetHealth() and SetHealth(float).
@@ -232,7 +298,7 @@ namespace Loathe.Bridge
             if (get == null) throw new ArgumentException(J.Str(r, "getter") + " was not found on " + t.Name);
             if (get.IsStatic) return true;
             inst = Instance(t, r);
-            return inst != null;
+            return inst != null && Matches(r, inst);
         }
 
         public static object Read(Dictionary<string, object> r)
@@ -285,7 +351,7 @@ namespace Loathe.Bridge
             if (!mi.IsStatic)
             {
                 inst = Instance(t, r);
-                if (inst == null) throw new InvalidOperationException("there is no live " + t.Name + " yet. Load into the game world first.");
+                if (inst == null || !Matches(r, inst)) throw new InvalidOperationException("there is no live " + t.Name + " yet. Load into the game world first.");
             }
             var conv = new object[n];
             for (int i = 0; i < n; i++) conv[i] = Unity.Convert(args[i], ps[i].ParameterType);

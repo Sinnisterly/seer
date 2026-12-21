@@ -53,6 +53,7 @@ namespace Loathe.Bridge
                 case "class": return Explorer.ClassInfo(a);
                 case "bindings": return Bindings.Check(J.Sub(a, "bindings"), J.Bool(a, "auto", true));
                 case "layouts": return Bindings.Layouts(J.Sub(a, "bindings"));
+                case "ref.owner": return Refs.Owner(J.Sub(a, "ref"));
                 case "ref.read": return Refs.Read(J.Sub(a, "ref"));
                 case "ref.write": return J.Obj("ok", Refs.Write(J.Sub(a, "ref"), a.ContainsKey("value") ? a["value"] : null));
                 case "ref.call": return Refs.Call(J.Sub(a, "ref"), a.ContainsKey("args") ? a["args"] as List<object> : null);

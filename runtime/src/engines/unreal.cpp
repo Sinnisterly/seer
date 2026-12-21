@@ -4,6 +4,7 @@
 // "unreal.offsets" because studios change engine structs.
 #include "engines/common.hpp"
 #include "engines/unreal_signature.hpp"
+#include "engines/unreal_sdk.hpp"
 #include "engines/factories.hpp"
 #include "loathe/game.hpp"
 #include "loathe/guard.hpp"
@@ -205,7 +206,8 @@ public:
             }
         }
         validated_properties = false;
-        if (ready()) validated_properties = select_properties(sec.value("layout", "").empty() && !sec.contains("offsets"));
+        adaptive_properties = sec.value("layout", "").empty() && !sec.contains("offsets");
+        if (ready()) validated_properties = select_properties(adaptive_properties);
         if (ready()) log::info("Unreal", "{} objects, layout {}", count(), m_l.name);
 
         // Property bindings: {"Player.Health": {"class":"MyCharacter","property":"Health"}}
@@ -344,6 +346,7 @@ public:
     {
         std::lock_guard lock(m_mutex);
         need_ready();
+        retry_properties();
         uintptr_t c = obj_from_id(a.value("id", ""));
         if (!c) throw std::runtime_error("pick a class");
         json fields = json::array(), methods = json::array();
@@ -386,6 +389,7 @@ public:
     {
         std::lock_guard lock(m_mutex);
         if (!ready()) return { { "files", json::array() }, { "notes", { "Unreal is not ready: GObjects or GNames were not found, so there is nothing to dump" } } };
+        retry_properties();
         namespace fs = std::filesystem;
         fs::path root = dir / L"unreal";
         std::error_code ec;
@@ -402,7 +406,84 @@ public:
             return std::string("U");
         };
         build_index();
-        for (uintptr_t o : all_objects()) {
+        using namespace unreal_sdk;
+        const auto inventory = all_objects();
+        std::unordered_set<uintptr_t> live(inventory.begin(), inventory.end());
+        std::unordered_map<uintptr_t, std::string> types;
+        std::unordered_set<std::string> identifiers{ "FString", "FText", "FName", "FBool", "FDelegate", "FMulticastDelegate", "Unresolved", "Field" };
+        std::string declarations = preamble;
+        int64_t payload = m_l.obj_class;
+        std::map<int64_t, int> votes;
+        for (auto o : inventory) {
+            const auto kind = name_of(class_of(o));
+            const bool record = kind == "ScriptStruct" || kind == "UserDefinedStruct";
+            const bool enumeration = kind == "Enum" || kind == "UserDefinedEnum";
+            if (record || enumeration || kind == "Class" || kind == "BlueprintGeneratedClass") {
+                auto id = unique(identifiers, (enumeration ? std::string("E") : prefix(o, record)) + identifier(name_of(o)));
+                types[o] = id;
+                declarations += "struct " + id + ";\n";
+            }
+            // UProperty children are UObjects. Require both a live object and
+            // the exact parent, so adjacent class pointers cannot vote.
+            if (m_l.props != Props::UProperty || kind != "ArrayProperty") continue;
+            for (auto off = (m_l.offset + 4 + int64_t(P) - 1) & ~int64_t(P - 1); off <= 0xC0; off += P) {
+                if (off < 0) break;
+                auto q = ptr_at(o + off);
+                if (live.contains(q) && outer_of(q) == o && name_of(class_of(q)).ends_with("Property"))
+                    ++votes[off];
+            }
+        }
+        int best = 3;
+        if (!adaptive_properties) votes.clear();
+        for (auto [offset, n] : votes)
+            if (n > best) { best = n; payload = offset; }
+        declarations += "}\n";
+        auto child = [&](uintptr_t p, unsigned index) -> std::pair<uintptr_t, std::string> {
+            auto q = ptr_at(p + payload + P * index);
+            if (!q || q == p) return {};
+            std::string kind;
+            if (m_l.props == Props::UProperty) {
+                if (!live.contains(q) || outer_of(q) != p) return {};
+                kind = name_of(class_of(q));
+            } else {
+                auto cls = ptr_at(q + m_l.ff_class);
+                if (!cls) return {};
+                kind = fname(cls);
+            }
+            if (!kind.ends_with("Property")) return {};
+            return {q, kind};
+        };
+        auto leaf = [&](uintptr_t p, const std::string& kind) -> std::string {
+            static const std::map<std::string, std::string> primitives{
+                {"IntProperty","std::int32_t"}, {"Int8Property","std::int8_t"}, {"Int16Property","std::int16_t"},
+                {"Int64Property","std::int64_t"}, {"UInt16Property","std::uint16_t"}, {"UInt32Property","std::uint32_t"},
+                {"UInt64Property","std::uint64_t"}, {"FloatProperty","float"}, {"DoubleProperty","double"},
+                {"DelegateProperty","FDelegate"}, {"MulticastDelegateProperty","FMulticastDelegate"},
+                {"MulticastInlineDelegateProperty","FMulticastDelegate"}, {"MulticastSparseDelegateProperty","FMulticastDelegate"},
+                {"BoolProperty","FBool"}, {"NameProperty","FName"}, {"StrProperty","FString"}, {"TextProperty","FText"}
+            };
+            if (auto it = primitives.find(kind); it != primitives.end()) return it->second;
+            bool cls = kind == "ClassProperty" || kind == "SoftClassProperty" || kind == "AssetClassProperty";
+            auto target = ptr_at(p + payload + ((cls || kind == "EnumProperty") ? P : 0));
+            if (kind == "ByteProperty" && !target) return "std::uint8_t";
+            auto it = types.find(target);
+            if (it == types.end()) return "Unresolved";
+            const auto& id = it->second;
+            if (kind == "StructProperty") return id.starts_with('F') ? id : "Unresolved";
+            if (kind == "EnumProperty" || kind == "ByteProperty") return id.starts_with('E') ? id : "Unresolved";
+            if (!id.starts_with('U') && !id.starts_with('A')) return "Unresolved";
+            if (cls) return "ClassRef<" + id + ">";
+            if (kind == "ObjectProperty" || kind == "ComponentProperty" || kind == "ObjectPtrProperty") return "ObjectRef<" + id + ">";
+            if (kind == "LazyObjectProperty") return "LazyRef<" + id + ">";
+            if (kind == "WeakObjectProperty") return "WeakRef<" + id + ">";
+            if (kind == "SoftObjectProperty" || kind == "AssetObjectProperty") return "SoftRef<" + id + ">";
+            if (kind == "InterfaceProperty") return "InterfaceRef<" + id + ">";
+            return "Unresolved";
+        };
+        std::string unresolved;
+        size_t containers = 0, partial = 0;
+        auto resolved = [&](const Prop& p) { return unreal_sdk::resolve(p.addr, p.type, child, leaf); };
+        for (uintptr_t o : inventory) {
             std::string cname = name_of(class_of(o));
             objects += std::format("{} {} {}\n", util::hex(o), cname, path_of(o));
             n_obj++;
@@ -418,11 +499,18 @@ public:
             uintptr_t sup = super_of(o);
             int32_t size = val_at<int32_t>(o + m_l.props_size);
             int32_t sup_size = sup ? val_at<int32_t>(sup + m_l.props_size) : 0;
-            std::string line = std::format("// {} {}\n// Size: 0x{:04X}", is_class ? "Class" : "Struct", path_of(o), size);
-            if (sup) line += std::format(" (0x{:04X} from {})", sup_size, name_of(sup));
-            line += std::format("\n{} {}{}", is_class ? "class" : "struct", prefix(o, is_struct), name_of(o));
-            if (sup) line += std::format(" : public {}{}", prefix(sup, is_struct), name_of(sup));
-            line += "\n{\n";
+            if (!types.contains(o)) continue;
+            const auto& id = types.at(o);
+            auto comment = [](std::string s) {
+                for (char& c : s) if (c == '\\' || static_cast<unsigned char>(c) < 32) c = ' ';
+                return s;
+            };
+            std::string line = std::format("// {} {}\nstruct {} {{\n", is_class ? "Class" : "Struct", comment(path_of(o)), id);
+            std::unordered_set<std::string> fields_used;
+            if (types.contains(sup)) line += "    using Base = " + types.at(sup) + ";\n";
+            if (size > 0 && size <= 16 * 1024 * 1024)
+                line += std::format("    std::byte storage[0x{:X}];\n", size);
+            else line += "    // Unknown size. No byte storage.\n";
             int32_t cursor = sup_size;
             const bool sized = size > 0 && size <= 16 * 1024 * 1024 &&
                                (!sup || (sup_size > 0 && sup_size <= size));
@@ -433,8 +521,25 @@ public:
             for (const auto& p : own_props(o)) {
                 gap(p.offset);
                 int32_t bytes = p.size * p.dim; // bounded by fits_declaration
-                line += std::format("    {} {}{}; // 0x{:04X}(0x{:04X})", p.type, p.name,
-                                    p.dim > 1 ? std::format("[{}]", p.dim) : "", p.offset, bytes);
+                auto type = resolved(p);
+                if (type.starts_with("T")) {
+                    ++containers;
+                    if (type.find("Unresolved") != std::string::npos) {
+                        ++partial;
+                        unresolved += comment(path_of(o)) + "." + comment(p.name) + ": " + type;
+                        for (unsigned i = 0; i < (p.type == "MapProperty" ? 2u : 1u); ++i) {
+                            auto q = ptr_at(p.addr + payload + i * P);
+                            auto [valid, kind] = child(p.addr, i);
+                            unresolved += !q ? " [null descriptor]" : valid ? " [" + kind + "]" : " [unverified descriptor]";
+                        }
+                        unresolved += "\n";
+                    }
+                }
+                auto field = unique(fields_used, "field_" + identifier(p.name));
+                unsigned mask = p.type == "BoolProperty" && m_l.bool_bytes >= 0 && m_l.name != "ue3" &&
+                                p.byte_offset < p.size ? p.byte_mask : 0;
+                line += std::format("    using {} = Field<{}, 0x{:X}, {}, {}, {}, {}>; // {} {}",
+                                    field, type, p.offset, p.size, p.dim, mask, mask ? p.byte_offset : 0, comment(p.type), comment(p.name));
                 if (p.type == "BoolProperty" && p.byte_mask && p.byte_mask != 0xFF && p.byte_offset < p.size)
                     line += std::format(" byte +{} mask 0x{:02X}", p.byte_offset, p.byte_mask);
                 if (p.offset < cursor) line += " shared or overlapping storage";
@@ -454,14 +559,14 @@ public:
                     for (const auto& field : fields) {
                         auto flags = mem::read<uint64_t>(field.addr + m_l.property_flags);
                         if (!flags) { frame.clear(); break; }
-                        frame.push_back({field.type, field.name, field.dim, *flags});
+                        frame.push_back({resolved(field), field.name, field.dim, *flags});
                     }
                     signature = unreal_sdk::signature(name_of(f), frame);
                 }
-                line += "    // function " + (signature.empty() ? name_of(f) : signature) + "\n";
+                line += "    // function " + (signature.empty() ? comment(name_of(f)) : comment(signature)) + "\n";
                 for (const auto& field : fields)
                     line += std::format("    //   frame +0x{:X}: {} {} ({} bytes)\n",
-                                        field.offset, field.type, field.name, field.size * field.dim);
+                                        field.offset, resolved(field), comment(field.name), field.size * field.dim);
             };
             Walk children;
             for (uintptr_t f = ptr_at(o + m_l.children); children.visit(f); f = ptr_at(f + m_l.field_next))
@@ -471,23 +576,33 @@ public:
                 for (auto f : owned) function(f);
             }
             line += "};\n\n";
+            if (size > 0 && size <= 16 * 1024 * 1024)
+                line += std::format("static_assert(sizeof({}) == 0x{:X});\n\n", id, size);
             packages[pname] += line;
             n_cls++;
         }
         json files = json::array();
         auto put = [&](const fs::path& p, const std::string& text) {
-            if (files::write_atomic(p, text)) files.push_back(util::narrow(fs::relative(p, dir, ec).wstring()));
+            if (!files::write_atomic(p, text)) throw std::runtime_error("Could not write Unreal dump file " + util::narrow(p.filename().wstring()));
+            files.push_back(util::narrow(fs::relative(p, dir, ec).wstring()));
         };
+        put(root / L"unresolved.txt", unresolved.empty() ? "No unresolved container fields.\n" : unresolved);
         put(root / L"objects.txt", objects);
         put(root / L"enums.txt", enums);
+        put(root / L"sdk" / L"Types.hpp", declarations);
+        std::string umbrella = "#pragma once\n#include \"Types.hpp\"\n";
+        std::unordered_set<std::string> filenames{"types","sdk"};
         for (auto& [pkg, text] : packages) {
-            std::string safe = pkg;
-            for (char& c : safe)
-                if (!isalnum((unsigned char)c) && c != '_' && c != '-') c = '_';
-            put(root / L"sdk" / util::widen(safe + ".hpp"), "// Dumped by Seer. Offsets are for this game build only.\n#pragma once\n\n" + text);
+            std::string base = "Pkg_" + identifier(pkg), safe = base;
+            for (int i = 2; !filenames.insert(util::lower(safe)).second; ++i) safe = base + "_" + std::to_string(i);
+            put(root / L"sdk" / util::widen(safe + ".hpp"),
+                "#pragma once\n#include \"Types.hpp\"\nnamespace seer_sdk {\n" + text + "}\n");
+            umbrella += "#include \"" + safe + ".hpp\"\n";
         }
+        put(root / L"sdk" / L"SDK.hpp", umbrella);
+        log::info("Unreal", "Container payload 0x{:X}, {} fields, {} incomplete", payload, containers, partial);
         return { { "files", files },
-                 { "notes", { std::format("{} objects, {} classes and structs in {} packages ({} layout)", n_obj, n_cls, packages.size(), m_l.name) } } };
+                 { "notes", { std::format("{} objects, {} classes and structs in {} packages ({} layout)", n_obj, n_cls, packages.size(), m_l.name), std::format("{} container fields, {} incomplete", containers, partial) } } };
     }
 
     std::vector<Prop> own_props(uintptr_t cls)
@@ -523,7 +638,17 @@ public:
 private:
     mutable std::recursive_mutex m_mutex;
     Layout m_l;
-    bool validated_properties = false;
+    bool validated_properties = false, adaptive_properties = false;
+    uint64_t last_validation = 0;
+
+    void retry_properties()
+    {
+        // The object array can appear before the engine has loaded Canvas.
+        if (validated_properties || GetTickCount64() - last_validation < 2500) return;
+        last_validation = GetTickCount64();
+        m_children.clear();
+        validated_properties = select_properties(adaptive_properties);
+    }
     uintptr_t m_objects = 0, m_names = 0;
     std::unordered_map<int32_t, std::string> m_name_cache;
     std::unordered_map<uintptr_t, std::vector<uintptr_t>> m_children;
@@ -797,7 +922,7 @@ private:
     bool select_properties(bool adaptive)
     {
         auto canvas = find_class("Canvas");
-        if (!canvas) return false;
+        if (!canvas) { log::info("Unreal", "Waiting for Canvas before validating reflection"); return false; }
         const Layout original = m_l;
         auto matches = [&]() {
             auto props = props_of(canvas);
@@ -810,8 +935,28 @@ private:
             int cx = offset("ClipX", "FloatProperty"), cy = offset("ClipY", "FloatProperty");
             return x > 0 && x % 4 == 0 && y == x + 4 && cx == y + 4 && cy == cx + 4;
         };
+        if (adaptive && original.name == "ue3" && P == 4) {
+            // Some later UE3 builds put SuperField on UField. Check both
+            // inheritance and all four Canvas fields before selecting it.
+            auto actor = find_class("Actor"), pawn = find_class("Pawn");
+            if (actor && pawn && ptr_at(pawn + 0x3C) == actor && name_of(ptr_at(actor + 0x3C)) == "Object") {
+                m_l.super = 0x3C;
+                m_l.field_next = 0x40;
+                m_l.children = 0x4C;
+                m_l.props_size = 0x50;
+                m_l.array_dim = 0x44;
+                m_l.elem_size = 0x48;
+                m_l.offset = 0x64;
+                m_l.obj_class = 0x84;
+                if (matches()) {
+                    log::info("Unreal", "Validated UE3 UField inheritance and Canvas layout");
+                    return true;
+                }
+                m_l = original;
+            }
+        }
         if (matches()) return true;
-        if (!adaptive) return false;
+        if (!adaptive) { log::warn("Unreal", "Explicit layout did not validate"); return false; }
         // Keep table selection independent of the reflection generation.
         // Try only known property families on a shared pooled-name layout.
         if (original.names == Names::Pool) {
@@ -906,10 +1051,11 @@ private:
     std::vector<uintptr_t> funcs_of(uintptr_t cls)
     {
         std::vector<uintptr_t> out;
+        std::unordered_set<std::string> visible;
         Walk bases, members;
         for (uintptr_t s = cls; bases.visit(s) && out.size() < 2000; s = super_of(s))
             for (uintptr_t f = ptr_at(s + m_l.children); members.visit(f) && out.size() < 2000; f = ptr_at(f + m_l.field_next))
-                if (name_of(class_of(f)) == "Function") out.push_back(f);
+                if (name_of(class_of(f)) == "Function" && visible.insert(name_of(f)).second) out.push_back(f);
         return out;
     }
 

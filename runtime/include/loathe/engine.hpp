@@ -56,6 +56,8 @@ public:
     // In-game menu drawn by the engine itself (Unity IMGUI). {op:"update", menu} or {op:"poll"}.
     // Returns null when this engine cannot draw one.
     virtual json menu(const json& args) { return nullptr; }
+    // A session-only identity for a live managed target. Empty means absent, null means unsupported.
+    virtual json ref_owner(const json&) { return nullptr; }
 };
 
 namespace engines {

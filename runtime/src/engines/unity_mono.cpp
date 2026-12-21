@@ -119,6 +119,7 @@ public:
     }
 
     json read_ref(const json& r) override { return ready() ? soft("ref.read", { { "ref", expand_binding(r, "unity") } }) : json(); }
+    json ref_owner(const json& r) override { return ready() ? call("ref.owner", { { "ref", expand_binding(r, "unity") } }) : json(); }
     bool write_ref(const json& r, const json& v) override
     {
         return ready() && ok(soft("ref.write", { { "ref", expand_binding(r, "unity") }, { "value", v } }));

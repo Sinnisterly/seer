@@ -83,6 +83,12 @@ When the menu is how you want it, press **Export**. Seer builds a `version.dll` 
 - If a game update moves something, the DLL tries the same repairs Seer does. Features that still cannot be found turn off with a reason in `seer.log`.
 - An exported DLL cannot export again. Make changes in Seer and export a new one.
 
+### Target a nested managed object
+
+For Unity Mono and .NET games, including Godot C#, you can set a feature's `target.instance` in `mod_features.json` to a path such as `static:Game.RunManager::Instance.State.Players[0].Combat`. Use the actual names from your game. Set the target class to the class of the final object and specify the field or property on that object.
+
+The first member must be static. Each following step reads an instance field or property. Use `[0]` for the first list entry, `[1]` for the second, and so on. An index follows the slot, so a different player can occupy it after a reorder. Use `[only]` if you want the feature to wait unless the list has exactly one entry. Paths support up to 12 steps and indexed collections that implement `IList`. Missing entries resolve to no target.
+
 ## Dumper
 
 Writes to the `dump` folder next to the DLL. **Open the dump folder** opens it.
@@ -93,10 +99,18 @@ Writes to the `dump` folder next to the DLL. **Open the dump folder** opens it.
 | Unity IL2CPP | `il2cpp/dump.cs` (fields with offsets, properties, methods with RVAs and parameters, enum values), `methods.csv`, `script.json` for Il2CppDumper's IDA and Ghidra scripts. Read from the running game, so it works even when the metadata file is encrypted |
 | .NET and Godot C# | `dotnet/dump.cs`, `dotnet/assemblies.txt` |
 | IL2CPP metadata | Seer checks the version and section boundaries before copying a standard file unchanged. It supports legacy offset/size pairs and offset/size/count records, including version 39. See `il2cpp/metadata.txt` for the selected layout and `README.txt` for errors. The runtime listing is independent of this copy. |
-| Unreal | `unreal/objects.txt`, `enums.txt`, `sdk/<Package>.hpp` with sizes and offsets |
+| Unreal | `unreal/objects.txt`, `enums.txt`, `sdk/SDK.hpp`, package headers, and `unresolved.txt` |
 | Native (any game) | `native/modules.txt`, `exports/`, `rtti_classes.txt`, `classes.hpp`, `strings.txt`, `offsets_scaffold.json` |
 
 `README.txt` in the folder explains each file.
+
+### Using an Unreal SDK dump
+
+Include `unreal/sdk/SDK.hpp` in a C++17 project built for the game’s architecture. Each package header can also be included separately. The `seer_sdk` namespace contains byte-backed records and field descriptions for the current build. For example, `AActor::field_Components::offset` gives the offset when that field exists. Use the record’s `Base` alias to look up inherited fields.
+
+Field descriptions expose the element size, count, and type. A nested map describes its key and value separately. Container and reference types are metadata tags. They do not own game memory or implement Unreal’s runtime APIs. Use `read` for same-size numeric scalars and `bytes` for bounded access to an element of a captured record. Function comments describe reflection data and do not provide callable wrappers.
+
+If a container lacks reliable type information, its header uses `Unresolved`. Check `unreal/unresolved.txt` for the affected fields and descriptor status. Regenerate the dump after a game update.
 
 ![Dumper](screenshots/25-dumper.png)
 

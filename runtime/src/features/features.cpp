@@ -40,6 +40,10 @@ struct State
     std::string reason;
     bool healed_once = false;   // one targeted rescan per session before giving up
     mem::Patch patch;
+    // Session-only owner. Never serialize a live instance into a definition.
+    std::string owner;
+    uint64_t owner_check_at = 0;
+    bool owner_missing = false;
     bool has_base = false;
     double base = 0, last_written = 0;
     bool toggled = false;        // a toggle's on value has been written (or its method called)
@@ -122,11 +126,45 @@ symbols::Type value_type(const State& s)
     return symbols::type_from(s.def.value("value_type", "float")).value_or(symbols::Type::F32);
 }
 
+json guarded_ref(const State& s)
+{
+    auto ref = ref_of(s);
+    if (!s.owner.empty() && s.owner != "static") ref["_seerOwner"] = s.owner;
+    return ref;
+}
+
+// Reapply persistent state only when the actual managed instance changes.
+// Never send an old off action or scale baseline to a new character.
+enum class OwnerState { current, missing, replaced, error };
+OwnerState refresh_owner(State& s)
+{
+    const auto& ref = ref_of(s);
+    auto* engine = engine_of(ref);
+    if (!engine || s.owner == "static") return OwnerState::current;
+    json result;
+    try {
+        result = engine->ref_owner(ref);
+    } catch (const std::exception&) {
+        return OwnerState::error;
+    }
+    if (result.is_null()) return OwnerState::current;
+    if (!result.is_string()) return OwnerState::error;
+    auto next = result.get<std::string>();
+    if (next.empty()) return OwnerState::missing;
+    if (next == s.owner) return OwnerState::current;
+    s.owner = std::move(next);
+    s.has_base = false;
+    s.toggled = false;
+    s.told_waiting = false;
+    s.retry_at = 0;
+    return OwnerState::replaced;
+}
+
 std::optional<double> read_num(State& s, std::string& why)
 {
     const json& ref = ref_of(s);
     json v;
-    if (auto* e = engine_of(ref)) v = e->read_ref(ref);
+    if (auto* e = engine_of(ref)) v = e->read_ref(guarded_ref(s));
     else if (auto a = native_address(ref, why)) v = symbols::read_value(*a, value_type(s));
     else return std::nullopt;
     if (v.is_number()) return v.get<double>();
@@ -141,7 +179,7 @@ bool write_num(State& s, double value, std::string& why)
     auto t = value_type(s);
     json v = (t == symbols::Type::F32 || t == symbols::Type::F64) ? json(value) : t == symbols::Type::Bool ? json(value != 0) : json((int64_t)std::llround(value));
     if (auto* e = engine_of(ref)) {
-        if (e->write_ref(ref, v)) return true;
+        if (e->write_ref(guarded_ref(s), v)) return true;
         why = "the engine could not write it";
         return false;
     }
@@ -217,7 +255,7 @@ json call_once(State& s, std::string& why)
     json args = s.def.value("args", json::array());
     if (auto* e = engine_of(ref)) {
         try {
-            return e->call_ref(ref, args);
+            return e->call_ref(guarded_ref(s), args);
         } catch (const std::exception& ex) {
             why = ex.what();
             return nullptr;
@@ -274,16 +312,25 @@ bool apply_enabled(State& s, bool on)
         bool waiting = s.reason.find("right now") != std::string::npos && k != "patch" && k != "call" && k != "toggle";
         if (!waiting) return false;
     }
+    bool skip_restore = false;
+    if (k == "toggle" || k == "scale") {
+        const auto owner = refresh_owner(s);
+        if (owner == OwnerState::error) return false;
+        if (on && owner == OwnerState::missing) return false;
+        skip_restore = !on && (owner != OwnerState::current || (k == "toggle" && !s.toggled));
+    }
     bool ok = true;
     if (k == "patch") ok = do_patch(s, on, why);
-    else if (k == "toggle") ok = do_toggle(s, on, why);
-    else if (k == "scale" && !on && s.has_base) ok = write_num(s, s.base, why);
+    else if (k == "toggle" && !skip_restore) ok = do_toggle(s, on, why);
+    else if (k == "scale" && !on && !skip_restore && s.has_base) ok = write_num(s, s.base, why);
     if (!ok) {
         log::warn("Features", "{}: {}", s.def.value("name", "?"), why);
         return false;
     }
     s.enabled = on;
     s.toggled = on && k == "toggle";
+    s.owner_check_at = 0;
+    if (!on) s.owner.clear();
     s.has_base = false;
     log::info("Features", "{} {}", s.def.value("name", "?"), on ? "on" : "off");
     return true;
@@ -297,6 +344,22 @@ void tick(State& s)
     if (auto* engine = engine_of(ref_of(s)); engine && !engine->ready()) {
         if (s.available) check(s);
         return;
+    }
+    if (k == "toggle" || k == "scale") {
+        const auto now = GetTickCount64();
+        if (now >= s.owner_check_at) {
+            auto status = refresh_owner(s);
+            if (status == OwnerState::missing || status == OwnerState::error) {
+                if (!s.owner_missing) {
+                    log::info("Features", "{} waiting for its live target", s.def.value("name", "?"));
+                    s.owner_missing = true;
+                }
+                s.owner_check_at = now + 500;
+                return;
+            }
+            s.owner_missing = false;
+            s.owner_check_at = now + 250;
+        } else if (s.owner_missing) return;
     }
     // A null pointer in a chain (main menu, loading screen) just waits. A broken
     // target turns the feature off.
@@ -332,7 +395,11 @@ void tick(State& s)
         if (!cur) { fail(); return; }
         if (!s.has_base || std::fabs(*cur - s.last_written) > 1e-6) { s.base = *cur; s.has_base = true; }
         double want = s.base * s.def.value("value", 1.0);
-        if (std::fabs(*cur - want) > 1e-6) write_num(s, want, why);
+        auto type = value_type(s);
+        if (type == symbols::Type::F32) want = static_cast<float>(want);
+        else if (type != symbols::Type::F64) want = std::round(want);
+        if (!std::isfinite(want)) { s.has_base = false; return; }
+        if (std::fabs(*cur - want) > 1e-6 && !write_num(s, want, why)) { fail(); return; }
         s.last_written = want;
     } else if (k == "clamp") {
         auto cur = read_num(s, why);

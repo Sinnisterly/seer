@@ -14,6 +14,9 @@ class Regression
         if (status != expected) throw new Exception(member + " returned " + status);
     }
 
+    static Regression Root { get; } = new Regression();
+    readonly System.Collections.Generic.List<DotnetGame.Player> Players = new System.Collections.Generic.List<DotnetGame.Player>();
+
     static void Main()
     {
         Check("\"field\":\"Health\",\"type\":\"Int32\"", "ok");
@@ -21,6 +24,40 @@ class Regression
         Check("\"field\":\"Healt\",\"type\":\"Int32\"", "healed");
         Check("\"method\":\"Heal\",\"params\":2", "broken");
         Check("\"method\":\"Heall\",\"params\":2", "broken");
+        var r = new System.Collections.Generic.Dictionary<string, object> {
+            {"ns", "DotnetGame"}, {"class","Player"}, {"field","Health"},
+            {"instance","static:DotnetGame.World::LocalPlayer"}
+        };
+        var nested = new System.Collections.Generic.Dictionary<string, object>(r);
+        nested["instance"] = "static:Regression::Root.Players[only]";
+        if (Refs.Owner(nested) != "") throw new Exception("Empty list resolved");
+        Root.Players.Add(new DotnetGame.Player());
+        if (!Refs.Write(nested, 71) || Root.Players[0].Health != 71) throw new Exception("Nested write failed");
+        Root.Players.Add(new DotnetGame.Player());
+        if (Refs.Owner(nested) != "" || Refs.Write(nested, 72)) throw new Exception("Ambiguous player resolved");
+        nested["instance"] = "static:Regression::Root.Players[1]";
+        if (!Refs.Write(nested, 72) || Root.Players[1].Health != 72 || Root.Players[0].Health != 71)
+            throw new Exception("Second player selection failed");
+        nested["_seerOwner"] = Refs.Owner(nested);
+        Root.Players.Reverse();
+        if (Refs.Write(nested, 73)) throw new Exception("Stale index write accepted");
+        nested.Remove("_seerOwner");
+        foreach (var index in new[] { "-1", "2", "", "999999999999" })
+        {
+            nested["instance"] = "static:Regression::Root.Players[" + index + "]";
+            if (Refs.Owner(nested) != "") throw new Exception("Invalid index accepted");
+        }
+        var token = Refs.Owner(r);
+        if (string.IsNullOrEmpty(token) || token != Refs.Owner(r)) throw new Exception("Missing stable owner");
+        r["_seerOwner"] = token;
+        if (!Refs.Write(r, 77)) throw new Exception("Current owner rejected");
+        DotnetGame.World.LocalPlayer = null;
+        if (Refs.Owner(r) != "" || Refs.Write(r, 44)) throw new Exception("Missing player accepted");
+        DotnetGame.World.LocalPlayer = new DotnetGame.Player();
+        if (token == Refs.Owner(r) || Refs.Write(r, 44) || DotnetGame.World.LocalPlayer.Health != 100)
+            throw new Exception("Stale write reached a replacement player");
+        r["_seerOwner"] = Refs.Owner(r);
+        if (!Refs.Write(r, 55) || DotnetGame.World.LocalPlayer.Health != 55) throw new Exception("Rebind failed");
         typeof(Pump).GetField("installed", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, true);
         Pump.Tick();
         int count = 0;
@@ -31,6 +68,6 @@ class Regression
         }).GetAwaiter().GetResult();
         Pump.Tick();
         if (count != 0) throw new Exception("Expired work ran on the next frame");
-        Console.WriteLine("Passed five binding checks and the queued timeout test.");
+        Console.WriteLine("Passed binding, player replacement, stale write and queued timeout tests.");
     }
 }
