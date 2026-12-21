@@ -115,6 +115,16 @@ for (let run = 0; run < 3; ++run) {
     const list = async () => (await request("features.list")).defs;
     const target = {engine:"unity", ns:"Game", class:"Player", instance:"first", field:"gold"};
     if (!run) {
+      const values = (await request("discover", {engine:"unity"})).categories.flatMap(c => c.items);
+      for (const [route, expected] of [["Players[key:7]",83], ["Party[id:19]",49]]) {
+        const instance = "static:Game.Roster::" + route;
+        const hit = values.find(v => v.ref?.instance === instance && v.member === "health");
+        assert.ok(hit, "Missing " + instance);
+        const ref = {engine:"unity", ...hit.ref};
+        assert.equal((await request("ref.read", {ref})).value, expected);
+        const missing = {...ref, instance:instance.replace(/:\d+\]/, ":999]")};
+        assert.equal((await request("ref.read", {ref:missing})).value, null);
+      }
       const f = await request("features.add", {feature: {kind: "set", target, name: "Fixture?t=" + "a".repeat(32), value: 41}});
       const log = JSON.stringify(await request("logs.tail"));
       assert.ok(log.includes("Fixture?t=[redacted]") && !log.includes("a".repeat(32)));

@@ -436,6 +436,35 @@ void build()
     at<float>(stats, sf_stamina->offset) = 80;
     at<void*>(g_player, pf_stats->offset) = stats;
     memcpy(pf_instance->sdata, &g_player, P);
+    // Model the legacy managed slot layout, with a removed entry before the live member.
+    auto roster = cls(game, "Game", "Roster", g_object);
+    auto record = cls(game, "Game", "HeroRecord", g_object);
+    auto id = field(record, "Id", g_int, 4);
+    auto hp = field(record, "health", g_int, 4);
+    for (bool map : {true, false}) {
+        auto slot = cls(game, "Game", map ? "Entry" : "Slot", g_object, 0x11);
+        slot->valuetype = true;
+        auto hash = field(slot, "hashCode", g_int, 4);
+        field(slot, "next", g_int, 4);
+        auto key = map ? field(slot, "key", g_int, 4) : nullptr;
+        auto value = field(slot, "value", record, P);
+        auto stride = slot->size - H;
+        auto entries = array(slot, std::vector<void*>(2 * stride / P));
+        at<uintptr_t>(entries, 3 * P) = 2;
+        at<int>(entries, H + hash->offset) = -1;
+        auto member = alloc(record);
+        at<int>(member, id->offset) = 19;
+        at<int>(member, hp->offset) = map ? 83 : 49;
+        if (map) at<int>(entries, H + stride + key->offset) = 7;
+        at<void*>(entries, H + stride + value->offset) = member;
+        auto container = cls(game, "System.Collections.Generic", map ? "Dictionary`2" : "HashSet`1", g_object, 0x15);
+        auto storage = field(container, map ? "_entries" : "_slots", *(Class**)entries, P);
+        field(container, "_version", g_int, 4);
+        auto collection = alloc(container);
+        at<void*>(collection, storage->offset) = entries;
+        auto holder = field(roster, map ? "Players" : "Party", container, P, 0x16);
+        memcpy(holder->sdata, &collection, P);
+    }
     g_manager = alloc(p_manager);
     at<int>(g_manager, mf_day->offset) = 3;
     memcpy(gf_manager->sdata, &g_manager, P);

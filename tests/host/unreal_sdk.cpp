@@ -11,6 +11,10 @@ int main()
     if (!step.parse("Stats") || step.index != -1) return 31;
     for (const auto* bad : {"", "[2]", "a[-1]", "a[]", "a[2]x", "a[2][3]", "a[99999999999]", "a]"})
         if (step.parse(bad)) return 32;
+    if (!step.parse("Party[id:25]") || step.selector != "id:25" || step.index != -1) return 33;
+    if (!step.parse("Players[key:s2e]") || step.selector != "key:s2e") return 34;
+    if (!step.parse("Players[2]") || !step.selector.empty()) return 35;
+    if (step.parse("Map[key:]") || step.parse("Set[id:2].Hp") || step.parse("Set[id:2][3]")) return 36;
     using namespace loathe::engines::unreal_sdk;
     using Node = std::pair<uintptr_t, std::string>;
     std::map<std::pair<uintptr_t, unsigned>, Node> edges{

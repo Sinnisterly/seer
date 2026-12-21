@@ -546,8 +546,18 @@ public:
             std::stable_sort(keep.begin(), keep.end(), [](const json& x, const json& y) { return x.value("score", 0) > y.value("score", 0); });
             cat["items"] = keep;
         }
+        try {
+            auto nested = on_main([&] { return nested_values(); }, 2000);
+            if (nested.is_array() && !nested.empty()) {
+                json category = {{"id","nested"},{"label","Nested gameplay values"},
+                    {"hint","Live fields reached through game state and collections."},{"items",nested}};
+                r["categories"].insert(r["categories"].begin(), category);
+            }
+        } catch (const std::exception&) {
+            // Keep class suggestions available if the current scene is unloading.
+        }
         r["note"] = "Found by name in the game's classes. Values are read from the live game.";
-        r["partial"] = false;
+        r["partial"] = true;
         return r;
     }
 
@@ -1899,6 +1909,7 @@ private:
         // Read primitive vector elements on the main thread. Never retain an interior pointer.
         CollectionStep step;
         if (!step.parse(ref.value("field", ""))) return nullptr;
+        if (!step.selector.empty()) return nullptr;
         if (step.index >= 0) {
             auto field = field_named(k, step.member);
             if (!field || m_api.type_get_type(field->type) != T_SZARRAY ||
@@ -1934,6 +1945,167 @@ private:
         return kind == T_CLASS || kind == T_OBJECT || kind == T_SZARRAY ||
             (kind == T_GENERICINST && m_api.class_from_type && m_api.class_is_valuetype &&
              m_api.class_from_type(type) && !value_type(type));
+    }
+
+    // Inspect only known BCL layouts. Never use hash-bucket order as an identity.
+    std::string collection_key(const Field& f, uintptr_t at)
+    {
+        if (f.tenum == T_STRING) {
+            auto str = ptr_at(at);
+            auto n = str ? val_at<int32_t>(str + 2 * P, -1) : -1;
+            if (n < 0 || n > 120) return {};
+            auto text = managed_string(str);
+            if (!text.is_string()) return {};
+            std::string token = "s";
+            for (unsigned char b : text.get<std::string>()) token += std::format("{:02x}", b);
+            return token.size() <= 512 ? token : "";
+        }
+        if (f.tenum < 0x04 || f.tenum > 0x0b) return {};
+        auto v = value_of(f.type, at);
+        return v.is_number_integer() ? v.dump() : "";
+    }
+
+    using Members = std::vector<std::pair<std::string, uintptr_t>>;
+    Members keyed_objects(uintptr_t o)
+    {
+        auto k = class_of(o);
+        auto label = safe(m_api.class_get_name(k));
+        bool map = label == "Dictionary`2";
+        if ((!map && label != "HashSet`1") || safe(m_api.class_get_namespace(k)) != "System.Collections.Generic" ||
+            !m_api.array_length || !m_api.class_get_element_class || !m_api.class_is_valuetype || !m_api.class_array_element_size) return {};
+        auto storage = field_named(k, map ? "_entries" : "_slots");
+        if (!storage) storage = field_named(k, map ? "entries" : "m_slots");
+        auto version = field_named(k, "_version");
+        if (!version) version = field_named(k, map ? "version" : "m_version");
+        if (!storage || storage->is_static || storage->tenum != T_SZARRAY ||
+            !version || version->is_static || version->tenum != 0x08) return {};
+        auto stamp = mem::read<int32_t>(o + version->offset);
+        auto array = ptr_at(o + storage->offset);
+        if (!array || !stamp) return {};
+        auto ek = m_api.class_get_element_class(class_of(array));
+        if (!ek || !m_api.class_is_valuetype(ek)) return {};
+        auto stride = m_api.class_array_element_size(class_of(array));
+        auto n = m_api.array_length((void*)array);
+        if (!n || n > 4096 || stride < 8 || stride > 1024 || n > (UINTPTR_MAX - array - 4 * P) / stride) return {};
+        auto hash = field_named(ek, "hashCode"), val = field_named(ek, "value"), key = field_named(ek, "key");
+        auto fits = [&](const Field& f, size_t bytes) {
+            return !f.is_static && f.offset >= 2 * P && bytes && f.offset - 2 * P + bytes <= size_t(stride);
+        };
+        if (!hash || hash->tenum != 0x08 || !fits(*hash, 4) || !val || !reference_type(val->type) ||
+            !fits(*val, P) || (map && (!key || !fits(*key, key->tenum == T_STRING ? P : kPrimSize(key->tenum))))) return {};
+        Members out;
+        std::unordered_set<std::string> unique;
+        for (uint32_t i = 0; i < n; ++i) {
+            auto base = array + 2 * P + size_t(i) * stride; // value-type field offsets include the boxed header
+            if (val_at<int32_t>(base + hash->offset, -1) < 0) continue;
+            auto item = ptr_at(base + val->offset);
+            if (!item || !alive(item)) continue;
+            std::string id;
+            if (map) id = collection_key(*key, base + key->offset);
+            else {
+                auto cls = class_of(item);
+                for (auto name : {"Id", "id", "ID", "_id", "<Id>k__BackingField"}) {
+                    auto identity = field_named(cls, name);
+                    if (!identity || identity->is_static) continue;
+                    id = collection_key(*identity, item + identity->offset);
+                    break;
+                }
+            }
+            if (id.empty()) continue;
+            if (!unique.insert(id).second) return {};
+            out.emplace_back((map ? "key:" : "id:") + id, item);
+        }
+        if (ptr_at(o + storage->offset) != array || mem::read<int32_t>(o + version->offset) != stamp) return {};
+        return out;
+    }
+
+    json nested_values()
+    {
+        json out = json::array();
+        if (!m_api.field_static_get_value || !m_api.array_length || !m_api.class_get_element_class || !m_api.class_get_type) return out;
+        struct Node { uintptr_t obj; std::string path; int depth; };
+        std::vector<Node> queue;
+        std::unordered_set<uintptr_t> seen;
+        auto enqueue = [&](uintptr_t obj, std::string path, int depth) {
+            if (obj && depth <= 8 && queue.size() < 512 && seen.insert(obj).second)
+                queue.push_back({obj, std::move(path), depth});
+        };
+        auto relevant = [](const std::string& name) {
+            auto lower = util::lower(name);
+            for (auto word : {"player","hero","world","state","party","character","stats","inventory","instance","session","manager","combat","roster"})
+                if (lower.find(word) != std::string::npos) return true;
+            return false;
+        };
+        auto start = GetTickCount64();
+        int budget = 4096;
+        for (auto i : image_order()) {
+            if (engine_image(safe(m_api.image_get_name(m_images[i])))) continue;
+            for (auto k : classes_of(m_images[i])) {
+                if (queue.size() >= 96 || GetTickCount64() - start > 150) break;
+                auto label = class_label(k);
+                if ((!relevant(label) && label != "Globals") || label.find_first_of("`+<") != std::string::npos) continue;
+                auto ns = safe(m_api.class_get_namespace(k));
+                for (auto& f : fields_of(k, false)) {
+                    if (!f.is_static || (f.flags & FIELD_LITERAL) || !reference_type(f.type) || !relevant(f.name)) continue;
+                    uintptr_t o = 0;
+                    if (guarded([&] { m_api.field_static_get_value(f.f, &o); }).ok)
+                        enqueue(o, "static:" + (ns.empty() ? "" : ns + ".") + label + "::" + f.name, 1);
+                }
+            }
+            if (queue.size() >= 96 || GetTickCount64() - start > 150) break;
+        }
+        for (size_t i = 0; i < queue.size() && budget > 0 && out.size() < 64 && GetTickCount64() - start < 500; ++i) {
+            auto [o, path, depth] = queue[i];
+            if (!alive(o)) continue;
+            auto k = class_of(o);
+            auto ns = safe(m_api.class_get_namespace(k)), label = safe(m_api.class_get_name(k));
+            if (ns == "System.Collections.Generic" && (label == "Dictionary`2" || label == "HashSet`1")) {
+                for (auto& [id, child] : keyed_objects(o)) {
+                    if (--budget <= 0 || queue.size() >= 512) break;
+                    enqueue(child, path + "[" + id + "]", depth + 1);
+                }
+                continue;
+            }
+            if (label.ends_with("[]") || (ns == "System.Collections.Generic" && label == "List`1")) {
+                auto array = o;
+                uint32_t count = 32;
+                if (!label.ends_with("[]")) {
+                    auto items = field_named(k, "_items"), size = field_named(k, "_size");
+                    if (!items || items->is_static || items->tenum != T_SZARRAY || !size || size->is_static || size->tenum != 8) continue;
+                    array = ptr_at(o + items->offset);
+                    auto n = val_at<int32_t>(o + size->offset, -1);
+                    if (!array || n <= 0) continue;
+                    count = std::min(count, uint32_t(n));
+                }
+                auto element = m_api.class_get_element_class(class_of(array));
+                if (!element || !reference_type(m_api.class_get_type(element))) continue;
+                count = std::min(count, m_api.array_length((void*)array));
+                for (uint32_t j = 0; j < count; ++j)
+                    enqueue(ptr_at(array + (4 + j) * P), path + "[" + std::to_string(j) + "]", depth + 1);
+                continue;
+            }
+            if (ns.starts_with("System") || ns.starts_with("UnityEngine") || label.find('`') != std::string::npos) continue;
+            for (auto& f : fields_of(k)) {
+                if (--budget <= 0 || out.size() >= 64) break;
+                if (f.is_static) continue;
+                if (reference_type(f.type) && relevant(f.name)) {
+                    enqueue(ptr_at(o + f.offset), path + "." + f.name, depth + 1);
+                    continue;
+                }
+                if (depth < 2 || !kPrimSize(f.tenum) || (f.flags & FIELD_INITONLY)) continue;
+                auto lower = util::lower(f.name);
+                bool hit = lower == "hp" || lower == "mp";
+                for (auto word : {"health","stamina","mana","energy","currenthp","maxhp","gold","coins","speed","damage","armor","shield","ammo"})
+                    if (lower.find(word) != std::string::npos) hit = true;
+                if (!hit) continue;
+                json ref = {{"ns",ns},{"class",class_label(k)},{"field",f.name},{"instance",path},{"type",f.type_name}};
+                if (instance_for(ref, k) != o || !value_of(f.type, o + f.offset).is_number()) continue;
+                out.push_back({{"category","nested"},{"owner",path.substr(path.find("::")+2)},{"member",f.name},
+                    {"label",f.name},{"type",f.type_name},{"kind","field"},{"action",false},{"score",100},
+                    {"classId",cls_id(k)},{"live",true},{"ref",ref}});
+            }
+        }
+        return out;
     }
 
     uintptr_t instance_for(const json& ref, void* k)
@@ -1985,7 +2157,14 @@ private:
                 }
                 if (!o || !alive(o)) return 0;
                 root = class_of(o);
-                if (step.index >= 0) {
+                if (!step.selector.empty()) {
+                    uintptr_t selected = 0;
+                    for (const auto& [id, item] : keyed_objects(o))
+                        if (id == step.selector) { selected = item; break; }
+                    if (!selected || !alive(selected)) return 0;
+                    o = selected;
+                    root = class_of(o);
+                } else if (step.index >= 0) {
                     if (m_api.type_get_type(type) == T_SZARRAY) {
                         if (!m_api.class_get_element_class || !m_api.class_get_type || !m_api.array_length) return 0;
                         auto element = m_api.class_get_element_class(root);

@@ -1317,7 +1317,7 @@ private:
         for (int depth = 0; depth < 12; ++depth) {
             auto end = pname.find('.', start);
             CollectionStep step;
-            if (!step.parse(pname.substr(start, end - start))) break;
+            if (!step.parse(pname.substr(start, end - start)) || !step.selector.empty()) break;
             auto prop = find_prop(schema, step.member);
             if (base || step.index >= 0) {
                 prop.reset();
