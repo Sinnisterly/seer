@@ -14,6 +14,9 @@ class Regression
         if (status != expected) throw new Exception(member + " returned " + status);
     }
 
+    public static System.Collections.Generic.Dictionary<string, DotnetGame.Player> Heroes = new();
+    public static System.Collections.Generic.HashSet<DotnetGame.Player> Party = new();
+    public static System.Collections.Generic.Dictionary<int, System.Collections.Generic.List<DotnetGame.Player>> Teams = new();
     static Regression Root { get; } = new Regression();
     readonly System.Collections.Generic.List<DotnetGame.Player> Players = new System.Collections.Generic.List<DotnetGame.Player>();
 
@@ -49,6 +52,28 @@ class Regression
         if (!discovered.Exists(h => (string)h["member"] == "Health" &&
             (string)((System.Collections.Generic.Dictionary<string,object>)h["ref"])["instance"] == second))
             throw new Exception("Discovery missed the second player");
+        var hero = new DotnetGame.Player();
+        foreach (var field in new[] { "Heroes", "Party", "Teams" })
+        {
+            Heroes["a.b[]:\u96ea"] = hero;
+            Party.Add(hero);
+            Teams[7] = new() { hero };
+            discovered.Clear();
+            Discover.Nested(new[] { typeof(Regression).GetField(field) }, discovered);
+            var health = discovered.Find(h => (string)h["member"] == "Health");
+            if (health == null) throw new Exception("Missing collection " + field);
+            var target = (System.Collections.Generic.Dictionary<string,object>)health["ref"];
+            target["_seerOwner"] = Refs.Owner(target);
+            if (!Refs.Write(target, 67) || hero.Health != 67) throw new Exception("Write failed " + field);
+            Heroes.Clear(); Party.Clear(); Teams.Clear();
+            Heroes["a.b[]:\u96ea"] = new DotnetGame.Player();
+            Party.Add(new DotnetGame.Player());
+            Teams[7] = new() { new DotnetGame.Player() };
+            if (Refs.Write(target, 68)) throw new Exception("Retargeted " + field);
+            target.Remove("_seerOwner");
+            if (field == "Party" && Refs.Owner(target) != "") throw new Exception("Set position reused");
+            Heroes.Clear(); Party.Clear(); Teams.Clear();
+        }
         var nested = new System.Collections.Generic.Dictionary<string, object>(r);
         nested["instance"] = "static:Regression::Root.Players[only]";
         if (Refs.Owner(nested) != "") throw new Exception("Empty list resolved");

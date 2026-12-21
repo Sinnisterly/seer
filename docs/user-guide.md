@@ -91,6 +91,11 @@ For Unity Mono and .NET games, including Godot C#, you can set a feature's `targ
 
 The first member must be static. Each following step reads an instance field or property. Use `[0]` for the first list entry, `[1]` for the second, and so on. An index follows the slot, so a different player can occupy it after a reorder. Use `[only]` if you want the feature to wait unless the list has exactly one entry. Paths support up to 12 steps and indexed collections that implement `IList`. Missing entries resolve to no target.
 
+Discover follows objects inside managed dictionaries and hash sets. Dictionary paths use a typed key, so inserting or removing other entries does not change the target. String, integral, Boolean, character, enum, and GUID keys are supported. Hash set paths identify an object for the current session only. After a restart, run Discover again. A removed set member cannot redirect a saved feature to another member.
+
+Discovery checks up to 64 entries per collection and 4,096 steps overall. A keyed lookup checks up to 4,096 entries. These paths target fields on objects inside the collection. They do not replace keys or set members.
+
+
 ### Native feature paths
 
 In an IL2CPP feature, an `instance` such as `static:Game.World::Instance.Players[0].Stats` follows reference fields and properties. An index selects an object from a one-dimensional reference array or an integer indexer. The target class must match the final object. You can also use `named:Hero` for a Unity object with a unique name.

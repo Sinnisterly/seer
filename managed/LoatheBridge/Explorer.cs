@@ -224,7 +224,17 @@ namespace Loathe.Bridge
             {
                 var items = new List<object>();
                 int n = 0;
-                foreach (var x in en)
+                if (Refs.Keyed(o.GetType()))
+                {
+                    foreach (var pair in Refs.Entries(o, 200))
+                    {
+                        var v = pair.Value;
+                        var item = Value(pair.Key, v == null ? "null" : Unity.Friendly(v.GetType()), v, false);
+                        if (path != null) PathLink(item, path + pair.Key);
+                        items.Add(item);
+                    }
+                }
+                if (items.Count == 0) foreach (var x in en)
                 {
                     if (n++ >= 200) break;
                     var index = "[" + (n - 1) + "]";

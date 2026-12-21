@@ -143,6 +143,60 @@ namespace Loathe.Bridge
 
         // static:Game.Manager::Instance.State.Players[only].Combat
         // Resolve each time. A cached player or an arbitrary first player is unsafe.
+        static readonly string SetSession = Guid.NewGuid().ToString("N");
+        internal static bool Keyed(Type type)
+        {
+            if (!type.IsGenericType) return false;
+            var def = type.GetGenericTypeDefinition();
+            return def == typeof(Dictionary<,>) || def == typeof(HashSet<>);
+        }
+
+        // Never persist an enumeration position. Map keys survive reordering and set identities expire on restart.
+        internal static IEnumerable<KeyValuePair<string, object>> Entries(object collection, int limit)
+        {
+            var map = collection as System.Collections.IDictionary;
+            if (map != null)
+            {
+                foreach (System.Collections.DictionaryEntry entry in map)
+                {
+                    if (limit-- <= 0) yield break;
+                    var key = entry.Key;
+                    if (key == null) continue;
+                    var type = key.GetType();
+                    if (!(key is string || key is Guid || type.IsEnum || type.IsPrimitive)) continue;
+                    var text = Convert.ToString(key, System.Globalization.CultureInfo.InvariantCulture);
+                    if (text.Length > 256 || key is float || key is double) continue;
+                    var raw = type.FullName + ":" + text;
+                    var id = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(raw));
+                    yield return new KeyValuePair<string, object>("[key:" + id + "]", entry.Value);
+                }
+            }
+            else foreach (object item in (System.Collections.IEnumerable)collection)
+            {
+                if (limit-- <= 0) yield break;
+                if (item != null && !item.GetType().IsValueType)
+                    yield return new KeyValuePair<string, object>("[set:" + SetSession + ":" + Token(item) + "]", item);
+            }
+        }
+
+        static object SelectItem(object value, string suffix)
+        {
+            if (value == null) return null;
+            if (Keyed(value.GetType()))
+            {
+                foreach (var entry in Entries(value, 4096))
+                    if (entry.Key == suffix) return entry.Value;
+                return null;
+            }
+            var list = value as System.Collections.IList;
+            if (list == null || suffix.Length < 3) return null;
+            if (suffix == "[only]") return list.Count == 1 ? list[0] : null;
+            int index;
+            if (!int.TryParse(suffix.Substring(1, suffix.Length - 2), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out index) || index >= list.Count) return null;
+            return list[index];
+        }
+
         static object Follow(Type root, string path, Type expected)
         {
             var parts = path.Split('.');
@@ -150,12 +204,7 @@ namespace Loathe.Bridge
             object current = null;
             foreach (var part in parts)
             {
-                bool only = part.EndsWith("[only]", StringComparison.Ordinal);
-                int bracket = part.EndsWith("]", StringComparison.Ordinal) ? part.LastIndexOf('[') : -1;
-                int index = 0;
-                if (bracket >= 0 && !only && !int.TryParse(part.Substring(bracket + 1, part.Length - bracket - 2),
-                    System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out index))
-                    return null;
+                int bracket = part.IndexOf('[');
                 var name = bracket >= 0 ? part.Substring(0, bracket) : part;
                 if (name.Length == 0) return null;
                 var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly |
@@ -171,11 +220,12 @@ namespace Loathe.Bridge
                     next = p.GetValue(current, null);
                     break;
                 }
-                if (bracket >= 0)
+                for (int depth = 0; bracket >= 0; depth++)
                 {
-                    var list = next as System.Collections.IList;
-                    if (list == null || index >= list.Count || (only && list.Count != 1)) return null;
-                    next = list[index];
+                    int end = part.IndexOf(']', bracket);
+                    if (depth >= 9 || end < 0 || part[bracket] != '[') return null;
+                    next = SelectItem(next, part.Substring(bracket, end - bracket + 1));
+                    bracket = end + 1 == part.Length ? -1 : end + 1;
                 }
                 if (next == null || (Unity.IsUnityObject(next) && !Unity.Alive(next))) return null;
                 current = next;

@@ -356,6 +356,19 @@ namespace Loathe.Bridge
                 object o = node.Item1;
                 if (o == null || node.Item3 > 9 || !seen.Add(o)) continue;
                 var t = o.GetType();
+                if (Refs.Keyed(t))
+                {
+                    try
+                    {
+                        foreach (var entry in Refs.Entries(o, Math.Min(64, budget)))
+                        {
+                            --budget;
+                            pending.Enqueue(Tuple.Create(entry.Value, node.Item2 + entry.Key, node.Item3 + 1));
+                        }
+                    }
+                    catch (InvalidOperationException) { } // Changed during enumeration.
+                    continue;
+                }
                 if (t.IsArray || (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>)))
                 {
                     var list = (System.Collections.IList)o;
@@ -375,7 +388,7 @@ namespace Loathe.Bridge
                     {
                         if (!Numeric(f.FieldType))
                         {
-                            if (!f.FieldType.IsValueType && StateName(name))
+                            if (!f.FieldType.IsValueType && (StateName(name) || Refs.Keyed(f.FieldType)))
                                 pending.Enqueue(Tuple.Create(f.GetValue(o), node.Item2 + "." + name, node.Item3 + 1));
                             continue;
                         }
@@ -466,7 +479,7 @@ namespace Loathe.Bridge
             }
             var roots = GameTypes().Where(t => !t.ContainsGenericParameters && !t.IsNested)
                 .SelectMany(t => t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-                .Where(f => !f.FieldType.IsValueType && StoredName(f) != null && StateName(StoredName(f)))
+                .Where(f => !f.FieldType.IsValueType && StoredName(f) != null && (StateName(StoredName(f)) || Refs.Keyed(f.FieldType)))
                 .OrderByDescending(f => StateName(f.DeclaringType.Name) || f.DeclaringType.Name.EndsWith("RunManager"))
                 .ToArray();
             Pump.Run(() => { Nested(roots, hits); return null; });
