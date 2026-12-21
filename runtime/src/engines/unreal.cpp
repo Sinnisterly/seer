@@ -413,8 +413,7 @@ public:
         std::unordered_map<uintptr_t, std::string> types;
         std::unordered_set<std::string> identifiers{ "FString", "FText", "FName", "FBool", "FDelegate", "FMulticastDelegate", "Unresolved", "Field" };
         std::string declarations = preamble;
-        int64_t payload = m_l.obj_class;
-        std::map<int64_t, int> votes;
+        const auto payload = property_payload(inventory, live);
         for (auto o : inventory) {
             const auto kind = name_of(class_of(o));
             const bool record = kind == "ScriptStruct" || kind == "UserDefinedStruct";
@@ -424,20 +423,7 @@ public:
                 types[o] = id;
                 declarations += "struct " + id + ";\n";
             }
-            // UProperty children are UObjects. Require both a live object and
-            // the exact parent, so adjacent class pointers cannot vote.
-            if (m_l.props != Props::UProperty || kind != "ArrayProperty") continue;
-            for (auto off = (m_l.offset + 4 + int64_t(P) - 1) & ~int64_t(P - 1); off <= 0xC0; off += P) {
-                if (off < 0) break;
-                auto q = ptr_at(o + off);
-                if (live.contains(q) && outer_of(q) == o && name_of(class_of(q)).ends_with("Property"))
-                    ++votes[off];
-            }
         }
-        int best = 3;
-        if (!adaptive_properties) votes.clear();
-        for (auto [offset, n] : votes)
-            if (n > best) { best = n; payload = offset; }
         declarations += "}\n";
         auto child = [&](uintptr_t p, unsigned index) -> std::pair<uintptr_t, std::string> {
             auto q = ptr_at(p + payload + P * index);
@@ -928,6 +914,36 @@ private:
 
     // Canvas has stable pairs of numeric fields across Unreal releases. A
     // layout must describe both pairs coherently before we use it for edits.
+    int64_t property_payload(const std::vector<uintptr_t>& inventory, const std::unordered_set<uintptr_t>& live)
+    {
+        int64_t payload = m_l.obj_class;
+        std::map<int64_t, int> votes;
+        for (auto o : inventory) {
+            const auto kind = name_of(class_of(o));
+            // UProperty children are UObjects. Require both a live object and
+            // the exact parent, so adjacent class pointers cannot vote.
+            if (m_l.props != Props::UProperty || kind != "ArrayProperty") continue;
+            for (auto off = (m_l.offset + 4 + int64_t(P) - 1) & ~int64_t(P - 1); off <= 0xC0; off += P) {
+                if (off < 0) break;
+                auto q = ptr_at(o + off);
+                if (live.contains(q) && outer_of(q) == o && name_of(class_of(q)).ends_with("Property"))
+                    ++votes[off];
+            }
+        }
+        int best = 3;
+        if (!adaptive_properties) votes.clear();
+        for (auto [offset, n] : votes)
+            if (n > best) { best = n; payload = offset; }
+        return payload;
+    }
+
+    bool registered_object(uintptr_t o) const
+    {
+        if (!o) return false;
+        auto index = val_at<int32_t>(o + m_l.index, -1);
+        return index >= 0 && index < count() && object_at_from(m_objects, index) == o;
+    }
+
     bool select_properties(bool adaptive)
     {
         auto canvas = find_class("Canvas");
@@ -987,6 +1003,10 @@ private:
                 m_l.property_flags = -1; // descriptor packing is not confirmed for flags
                 m_l.offset += extra + packing;
                 if (matches()) {
+                    if (m_l.props == Props::UProperty) {
+                        const auto objects = all_objects();
+                        m_l.obj_class = property_payload(objects, std::unordered_set<uintptr_t>(objects.begin(), objects.end()));
+                    }
                     m_l.bool_bytes = -1;
                     log::info("Unreal", "Validated {} descriptor (prefix {}, packing {})", m_l.name, extra, packing);
                     return true;
@@ -1224,7 +1244,7 @@ private:
         std::string cname = ref.value("class", ""), pname = ref.value("property", ""), oname = ref.value("object", "");
         std::string key = cname + "|" + oname;
         uintptr_t o = 0;
-        if (auto it = m_ref_cache.find(key); it != m_ref_cache.end() && name_of(it->second) != "" &&
+        if (auto it = m_ref_cache.find(key); it != m_ref_cache.end() && registered_object(it->second) && name_of(it->second) != "" &&
                                              name_of(class_of(it->second)) == cname && (oname.empty() || name_of(it->second) == oname))
             o = it->second;
         if (!o) {
@@ -1300,7 +1320,7 @@ private:
             } else {
                 if (prop->type != "ObjectProperty" || prop->size != sizeof(uintptr_t)) break;
                 o = ptr_at(o + prop->offset);
-                if (!o || name_of(o).empty() || !class_of(o)) break;
+                if (!registered_object(o) || name_of(o).empty() || !class_of(o)) break;
                 schema = class_of(o);
                 base = 0;
             }
