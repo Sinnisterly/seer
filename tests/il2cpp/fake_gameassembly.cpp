@@ -465,6 +465,29 @@ void build()
         auto holder = field(roster, map ? "Players" : "Party", container, P, 0x16);
         memcpy(holder->sdata, &collection, P);
     }
+    // A short global class with a static manager and a private list of characters.
+    auto globals = cls(game, "Game", "GM", g_object);
+    auto sessionClass = cls(game, "Game", "SessionManager", g_object);
+    auto actor = cls(game, "Game", "CharacterController", g_object);
+    auto current = field(actor, "_currentHp", g_float, 4, 1);
+    auto character = alloc(actor);
+    at<float>(character, current->offset) = 37.5f;
+    auto backing = array(actor, {character, nullptr});
+    auto list = cls(game, "System.Collections.Generic", "List`1", g_object, 0x15);
+    auto items = field(list, "_items", *(Class**)backing, P);
+    auto length = field(list, "_size", g_int, 4);
+    method(list, "get_Item", actor, {{g_int, "index"}}, [items,length](void* self, void** args) -> void* {
+        int index = *(int*)args[0];
+        if (index < 0 || index >= at<int>(self, length->offset)) return nullptr;
+        return at<void*>(at<void*>(self, items->offset), 4 * P + index * P);
+    });
+    auto characters = alloc(list);
+    at<int>(characters, length->offset) = 1;
+    at<void*>(characters, items->offset) = backing;
+    auto mainCharacters = field(sessionClass, "_mainCharacters", list, P, 1);
+    auto session = alloc(sessionClass);
+    at<void*>(session, mainCharacters->offset) = characters;
+    memcpy(field(globals, "Core", sessionClass, P, 0x16)->sdata, &session, P);
     g_manager = alloc(p_manager);
     at<int>(g_manager, mf_day->offset) = 3;
     memcpy(gf_manager->sdata, &g_manager, P);

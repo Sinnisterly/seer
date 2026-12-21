@@ -2043,10 +2043,10 @@ private:
             for (auto k : classes_of(m_images[i])) {
                 if (queue.size() >= 96 || GetTickCount64() - start > 150) break;
                 auto label = class_label(k);
-                if ((!relevant(label) && label != "Globals") || label.find_first_of("`+<") != std::string::npos) continue;
+                if ((!relevant(label) && label != "Globals" && label != "GM") || label.find_first_of("`+<") != std::string::npos) continue;
                 auto ns = safe(m_api.class_get_namespace(k));
                 for (auto& f : fields_of(k, false)) {
-                    if (!f.is_static || (f.flags & FIELD_LITERAL) || !reference_type(f.type) || !relevant(f.name)) continue;
+                    if (!f.is_static || (f.flags & FIELD_LITERAL) || !reference_type(f.type) || (!relevant(f.name) && f.name != "Core" && f.name != "<Core>k__BackingField")) continue;
                     uintptr_t o = 0;
                     if (guarded([&] { m_api.field_static_get_value(f.f, &o); }).ok)
                         enqueue(o, "static:" + (ns.empty() ? "" : ns + ".") + label + "::" + f.name, 1);

@@ -116,6 +116,9 @@ for (let run = 0; run < 3; ++run) {
     const target = {engine:"unity", ns:"Game", class:"Player", instance:"first", field:"gold"};
     if (!run) {
       const values = (await request("discover", {engine:"unity"})).categories.flatMap(c => c.items);
+      const player = values.find(v => v.ref?.instance === "static:Game.GM::Core._mainCharacters[0]" && v.member === "_currentHp");
+      assert.ok(player, "Missing the character stored under GM.Core");
+      assert.equal((await request("ref.read", {ref:{engine:"unity", ...player.ref}})).value, 37.5);
       for (const [route, expected] of [["Players[key:7]",83], ["Party[id:19]",49]]) {
         const instance = "static:Game.Roster::" + route;
         const hit = values.find(v => v.ref?.instance === instance && v.member === "health");
