@@ -100,7 +100,13 @@ Discovery checks up to 64 entries per collection and 4,096 steps overall. A keye
 
 In an IL2CPP feature, an `instance` such as `static:Game.World::Instance.Players[0].Stats` follows reference fields and properties. An index selects an object from a one-dimensional reference array or an integer indexer. The target class must match the final object. You can also use `named:Hero` for a Unity object with a unique name.
 
-In an Unreal feature, use a property path such as `Stats.Health` for an embedded struct, `Scores[2]` for a fixed array, or `Players[1].Health` for a reflected array of object references. These examples use placeholder names. Dynamic arrays of scalar values and live map entries are unsupported. SDK declarations alone do not establish that a container can be edited.
+IL2CPP discovery follows relevant static game state into fields, reference arrays, lists, dictionaries, and hash sets. For example, `static:Game.Roster::Players[key:7]` selects an object by integer key. `static:Game.Roster::Party[id:19]` selects a set member by a unique ID field. String keys use `s` followed by UTF-8 hex. Use the path Discover generates. Only recognized signed-hash entry layouts with at most 4,096 slots are supported. Seer skips duplicate IDs and cannot resolve a set member without a supported ID. Primitive array fields such as `Scores[2]` are read-only.
+
+In an Unreal feature, use a property path such as `Stats.Health` for an embedded struct, `Scores[2]` for a fixed array, or `Players[1].Health` for a reflected array of object references. These examples use placeholder names. Seer can also read numeric elements of dynamic arrays. These reads copy the value and leave the array unchanged.
+
+On 64-bit UE4, Seer can read an integer map value with `Scores[key:7]` or check membership with `Unlocked[key:7]`. Both use reflected 32-bit integers and the default 80-byte container with an inline allocation mask. Missing map keys return no value. Set membership returns true or false. Seer skips unknown layouts and does not write to sparse storage.
+
+Unreal discovery starts at the local player list and checks the first controller, its pawn, and related gameplay objects. It only suggests live nested fields when the full path resolves to the same object and field. Other class suggestions can still appear by name.
 
 ## Dumper
 

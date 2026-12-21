@@ -1,3 +1,4 @@
+#include "engines/unreal_sparse.hpp"
 #include "engines/collection_path.hpp"
 #include "engines/unreal_sdk.hpp"
 
@@ -15,6 +16,32 @@ int main()
     if (!step.parse("Players[key:s2e]") || step.selector != "key:s2e") return 34;
     if (!step.parse("Players[2]") || !step.selector.empty()) return 35;
     if (step.parse("Map[key:]") || step.parse("Set[id:2].Hp") || step.parse("Set[id:2][3]")) return 36;
+    using loathe::engines::SparseHeader;
+    using loathe::engines::sparse_integer;
+    SparseHeader header{4096, 3, 4, {5, 0, 0, 0}, 0, 3, 128, 1, 1};
+    int32_t data[] = {7, 91, -1, 0, 42, 100, -1, 0, -12, 0, -1, 1};
+    int reads = 0;
+    bool mutate = false;
+    auto read = [&](uintptr_t at, void* dest, size_t size) {
+        if (at == 64 && size == sizeof(header)) std::memcpy(dest, &header, size);
+        else if (at == 4096 && size <= sizeof(data)) {
+            std::memcpy(dest, data, size);
+            if (mutate && ++reads == 1) ++data[1];
+        } else return false;
+        return true;
+    };
+    if (sparse_integer(64, true, 7, read) != 91 || sparse_integer(64, true, -12, read) != 0 ||
+        sparse_integer(64, true, 42, read)) return 37;
+    mutate = true;
+    if (sparse_integer(64, true, 7, read)) return 38;
+    mutate = false;
+    header.mask[0] = 7;
+    if (sparse_integer(64, true, 7, read)) return 39;
+    header.mask[0] = 5;
+    data[1] = -1; data[6] = 11; data[7] = -1;
+    if (sparse_integer(64, false, 11, read) != 1 || sparse_integer(64, false, 9, read) != 0) return 40;
+    header.external = 1;
+    if (sparse_integer(64, false, 11, read)) return 41;
     using namespace loathe::engines::unreal_sdk;
     using Node = std::pair<uintptr_t, std::string>;
     std::map<std::pair<uintptr_t, unsigned>, Node> edges{

@@ -1,3 +1,4 @@
+#include "engines/unreal_sparse.hpp"
 #include "engines/collection_path.hpp"
 // Unreal explorer for UE3, UE4 and UE5. Finds GObjects and GNames (anchors from the
 // "unreal" section of mod_offsets.json first, a data scan second), then walks
@@ -634,6 +635,41 @@ public:
                 items.push_back({{"category","localPlayer"},{"owner",name},{"member",path},{"label",leaf},
                                  {"kind","field"},{"type",prop->type},{"action",false},{"score",100},
                                  {"classId",obj_id(cls)},{"live",true},{"ref",ref}});
+            }
+            // Search reflected player-owned fields too. Use the same resolver as saved features.
+            std::vector<std::pair<std::string, int>> pending{{prefix.substr(0, prefix.size() - 1), 0}};
+            std::unordered_set<uintptr_t> visited;
+            std::unordered_set<std::string> paths;
+            for (const auto& row : items) paths.insert(row.value("member", ""));
+            int budget = 1500;
+            for (size_t i = 0; i < pending.size() && budget > 0 && items.size() < 48; ++i) {
+                auto [branch, level] = pending[i];
+                auto [parent, edge] = resolve_ref({{"class",name},{"property",branch}});
+                if (!parent || !edge || edge->type != "ObjectProperty" || edge->size != P) continue;
+                auto target = ptr_at(parent + edge->offset);
+                if (!registered_object(target) || !visited.insert(target).second) continue;
+                for (const auto& child : props_of(class_of(target))) {
+                    if (--budget <= 0 || items.size() >= 48) break;
+                    auto lower = util::lower(child.name);
+                    auto matches = [&](std::initializer_list<const char*> words) {
+                        for (auto w : words) if (lower.find(w) != std::string::npos) return true;
+                        return false;
+                    };
+                    auto path = branch + "." + child.name;
+                    if (child.type == "ObjectProperty" && level < 4 && pending.size() < 32 &&
+                        matches({"pawn","playerstate","character","movement","stats","attribute","inventory","weapon","health","combat","ability"})) {
+                        pending.emplace_back(path, level + 1);
+                        continue;
+                    }
+                    if (!editable(child) || !matches({"health","stamina","mana","energy","speed","jump","ammo","damage",
+                        "gold","coins","armor","shield","score","fov","currenthp","maxhp"}) || !paths.insert(path).second) continue;
+                    json ref = {{"class",name},{"property",path}};
+                    auto [owner, field] = resolve_ref(ref);
+                    if (owner != target || !field || field->addr != child.addr || !read_prop(owner, *field).is_number()) continue;
+                    items.push_back({{"category","localPlayer"},{"owner",name},{"member",path},{"label",child.name},
+                                     {"kind","field"},{"type",field->type},{"action",false},{"score",90},
+                                     {"classId",obj_id(cls)},{"live",true},{"ref",ref}});
+                }
             }
             if (roots.size() >= 4) break;
         }
@@ -1317,7 +1353,7 @@ private:
         for (int depth = 0; depth < 12; ++depth) {
             auto end = pname.find('.', start);
             CollectionStep step;
-            if (!step.parse(pname.substr(start, end - start)) || !step.selector.empty()) break;
+            if (!step.parse(pname.substr(start, end - start))) break;
             auto prop = find_prop(schema, step.member);
             if (base || step.index >= 0) {
                 prop.reset();
@@ -1331,6 +1367,33 @@ private:
             if (prop->owner_size > extent - base) break;
             prop->offset += base;
             prop->owner_size = extent;
+            if (!step.selector.empty()) {
+                // Only the default 64-bit UE4 sparse layout with reflected int32 children.
+                const bool map = prop->type == "MapProperty";
+                if (!element || !validated_properties || !registered_object(o) || P != 8 ||
+                    !m_l.name.starts_with("ue4") || prop->size != 80 || !in_bounds(*prop) ||
+                    (!map && prop->type != "SetProperty") || end != std::string::npos ||
+                    !step.selector.starts_with("key:") ||
+                    (ref.contains("_seerOwner") && ref.at("_seerOwner") != obj_id(o))) break;
+                int32_t keyValue = 0;
+                const auto last = step.selector.data() + step.selector.size();
+                auto parsed = std::from_chars(step.selector.data() + 4, last, keyValue);
+                if (parsed.ec != std::errc{} || parsed.ptr != last) break;
+                auto integer_child = [&](int index) {
+                    auto child = ptr_at(prop->addr + m_l.obj_class + index * P);
+                    if (!child || child == prop->addr || val_at<int32_t>(child + m_l.elem_size) != 4 ||
+                        val_at<int32_t>(child + m_l.array_dim) != 1) return false;
+                    if (m_l.props == Props::UProperty)
+                        return registered_object(child) && outer_of(child) == prop->addr && name_of(class_of(child)) == "IntProperty";
+                    auto cls = ptr_at(child + m_l.ff_class);
+                    return cls && fname(cls) == "IntProperty";
+                };
+                if (!integer_child(0) || (map && !integer_child(1))) break;
+                auto result = sparse_integer(o + prop->offset, map, keyValue,
+                    [](uintptr_t at, void* buffer, size_t count) { return mem::read(at, buffer, count); });
+                if (result && registered_object(o)) *element = map ? json(*result) : json(*result != 0);
+                break;
+            }
             if (prop->dim > 1) {
                 if (step.index < 0 || step.index >= prop->dim) break;
                 prop->offset += step.index * prop->size;
