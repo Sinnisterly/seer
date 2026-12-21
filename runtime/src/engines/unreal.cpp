@@ -4,6 +4,7 @@
 // objects, classes and reflected properties. Every offset can be overridden in
 // "unreal.offsets" because studios change engine structs.
 #include "engines/common.hpp"
+#include "self/self.hpp"
 #include "engines/unreal_signature.hpp"
 #include "engines/unreal_sdk.hpp"
 #include "engines/factories.hpp"
@@ -605,6 +606,44 @@ public:
 
     // ---- user features ------------------------------------------------------
     // ref: {"engine":"unreal","class":"MyCharacter","property":"Health","object":"optional name"}
+
+    json discover(const json& args) override
+    {
+        auto result = self::discover_generic(*this, args);
+        std::lock_guard lock(m_mutex);
+        if (!ready() || !validated_properties) return result;
+        json items = json::array();
+        std::unordered_set<std::string> roots;
+        for (auto o : all_objects()) {
+            auto cls = class_of(o);
+            auto name = name_of(cls);
+            const bool viewport = name.ends_with("GameViewportClient");
+            if (!viewport && !name.ends_with("GameEngine")) continue;
+            if (name_of(o).starts_with("Default__") || !registered_object(o) || !roots.insert(name).second) continue;
+            // Follow the engine's player list so a menu camera or an NPC cannot win a class search.
+            const std::string prefix = viewport ? "GameInstance.LocalPlayers[0].PlayerController." : "GamePlayers[0].Actor.";
+            for (auto leaf : { "PlayerCameraManager.CameraCache.POV.FOV", "DesiredFOV", "CustomTimeDilation",
+                               "Pawn.Health", "Pawn.MaxHealth", "Pawn.HealthMax", "Pawn.Stamina", "Pawn.Mana",
+                               "Pawn.CharacterMovement.MaxWalkSpeed", "Pawn.CharacterMovement.JumpZVelocity",
+                               "Pawn.GroundSpeed", "Pawn.JumpZ", "PlayerState.Score" }) {
+                auto path = prefix + leaf;
+                json ref = {{"class",name},{"property",path}};
+                auto [owner, prop] = resolve_ref(ref);
+                if (!owner || !prop || !editable(*prop) || !read_prop(owner, *prop).is_number()) continue;
+                items.push_back({{"category","localPlayer"},{"owner",name},{"member",path},{"label",leaf},
+                                 {"kind","field"},{"type",prop->type},{"action",false},{"score",100},
+                                 {"classId",obj_id(cls)},{"live",true},{"ref",ref}});
+            }
+            if (roots.size() >= 4) break;
+        }
+        if (!items.empty()) {
+            auto& categories = result["categories"];
+            json group = {{"id","localPlayer"},{"label","Local player"},{"hint","Live values from the first local player."},{"items",items}};
+            categories.insert(categories.begin(), group);
+            result["note"] = "Local player values were checked in the running game. Other suggestions are based on names.";
+        }
+        return result;
+    }
 
     json ref_owner(const json& ref) override
     {
