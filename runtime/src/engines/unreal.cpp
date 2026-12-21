@@ -618,8 +618,9 @@ public:
     {
         std::lock_guard lock(m_mutex);
         if (!ready()) return nullptr;
-        auto [o, p] = resolve_ref(ref);
-        return o && p ? read_prop(o, *p) : json();
+        json element;
+        auto [o, p] = resolve_ref(ref, &element);
+        return o && p ? read_prop(o, *p) : element;
     }
 
     bool write_ref(const json& ref, const json& v) override
@@ -1239,7 +1240,7 @@ private:
         targets::report(t);
     }
 
-    std::pair<uintptr_t, std::optional<Prop>> resolve_ref(const json& ref)
+    std::pair<uintptr_t, std::optional<Prop>> resolve_ref(const json& ref, json* element = nullptr)
     {
         std::string cname = ref.value("class", ""), pname = ref.value("property", ""), oname = ref.value("object", "");
         std::string key = cname + "|" + oname;
@@ -1286,15 +1287,30 @@ private:
             } else if (step.index >= 0) {
                 // Only dereference reflected object arrays. Never write into a reallocatable buffer.
                 if (!validated_properties || prop->type != "ArrayProperty" || !in_bounds(*prop) ||
-                    prop->size != P + 8 || end == std::string::npos) break;
+                    prop->size != P + 8) break;
                 auto inner = ptr_at(prop->addr + m_l.obj_class);
                 if (!inner || inner == prop->addr) break;
                 auto kind = m_l.props == Props::UProperty ? name_of(class_of(inner)) : fname(ptr_at(inner + m_l.ff_class));
-                if (kind != "ObjectProperty" || val_at<int32_t>(inner + m_l.elem_size) != P) break;
+                const auto stride = val_at<int32_t>(inner + m_l.elem_size);
                 auto at = o + prop->offset;
                 auto data = ptr_at(at);
                 auto num = val_at<int32_t>(at + P, -1), cap = val_at<int32_t>(at + P + 4, -1);
                 if (!data || step.index >= num || num > cap || cap > 1000000) break;
+                if (end == std::string::npos) {
+                    // Return a copy only. A TArray may move before a later write.
+                    if (!element || kind == "BoolProperty" || !registered_object(o) ||
+                        (ref.contains("_seerOwner") && ref.at("_seerOwner") != obj_id(o))) break;
+                    Prop scalar = *prop;
+                    scalar.type = kind;
+                    scalar.size = stride;
+                    if (!valid_scalar(scalar) || size_t(num) > (UINTPTR_MAX - data) / size_t(stride)) break;
+                    auto value = read_typed(data + size_t(step.index) * stride, prim(kind));
+                    if (ptr_at(at) == data && val_at<int32_t>(at + P, -1) == num &&
+                        val_at<int32_t>(at + P + 4, -1) == cap && registered_object(o))
+                        *element = value;
+                    break;
+                }
+                if (kind != "ObjectProperty" || stride != P || size_t(num) > (UINTPTR_MAX - data) / P) break;
                 auto item = ptr_at(data + P * size_t(step.index));
                 auto index = item ? val_at<int32_t>(item + m_l.index, -1) : -1;
                 if (index < 0 || index >= count() || object_at_from(m_objects, index) != item ||
