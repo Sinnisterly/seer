@@ -93,7 +93,6 @@
     {
       "name": "msvc-base",
       "hidden": true,
-      "generator": "Visual Studio 17 2022",
       "binaryDir": "${sourceDir}/build/${presetName}",
       "architecture": "x64",
       "cacheVariables": {
@@ -115,11 +114,28 @@
       }
     },
     {
+      "name": "win64-native-safetyhook-msvc",
+      "displayName": "x64 native game, SafetyHook (Visual Studio)",
+      "inherits": "win64-native-msvc",
+      "cacheVariables": {
+        "LOATHE_HOOK_BACKEND": "safetyhook"
+      }
+    },
+    {
       "name": "win64-unity-msvc",
       "displayName": "x64 Unity game (Visual Studio)",
       "inherits": "msvc-base",
       "cacheVariables": {
         "LOATHE_GAMES": "example-unity",
+        "LOATHE_WITH_MANAGED": "ON"
+      }
+    },
+    {
+      "name": "win64-bundle-msvc",
+      "displayName": "x64, all example games (Visual Studio)",
+      "inherits": "msvc-base",
+      "cacheVariables": {
+        "LOATHE_GAMES": "example-native;example-unity;example-unreal;example-godot",
         "LOATHE_WITH_MANAGED": "ON"
       }
     },
@@ -140,6 +156,12 @@
       "cacheVariables": {
         "LOATHE_GAMES": "example-native"
       }
+    },
+    {
+      "name": "win32-universal-msvc",
+      "displayName": "x86, any game (Visual Studio)",
+      "inherits": "win64-universal-msvc",
+      "architecture": "Win32"
     }
   ],
   "buildPresets": [
@@ -193,6 +215,21 @@
     {
       "name": "win32-native-msvc",
       "configurePreset": "win32-native-msvc",
+      "configuration": "Release"
+    },
+    {
+      "name": "win64-native-safetyhook-msvc",
+      "configurePreset": "win64-native-safetyhook-msvc",
+      "configuration": "Release"
+    },
+    {
+      "name": "win64-bundle-msvc",
+      "configurePreset": "win64-bundle-msvc",
+      "configuration": "Release"
+    },
+    {
+      "name": "win32-universal-msvc",
+      "configurePreset": "win32-universal-msvc",
       "configuration": "Release"
     }
   ]

@@ -46,6 +46,7 @@ Dashboard:
 Building:
 
 - A menu project that adds Seer with FetchContent or a submodule builds as the docs describe. It used to stop at missing packages, the C++ version or an empty dashboard file.
+- Every preset has a Visual Studio version, and they use the newest Visual Studio installed.
 
 Security:
 

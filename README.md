@@ -39,7 +39,8 @@ The native preset is for the bundled ExampleGame fixture. For other supported ga
 | `win64-unity` | x64 with the C# bridge and Harmony (needs `mcs` or `dotnet`) |
 | `win64-bundle` | all example games in one DLL |
 | `win64-universal` | x64 for any game: detects the engine itself, includes the C# bridge and the ImGui overlay |
-| `*-msvc` | the same with Visual Studio |
+| `win32-universal` | the same for 32-bit games |
+| `*-msvc` | the same with Visual Studio (any version from 2022). For example, `cmake --preset win64-universal-msvc`, then `cmake --build --preset win64-universal-msvc` |
 
 ## Files next to the game
 
