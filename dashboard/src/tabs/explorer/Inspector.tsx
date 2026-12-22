@@ -22,6 +22,8 @@ function ValueCell({ m, onSave }: { m: Member; onSave: (v: Json) => Promise<void
   const [focused, setFocused] = useState(false);
   const [flash, setFlash] = useState(false);
   const prev = useRef(m.value);
+  // Only what the user typed is sent: the box holds its old copy while focused.
+  const typed = useRef(false);
   const toast = useToast();
   useEffect(() => {
     if (!focused) setText(show(m.value));
@@ -42,13 +44,13 @@ function ValueCell({ m, onSave }: { m: Member; onSave: (v: Json) => Promise<void
       value={text}
       aria-label={`${m.name} value`}
       onFocus={() => setFocused(true)}
-      onBlur={() => { setFocused(false); setText(show(m.value)); }}
-      onChange={(e) => setText(e.target.value)}
+      onBlur={() => { typed.current = false; setFocused(false); setText(show(m.value)); }}
+      onChange={(e) => { typed.current = true; setText(e.target.value); }}
       onKeyDown={async (e) => {
         if (e.key === "Escape") { setText(show(m.value)); (e.target as HTMLInputElement).blur(); }
         if (e.key !== "Enter") return;
         // The box can hold a rounded or older copy. Writing it back unedited would change the value.
-        if (text !== show(m.value)) {
+        if (typed.current && text !== show(m.value)) {
           try { await onSave(parseFor(m.type, text)); }
           catch (err) { toast("error", "Could not change it", err instanceof Error ? err.message : String(err)); }
         }

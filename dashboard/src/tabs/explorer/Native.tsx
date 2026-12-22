@@ -280,8 +280,9 @@ function StructTool({ expr }: ToolProps) {
                 <td className="m-type">{r.type}</td>
                 <td className="m-val">
                   {/* Follows the game each second, but not while someone is typing in it. */}
-                  <input className="val-edit" ref={(el) => { if (el && el !== document.activeElement) el.value = String(r.value); }} onBlur={(e) => { e.target.value = String(r.value); }} aria-label={`${r.name} value`} onKeyDown={async (e) => {
-                    if (e.key !== "Enter") return;
+                  <input className="val-edit" ref={(el) => { if (el && el !== document.activeElement) el.value = String(r.value); }} onBlur={(e) => { delete e.target.dataset.typed; e.target.value = String(r.value); }} onInput={(e) => { e.currentTarget.dataset.typed = "1"; }} aria-label={`${r.name} value`} onKeyDown={async (e) => {
+                    if (e.key !== "Enter" || !e.currentTarget.dataset.typed) return;
+                    delete e.currentTarget.dataset.typed;
                     const text = (e.target as HTMLInputElement).value;
                     try { await t.request("mem.write", { address: r.address, type: r.type, value: parseFor(r.type, text) }); }
                     catch (err) { fail("Write failed", err); }
