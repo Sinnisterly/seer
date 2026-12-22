@@ -40,10 +40,34 @@ namespace Loathe.Bridge
             return pid;
         }
 
-        public static object Resolve(string id)
+        // A struct has no object to remember, so its id is the way to it: v:<owner id>>member>[0].
+        static string Child(string parent, string segment)
+        {
+            int cut = parent.IndexOf("|static:", StringComparison.Ordinal);
+            if (cut >= 0) parent = parent.Substring(0, cut);
+            return (parent.StartsWith("v:") ? parent : "v:" + parent) + ">" + segment;
+        }
+
+        public static object Resolve(string id) { return Resolve(id, new List<Slot>()); }
+
+        static object Resolve(string id, List<Slot> slots)
         {
             int cut = id.IndexOf("|static:", StringComparison.Ordinal);
             if (cut >= 0) id = id.Substring(0, cut);
+            if (id.StartsWith("v:"))
+            {
+                var parts = id.Substring(2).Split('>');
+                var type = TypeOf(parts[0]);
+                object current = type == null ? Resolve(parts[0]) : null;
+                for (int i = 1; i < parts.Length; i++)
+                {
+                    var slot = new Slot(current, current == null ? type : current.GetType(), parts[i]);
+                    current = slot.Get() ?? (slot.Value = At(slot.Owner, parts[i]));
+                    if (current == null) throw new ArgumentException("that value is gone, refresh the tree");
+                    slots.Add(slot);
+                }
+                return current;
+            }
             if (id.StartsWith("gd:"))
             {
                 var g = GodotApi.FromId(id);
@@ -57,6 +81,18 @@ namespace Loathe.Bridge
                 if (o != null && (!Unity.IsUnityObject(o) || Unity.Alive(o))) return o;
             }
             throw new ArgumentException("that object is gone, refresh the tree");
+        }
+
+        // The [n] row of a collection that has no indexer, such as a set of structs.
+        static object At(object collection, string segment)
+        {
+            var items = collection as IEnumerable;
+            int n;
+            if (items == null || collection is IList || segment.Length < 3 ||
+                !int.TryParse(segment.Substring(1, segment.Length - 2), NumberStyles.None, CultureInfo.InvariantCulture, out n)) return null;
+            foreach (var x in items)
+                if (n-- == 0) return x;
+            return null;
         }
 
         static Type TypeOf(string id)
@@ -185,7 +221,7 @@ namespace Loathe.Bridge
                     kids.Add(r);
                 }
                 sections.Add(Section("Node", info));
-                sections.Add(Section("Fields", Members(o, o.GetType(), false, path)));
+                sections.Add(Section("Fields", Members(o, o.GetType(), false, id, path)));
                 sections.Add(Section("Methods", Methods(o.GetType(), false)));
                 sections.Add(Section("Children", kids));
                 return J.Obj("title", GodotApi.Name(o) + " (" + o.GetType().Name + ")", "type", o.GetType().FullName, "instance", path, "address", id, "sections", sections);
@@ -217,7 +253,7 @@ namespace Loathe.Bridge
                 sections.Add(Section("Components", comps));
                 return J.Obj("title", Unity.Name(o), "type", "GameObject", "address", id, "sections", sections);
             }
-            sections.Add(Section("Fields", Members(o, o.GetType(), false, path)));
+            sections.Add(Section("Fields", Members(o, o.GetType(), false, id, path)));
             sections.Add(Section("Methods", Methods(o.GetType(), false)));
             var en = o as IEnumerable;
             if (en != null && !(o is string))
@@ -229,7 +265,7 @@ namespace Loathe.Bridge
                     foreach (var pair in Refs.Entries(o, 200))
                     {
                         var v = pair.Value;
-                        var item = Value(pair.Key, v == null ? "null" : Unity.Friendly(v.GetType()), v, false);
+                        var item = Value(pair.Key, v == null ? "null" : Unity.Friendly(v.GetType()), v, false, id);
                         if (path != null) PathLink(item, path + pair.Key);
                         items.Add(item);
                     }
@@ -238,7 +274,7 @@ namespace Loathe.Bridge
                 {
                     if (n++ >= 200) break;
                     var index = "[" + (n - 1) + "]";
-                    var item = Value(index, x == null ? "null" : Unity.Friendly(x.GetType()), x, false);
+                    var item = Value(index, x == null ? "null" : Unity.Friendly(x.GetType()), x, false, id);
                     if (path != null && o is IList) PathLink(item, path + index);
                     items.Add(item);
                 }
@@ -296,7 +332,7 @@ namespace Loathe.Bridge
 
         static object Statics(Type t)
         {
-            var sections = new List<object> { Section("Static fields", Members(null, t, true)), Section("Static methods", Methods(t, true)) };
+            var sections = new List<object> { Section("Static fields", Members(null, t, true, "t:" + t.AssemblyQualifiedName)), Section("Static methods", Methods(t, true)) };
             var instances = new List<object>();
             if (Unity.Findable(t))
             {
@@ -328,13 +364,14 @@ namespace Loathe.Bridge
             return J.Obj("name", name, "type", type, "value", value, "kind", "field", "editable", editable);
         }
 
-        static Dictionary<string, object> Value(string name, string type, object v, bool editable)
+        // name is also the step from owner to this value.
+        static Dictionary<string, object> Value(string name, string type, object v, bool editable, string owner)
         {
             var r = Row(name, type, Describe(v), editable);
             if (v != null && !Unity.Simple(v.GetType()))
             {
                 r["kind"] = "link";
-                r["link"] = Id(v);
+                r["link"] = v.GetType().IsValueType ? Child(owner, name) : Id(v);
             }
             return r;
         }
@@ -380,7 +417,7 @@ namespace Loathe.Bridge
                 row["link"] = row["link"] + "|" + path;
         }
 
-        static List<object> Members(object o, Type type, bool statics, string path = null)
+        static List<object> Members(object o, Type type, bool statics, string owner, string path = null)
         {
             var rows = new List<object>();
             var seen = new HashSet<string>();
@@ -392,7 +429,7 @@ namespace Loathe.Bridge
                     if (f.IsStatic != statics || f.Name.Contains("<") || Hidden(f) || !seen.Add(f.Name)) continue;
                     object v;
                     try { v = f.GetValue(o); } catch (Exception e) { v = "(error: " + e.Message + ")"; }
-                    var field = Value(f.Name, Unity.Friendly(f.FieldType), v, Unity.Simple(f.FieldType) && !f.IsLiteral && !f.IsInitOnly);
+                    var field = Value(f.Name, Unity.Friendly(f.FieldType), v, Unity.Simple(f.FieldType) && !f.IsLiteral && !f.IsInitOnly, owner);
                     if (prefix != null) PathLink(field, prefix + f.Name);
                     rows.Add(field);
                 }
@@ -402,7 +439,7 @@ namespace Loathe.Bridge
                     if (get == null || get.IsStatic != statics || p.GetIndexParameters().Length > 0 || SkipProps.Contains(p.Name) || Hidden(p) || !seen.Add(p.Name)) continue;
                     object v;
                     try { v = p.GetValue(o, null); } catch (Exception e) { v = "(error: " + (e.InnerException ?? e).Message + ")"; }
-                    var r = Value(p.Name, Unity.Friendly(p.PropertyType), v, Unity.Simple(p.PropertyType) && p.GetSetMethod(true) != null);
+                    var r = Value(p.Name, Unity.Friendly(p.PropertyType), v, Unity.Simple(p.PropertyType) && p.GetSetMethod(true) != null, owner);
                     if (prefix != null) PathLink(r, prefix + p.Name);
                     r["property"] = true;
                     rows.Add(r);
@@ -442,7 +479,8 @@ namespace Loathe.Bridge
             string id = J.Str(a, "id"), name = J.Str(a, "member");
             object value = a.ContainsKey("value") ? a["value"] : null;
             var st = TypeOf(id);
-            object o = st != null ? null : Resolve(id);
+            var slots = new List<Slot>();
+            object o = st != null ? null : Resolve(id, slots);
             var type = st ?? o.GetType();
             if (o != null && Unity.GameObject != null && Unity.GameObject.IsInstanceOfType(o))
             {
@@ -459,12 +497,14 @@ namespace Loathe.Bridge
                 if (f != null)
                 {
                     f.SetValue(o, Unity.Convert(value, f.FieldType));
+                    Slot.Commit(slots);
                     return J.Obj("value", Describe(f.GetValue(o)));
                 }
                 var p = t.GetProperty(name, Unity.All);
                 if (p != null && p.GetSetMethod(true) != null)
                 {
                     p.SetValue(o, Unity.Convert(value, p.PropertyType), null);
+                    Slot.Commit(slots);
                     return J.Obj("value", Describe(p.GetValue(o, null)));
                 }
             }
@@ -476,7 +516,8 @@ namespace Loathe.Bridge
             string id = J.Str(a, "id"), name = J.Str(a, "member");
             var args = a.ContainsKey("args") ? a["args"] as List<object> ?? new List<object>() : new List<object>();
             var st = TypeOf(id);
-            object o = st != null ? null : Resolve(id);
+            var slots = new List<Slot>();
+            object o = st != null ? null : Resolve(id, slots);
             var type = st ?? o.GetType();
             for (var t = type; t != null; t = t.BaseType)
             {
@@ -487,7 +528,7 @@ namespace Loathe.Bridge
                     if (ps.Length != args.Count) continue;
                     var call = new object[ps.Length];
                     for (int i = 0; i < ps.Length; i++) call[i] = Unity.Convert(args[i], ps[i].ParameterType);
-                    var r = m.Invoke(m.IsStatic ? null : o, call);
+                    var r = Refs.Invoke(m, m.IsStatic ? null : o, call, slots);
                     var res = J.Obj("result", Describe(r));
                     if (r != null && !Unity.Simple(r.GetType())) res["link"] = Id(r);
                     return res;

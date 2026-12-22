@@ -135,6 +135,70 @@ namespace Loathe.Bridge
         }
     }
 
+    // One step on the way to a value: a member of Owner, or an [item] of a collection.
+    // A struct comes out of its owner as a copy, so a change has to be stored back step by step.
+    internal sealed class Slot
+    {
+        public readonly object Owner;  // null for a static member
+        public readonly Type Type;
+        public readonly string Name;
+        public object Value;
+
+        public Slot(object owner, Type type, string name) { Owner = owner; Type = type; Name = name; }
+
+        BindingFlags Flags { get { return BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly |
+            (Owner == null ? BindingFlags.Static : BindingFlags.Instance); } }
+
+        public object Get()
+        {
+            if (Name[0] == '[') return Value = Refs.SelectItem(Owner, Name);
+            for (var b = Type; b != null; b = b.BaseType)
+            {
+                var f = b.GetField(Name, Flags);
+                if (f != null) return Value = f.GetValue(Owner);
+                var p = b.GetProperty(Name, Flags);
+                if (p == null) continue;
+                if (p.GetIndexParameters().Length != 0 || p.GetGetMethod(true) == null) return null;
+                return Value = p.GetValue(Owner, null);
+            }
+            return null;
+        }
+
+        void Store()
+        {
+            if (Name[0] == '[')
+            {
+                var map = Owner as System.Collections.IDictionary;
+                if (map != null)
+                {
+                    foreach (System.Collections.DictionaryEntry entry in map)
+                        if (Refs.KeySegment(entry.Key) == Name) { map[entry.Key] = Value; return; }
+                }
+                var list = Owner as System.Collections.IList;
+                if (list != null) { list[Name == "[only]" ? 0 : int.Parse(Name.Substring(1, Name.Length - 2), System.Globalization.CultureInfo.InvariantCulture)] = Value; return; }
+            }
+            else
+                for (var b = Type; b != null; b = b.BaseType)
+                {
+                    var f = b.GetField(Name, Flags);
+                    if (f != null) { f.SetValue(Owner, Value); return; }
+                    var p = b.GetProperty(Name, Flags);
+                    if (p == null) continue;
+                    if (p.GetSetMethod(true) != null) { p.SetValue(Owner, Value, null); return; }
+                    f = b.GetField("<" + Name + ">k__BackingField", Flags);
+                    if (f != null) { f.SetValue(Owner, Value); return; }
+                    break;
+                }
+            throw new InvalidOperationException("the game only hands out copies of " + Name + ", so this change can not be stored");
+        }
+
+        // Stores changed structs outward until a reference type holds the change.
+        public static void Commit(List<Slot> slots)
+        {
+            for (int i = slots.Count - 1; i >= 0 && slots[i].Value.GetType().IsValueType; i--) slots[i].Store();
+        }
+    }
+
     // ref: a binding entry plus "instance": "first" (default), "static" or "path:Root/Child".
     public static class Refs
     {
@@ -164,11 +228,8 @@ namespace Loathe.Bridge
                     if (key == null) continue;
                     var type = key.GetType();
                     if (!(key is string || key is Guid || type.IsEnum || type.IsPrimitive)) continue;
-                    var text = Convert.ToString(key, System.Globalization.CultureInfo.InvariantCulture);
-                    if (text.Length > 256 || key is float || key is double) continue;
-                    var raw = type.FullName + ":" + text;
-                    var id = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(raw));
-                    yield return new KeyValuePair<string, object>("[key:" + id + "]", entry.Value);
+                    var segment = KeySegment(key);
+                    if (segment != null) yield return new KeyValuePair<string, object>(segment, entry.Value);
                 }
             }
             else foreach (object item in (System.Collections.IEnumerable)collection)
@@ -179,7 +240,16 @@ namespace Loathe.Bridge
             }
         }
 
-        static object SelectItem(object value, string suffix)
+        internal static string KeySegment(object key)
+        {
+            var type = key.GetType();
+            var text = Convert.ToString(key, System.Globalization.CultureInfo.InvariantCulture);
+            if (text.Length > 256 || key is float || key is double) return null;
+            var raw = type.FullName + ":" + text;
+            return "[key:" + Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(raw)) + "]";
+        }
+
+        internal static object SelectItem(object value, string suffix)
         {
             if (value == null) return null;
             if (Keyed(value.GetType()))
@@ -197,7 +267,7 @@ namespace Loathe.Bridge
             return list[index];
         }
 
-        static object Follow(Type root, string path, Type expected)
+        static object Follow(Type root, string path, Type expected, List<Slot> slots)
         {
             var parts = path.Split('.');
             if (parts.Length > 12) return null;
@@ -207,24 +277,16 @@ namespace Loathe.Bridge
                 int bracket = part.IndexOf('[');
                 var name = bracket >= 0 ? part.Substring(0, bracket) : part;
                 if (name.Length == 0) return null;
-                var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly |
-                    (current == null ? BindingFlags.Static : BindingFlags.Instance);
-                object next = null;
-                for (var b = current == null ? root : current.GetType(); b != null; b = b.BaseType)
-                {
-                    var f = b.GetField(name, flags);
-                    if (f != null) { next = f.GetValue(current); break; }
-                    var p = b.GetProperty(name, flags);
-                    if (p == null) continue;
-                    if (p.GetIndexParameters().Length != 0 || p.GetGetMethod(true) == null) return null;
-                    next = p.GetValue(current, null);
-                    break;
-                }
+                var slot = new Slot(current, current == null ? root : current.GetType(), name);
+                object next = slot.Get();
+                slots.Add(slot);
                 for (int depth = 0; bracket >= 0; depth++)
                 {
                     int end = part.IndexOf(']', bracket);
-                    if (depth >= 9 || end < 0 || part[bracket] != '[') return null;
-                    next = SelectItem(next, part.Substring(bracket, end - bracket + 1));
+                    if (depth >= 9 || end < 0 || part[bracket] != '[' || next == null) return null;
+                    slot = new Slot(next, next.GetType(), part.Substring(bracket, end - bracket + 1));
+                    next = slot.Get();
+                    slots.Add(slot);
                     bracket = end + 1 == part.Length ? -1 : end + 1;
                 }
                 if (next == null || (Unity.IsUnityObject(next) && !Unity.Alive(next))) return null;
@@ -233,7 +295,10 @@ namespace Loathe.Bridge
             return expected.IsInstanceOfType(current) ? current : null;
         }
 
-        public static object Instance(Type t, Dictionary<string, object> r)
+        public static object Instance(Type t, Dictionary<string, object> r) { return Instance(t, r, new List<Slot>()); }
+
+        // slots receives the steps of a static: path, which a struct needs to be written back.
+        static object Instance(Type t, Dictionary<string, object> r, List<Slot> slots)
         {
             string how = J.Str(r, "instance", "first");
             if (how == "static") return null;
@@ -250,7 +315,7 @@ namespace Loathe.Bridge
                     t = sub;
                     n = n.Substring(sep + 2);
                 }
-                return Follow(t, n, expected);
+                return Follow(t, n, expected, slots);
             }
             if (how.StartsWith("path:"))
             {
@@ -268,8 +333,9 @@ namespace Loathe.Bridge
                 }
             if (auto != null && auto.StartsWith("static:"))
             {
-                var single = Instance(t, new Dictionary<string, object> { { "instance", auto } });
+                var single = Instance(t, new Dictionary<string, object> { { "instance", auto } }, slots);
                 if (single != null) return single;
+                slots.Clear();
             }
             WeakReference w;
             if (Cache.TryGetValue(t, out w) && w.Target != null && Unity.Alive(w.Target)) return w.Target;
@@ -302,13 +368,31 @@ namespace Loathe.Bridge
             var m = Bindings.Member(t, kind, J.Str(r, accessor ? "getter" : kind),
                 accessor ? 0 : (int)J.Num(r, "params", -1));
             if (m == null) return "";
-            return Static(m) ? "static" : Token(Instance(t, r));
+            if (Static(m)) return "static";
+            var slots = new List<Slot>();
+            return Token(Instance(t, r, slots), slots);
         }
 
-        static bool Matches(Dictionary<string, object> r, object inst)
+        // A struct has no identity of its own (each read is a new copy), so it is
+        // named by the object that holds it and the way from there.
+        static string Token(object instance, List<Slot> slots)
+        {
+            if (instance == null || !instance.GetType().IsValueType) return Token(instance);
+            var tail = "";
+            for (int i = slots.Count - 1; i >= 0; i--)
+            {
+                tail = "/" + slots[i].Name + tail;
+                var holder = slots[i].Owner;
+                if (holder == null) return "static" + tail;
+                if (!holder.GetType().IsValueType) return Token(holder) + tail;
+            }
+            return "";
+        }
+
+        static bool Matches(Dictionary<string, object> r, object inst, List<Slot> slots)
         {
             string expected = J.Str(r, "_seerOwner");
-            return string.IsNullOrEmpty(expected) || expected == Token(inst);
+            return string.IsNullOrEmpty(expected) || expected == Token(inst, slots);
         }
 
         static bool Static(MemberInfo m)
@@ -321,7 +405,7 @@ namespace Loathe.Bridge
             return mi != null && mi.IsStatic;
         }
 
-        static bool Target(Dictionary<string, object> r, out MemberInfo m, out object inst)
+        static bool Target(Dictionary<string, object> r, out MemberInfo m, out object inst, List<Slot> slots)
         {
             m = null;
             inst = null;
@@ -330,14 +414,14 @@ namespace Loathe.Bridge
             m = Bindings.Member(t, Bindings.Kind(r), J.Str(r, Bindings.Kind(r)), (int)J.Num(r, "params", -1));
             if (m == null) return false;
             if (Static(m)) return true;
-            inst = Instance(t, r);
-            return inst != null && Matches(r, inst);
+            inst = Instance(t, r, slots);
+            return inst != null && Matches(r, inst, slots);
         }
 
         // A value reached through a getter and setter pair, like GetHealth() and SetHealth(float).
         // Games often keep the real value somewhere a field does not show (Valheim keeps health in
         // network data), so these read and write what the game itself uses.
-        static bool Accessor(Dictionary<string, object> r, out MethodInfo get, out MethodInfo set, out object inst)
+        static bool Accessor(Dictionary<string, object> r, out MethodInfo get, out MethodInfo set, out object inst, List<Slot> slots)
         {
             get = set = null;
             inst = null;
@@ -347,8 +431,8 @@ namespace Loathe.Bridge
             set = J.Has(r, "setter") ? Bindings.Member(t, "method", J.Str(r, "setter"), 1) as MethodInfo : null;
             if (get == null) throw new ArgumentException(J.Str(r, "getter") + " was not found on " + t.Name);
             if (get.IsStatic) return true;
-            inst = Instance(t, r);
-            return inst != null && Matches(r, inst);
+            inst = Instance(t, r, slots);
+            return inst != null && Matches(r, inst, slots);
         }
 
         public static object Read(Dictionary<string, object> r)
@@ -358,10 +442,10 @@ namespace Loathe.Bridge
             if (J.Has(r, "getter"))
             {
                 MethodInfo get, set;
-                if (!Accessor(r, out get, out set, out inst)) return null;
+                if (!Accessor(r, out get, out set, out inst, new List<Slot>())) return null;
                 return Explorer.Describe(get.Invoke(inst, null));
             }
-            if (!Target(r, out m, out inst)) return null;
+            if (!Target(r, out m, out inst, new List<Slot>())) return null;
             var f = m as FieldInfo;
             if (f != null) return Explorer.Describe(f.GetValue(inst));
             var p = m as PropertyInfo;
@@ -372,19 +456,24 @@ namespace Loathe.Bridge
         {
             MemberInfo m;
             object inst;
+            var slots = new List<Slot>();
             if (J.Has(r, "getter"))
             {
                 MethodInfo get, set;
-                if (!Accessor(r, out get, out set, out inst) || set == null) return false;
+                if (!Accessor(r, out get, out set, out inst, slots) || set == null) return false;
                 set.Invoke(inst, new[] { Unity.Convert(value, set.GetParameters()[0].ParameterType) });
-                return true;
             }
-            if (!Target(r, out m, out inst)) return false;
-            var f = m as FieldInfo;
-            if (f != null) { f.SetValue(inst, Unity.Convert(value, f.FieldType)); return true; }
-            var p = m as PropertyInfo;
-            if (p != null && p.GetSetMethod(true) != null) { p.SetValue(inst, Unity.Convert(value, p.PropertyType), null); return true; }
-            return false;
+            else
+            {
+                if (!Target(r, out m, out inst, slots)) return false;
+                var f = m as FieldInfo;
+                var p = m as PropertyInfo;
+                if (f != null) f.SetValue(inst, Unity.Convert(value, f.FieldType));
+                else if (p != null && p.GetSetMethod(true) != null) p.SetValue(inst, Unity.Convert(value, p.PropertyType), null);
+                else return false;
+            }
+            Slot.Commit(slots);
+            return true;
         }
 
         // Calls a method with simple arguments (numbers, true or false, text). Says why when it cannot.
@@ -398,14 +487,24 @@ namespace Loathe.Bridge
             var ps = mi.GetParameters();
             if (ps.Length != n) throw new ArgumentException(mi.Name + " needs " + ps.Length + " value" + (ps.Length == 1 ? "" : "s"));
             object inst = null;
+            var slots = new List<Slot>();
             if (!mi.IsStatic)
             {
-                inst = Instance(t, r);
-                if (inst == null || !Matches(r, inst)) throw new InvalidOperationException("there is no live " + t.Name + " yet. Load into the game world first.");
+                inst = Instance(t, r, slots);
+                if (inst == null || !Matches(r, inst, slots)) throw new InvalidOperationException("there is no live " + t.Name + " yet. Load into the game world first.");
             }
             var conv = new object[n];
             for (int i = 0; i < n; i++) conv[i] = Unity.Convert(args[i], ps[i].ParameterType);
-            return Explorer.Describe(mi.Invoke(inst, conv));
+            return Explorer.Describe(Invoke(mi, inst, conv, slots));
+        }
+
+        // A method may change the struct it runs on. Store it back only if it did.
+        internal static object Invoke(MethodInfo mi, object inst, object[] args, List<Slot> slots)
+        {
+            var before = System.Runtime.CompilerServices.RuntimeHelpers.GetObjectValue(inst);
+            var result = mi.Invoke(inst, args);
+            if (inst != null && inst.GetType().IsValueType && !inst.Equals(before)) Slot.Commit(slots);
+            return result;
         }
 
         // The live object a member belongs to, for opening it in the Explorer.

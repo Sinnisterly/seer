@@ -25,8 +25,89 @@ class Regression
         return JsonSerializer.SerializeToElement(Explorer.Inspect(J.Obj("id", id)));
     }
 
+    // ---- values that live inside structs ----
+    public struct Inner { public int Armor; }
+    public struct Stats { public int Health; public Inner Inner; public void Heal() { Health = 100; } }
+    public class Holder
+    {
+        public Stats Field;
+        public Stats Property { get; set; }
+        public Stats Auto { get; }
+        public Stats Computed { get { return new Stats { Health = 1 }; } }
+        public System.Collections.Generic.List<Stats> List = new() { new Stats(), new Stats() };
+        public Stats[] Array = new Stats[2];
+        public System.Collections.Generic.Dictionary<string, Stats> Map = new() { { "a.b>\u96ea", new Stats() } };
+    }
+    public static Holder Box = new();
+    public static Stats Shared;
+
+    static System.Collections.Generic.Dictionary<string, object> Page(string id) =>
+        (System.Collections.Generic.Dictionary<string, object>)Explorer.Inspect(J.Obj("id", id));
+
+    static System.Collections.Generic.Dictionary<string, object> Row(string id, string name)
+    {
+        foreach (System.Collections.Generic.Dictionary<string, object> s in (System.Collections.Generic.List<object>)Page(id)["sections"])
+            foreach (System.Collections.Generic.Dictionary<string, object> m in (System.Collections.Generic.List<object>)s["members"])
+                if ((string)m["name"] == name || name == "#0" && (string)s["name"] == "Items") return m;
+        throw new Exception("No row " + name);
+    }
+
+    static string Open(string id, params string[] path)
+    {
+        foreach (var name in path) id = (string)Row(id, name)["link"];
+        return id;
+    }
+
+    static void Structs()
+    {
+        var statics = "t:" + typeof(Regression).AssemblyQualifiedName;
+        var box = Open(statics, "Box");
+        var routes = new (string[] path, Func<int> health, Func<int> armor)[] {
+            (new[] { "Field" }, () => Box.Field.Health, () => Box.Field.Inner.Armor),
+            (new[] { "Property" }, () => Box.Property.Health, () => Box.Property.Inner.Armor),
+            (new[] { "Auto" }, () => Box.Auto.Health, () => Box.Auto.Inner.Armor),
+            (new[] { "List", "[1]" }, () => Box.List[1].Health, () => Box.List[1].Inner.Armor),
+            (new[] { "Array", "[1]" }, () => Box.Array[1].Health, () => Box.Array[1].Inner.Armor),
+            (new[] { "Map", "#0" }, () => Box.Map["a.b>\u96ea"].Health, () => Box.Map["a.b>\u96ea"].Inner.Armor),
+        };
+        foreach (var route in routes)
+        {
+            var name = string.Join(" ", route.path);
+            var id = Open(box, route.path);
+            if (id != Open(box, route.path)) throw new Exception("Link id changed on refresh: " + name);
+            Explorer.Set(J.Obj("id", id, "member", "Health", "value", 7L));
+            if (route.health() != 7) throw new Exception("Explorer lost a struct write: " + name);
+            if ((int)Row(id, "Health")["value"] != 7) throw new Exception("Struct page is stale: " + name);
+            Explorer.Set(J.Obj("id", Open(id, "Inner"), "member", "Armor", "value", 8L));
+            if (route.armor() != 8 || route.health() != 7) throw new Exception("Nested struct write lost: " + name);
+            Explorer.Invoke(J.Obj("id", id, "member", "Heal"));
+            if (route.health() != 100) throw new Exception("Struct method result lost: " + name);
+
+            // The same value through a saved feature's path.
+            var segments = string.Join(".", route.path).Replace(".[", "[");
+            if (route.path[0] == "Map") foreach (var entry in Refs.Entries(Box.Map, 1)) segments = "Map" + entry.Key;
+            var target = J.Obj("ns", "", "class", "Regression+Stats", "field", "Health", "instance", "static:Regression::Box." + segments);
+            var owner = Refs.Owner(target);
+            if (owner == "" || owner != Refs.Owner(target)) throw new Exception("Unstable struct owner: " + name);
+            target["_seerOwner"] = owner;
+            if (!Refs.Write(target, 9) || route.health() != 9) throw new Exception("Feature lost a struct write: " + name);
+            Refs.Call(J.Obj("ns", "", "class", "Regression+Stats", "method", "Heal", "instance", target["instance"]), null);
+            if (route.health() != 100) throw new Exception("Feature call lost: " + name);
+        }
+        var shared = Open(statics, "Shared");
+        Explorer.Set(J.Obj("id", shared, "member", "Health", "value", 5L));
+        if (Shared.Health != 5 || shared != Open(statics, "Shared")) throw new Exception("Static struct write lost");
+        try
+        {
+            Explorer.Set(J.Obj("id", Open(box, "Computed"), "member", "Health", "value", 5L));
+            throw new Exception("A computed struct reported success");
+        }
+        catch (InvalidOperationException) { }
+    }
+
     static void Main()
     {
+        Structs();
         Check("\"field\":\"Health\",\"type\":\"Int32\"", "ok");
         Check("\"field\":\"Health\",\"type\":\"String\"", "broken");
         Check("\"field\":\"Healt\",\"type\":\"Int32\"", "healed");
