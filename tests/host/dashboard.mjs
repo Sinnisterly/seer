@@ -401,7 +401,9 @@ await withHost(async ({request, socket, url}) => {
   assert.ok(snapshots().at(-1) > newest, "The slow client never caught up");
   assert.ok(!slow.socket.destroyed && !slow.socket.readableEnded, "The slow client was dropped");
   assert.deepEqual(snapshots(), [...snapshots()].sort((a, b) => a - b));
-  assert.ok(snapshots().length < times.length / 2, `Old snapshots piled up: ${snapshots().length} of ${times.length}`);
+  // Windows buffers some old ones itself (over 1 MB on some versions). After those must come a jump to the newest.
+  const gaps = snapshots().map((t, i, all) => i ? t - all[i - 1] : 0);
+  assert.ok(Math.max(...gaps) > 2000, `Old snapshots piled up: ${snapshots().length} of ${times.length}, longest gap ${Math.max(...gaps)} ms`);
   slow.socket.destroy();
 });
 
