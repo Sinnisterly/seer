@@ -30,7 +30,7 @@ Features and saved files:
 Engines:
 
 - IL2CPP: dictionary and hash set lookups work in real games, objects are found again after the game replaces them, and skipped methods return a proper zero. Static reference fields can be written, and an object of the wrong type is refused.
-- Unreal: functions are called only on objects that are still alive.
+- Unreal: functions are called only on objects that are still alive. Setting `UObject.ProcessEvent` no longer turns off layout detection, and live objects list all their functions in games that link only the first one.
 - Godot: the scene tree is read once per node at any depth, and the in-game menu keeps decimals.
 - .NET bridge: changes to structs are written back to their owner, overloads are picked by parameter types, and vectors and colors are written the same way in every system language.
 
