@@ -809,8 +809,8 @@ public:
         return on_main([&]() -> json {
             void* k = find_class(ref);
             if (!k) throw std::runtime_error("class " + ref.value("class", "") + " not found");
-            void* m = method_for(ref, (int)list.size());
-            if (!m) throw std::runtime_error("method " + ref.value("method", "") + " not found");
+            void* m = method_for(ref, (int)list.size(), r.contains("binding"));
+            if (!m) throw std::runtime_error(no_method(ref));
             // Saved without arguments but the method takes one bool: a toggle passes it.
             while (list.size() < m_api.method_get_param_count(m)) list.push_back(true);
             uintptr_t o = is_static(m) ? 0 : instance_for(ref, k);
@@ -824,8 +824,11 @@ public:
         Operation lock(*this);
         if (!attach()) return false;
         json ref = expand(r);
-        void* m = method_for(ref, -1);
-        if (!m) return false;
+        void* m = method_for(ref, -1, r.contains("binding"));
+        if (!m) {
+            if (on) throw std::runtime_error(no_method(ref));
+            return false;
+        }
         uintptr_t code = ptr_at((uintptr_t)m);  // MethodInfo::methodPointer
         if (!code) return false;
         auto& patch = m_skips[code];
@@ -1938,7 +1941,28 @@ private:
         return nullptr;
     }
 
-    void* method_for(const json& ref, int argc)
+    // A hand made feature records params 0 without asking the game. When the name has one method, that is it.
+    void* only_method(void* k, const std::string& name)
+    {
+        for (void* c = k; c; c = m_api.class_get_parent(c)) {
+            std::vector<void*> hits;
+            for (void* m : methods_of(c))
+                if (safe(m_api.method_get_name(m)) == name && !(m_api.method_is_generic && m_api.method_is_generic(m))) hits.push_back(m);
+            if (!hits.empty()) return hits.size() == 1 ? hits[0] : nullptr;
+        }
+        return nullptr;
+    }
+
+    static std::string no_method(const json& ref)
+    {
+        std::string out = "method " + ref.value("method", "");
+        if (ref.contains("signature")) out += " with the saved signature";
+        else if (ref.contains("params")) out += " with " + std::to_string(ref.value("params", 0)) + " argument(s)";
+        return out + " not found. If the game changed it, pick it again in the Explorer";
+    }
+
+    // bound: the ref came from mod_offsets.json, which is taken at its word.
+    void* method_for(const json& ref, int argc, bool bound)
     {
         void* k = find_class(ref);
         if (!k) return nullptr;
@@ -1947,6 +1971,7 @@ private:
         if (ref.contains("signature")) return find_method(k, name, -1, ref["signature"]);
         if (ref.contains("params")) {
             if (void* m = find_method(k, name, ref.value("params", 0))) return m;
+            return !bound && ref.value("params", 0) == 0 ? only_method(k, name) : nullptr;
         }
         if (argc >= 0)
             if (void* m = find_method(k, name, argc)) return m;

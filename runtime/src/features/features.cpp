@@ -252,8 +252,12 @@ bool do_patch(State& s, bool on, std::string& why)
     const json& ref = ref_of(s);
     if (auto* e = engine_of(ref)) {
         // Managed "patch" skips the method (Harmony prefix returning false).
-        if (e->skip_method(ref, on)) return true;
-        why = "the engine could not patch this method";
+        try {
+            if (e->skip_method(ref, on)) return true;
+            why = "the engine could not patch this method";
+        } catch (const std::exception& ex) {
+            why = ex.what();
+        }
         return false;
     }
     if (on) {

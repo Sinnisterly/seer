@@ -1,4 +1,4 @@
-// What mod_offsets.json bindings  may touch, against the fake IL2CPP game.
+// What mod_offsets.json bindings and method refs may touch, against the fake IL2CPP game.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -12,6 +12,7 @@ for (const path of [host, assembly, dll]) copyFileSync(path, join(dir, basename(
 const player = {ns: "Game", class: "Player"};
 writeFileSync(join(dir, "mod_offsets.json"), JSON.stringify({unity: {
   "Player.Health": {...player, field: "helth"},
+  "Player.AddGold": {...player, method: "AddGold", params: 2},
   "Player.GodMode": {...player, method: "GetGodMode", params: 1},
 }}));
 
@@ -73,6 +74,17 @@ try {
     assert.match((await view(freeze.id)).reason, /needs your approval/);
     assert.equal(await value("health"), 100);
 
+    // Stated params name one overload.
+    await refused("ref.call", {ref: ref({method: "AddGold", params: 2}), args: [5]}, /2 argument/);
+    await refused("ref.call", {ref: {engine: "unity", binding: "Player.AddGold"}, args: [5]});
+    assert.equal(await value("gold"), 50);
+    await refused("ref.call", {ref: ref({method: "Heal", params: 0})}, /Heal/);
+    // A custom feature records params 0 without asking the game.
+    await request("ref.call", {ref: ref({method: "SetGodMode", params: 0}), args: [true]});
+    assert.equal(await value("godMode"), true);
+    await request("ref.call", {ref: ref({method: "AddGold"}), args: [5]});
+    assert.equal(await value("gold"), 55);
+
     await request("targets.approve", {name: "Player.Health", index: 0, rva: ""});
     await request("features.toggle", {id: freeze.id, on: true});
     for (let i = 0; i < 40 && await value("health") !== 55; i++) await new Promise(r => setTimeout(r, 50));
@@ -87,7 +99,7 @@ try {
     assert.equal(saved.status, "ok", "The approval did not survive a restart");
     assert.equal((await request("ref.write", {ref: health, value: 42})).value, 42);
   });
-  console.log("Binding checks passed.");
+  console.log("Bindings, overload, shared code and constant checks passed.");
 } finally {
   rmSync(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
 }
