@@ -1,5 +1,8 @@
 // RenderGame.exe: a fake game that draws with DirectX 9, 11, 12 or OpenGL, to test
-// the in-game overlay. Usage: RenderGame.exe dx9|dx11|dx12|gl <seconds>
+// the in-game overlay. Usage: RenderGame.exe dx9|dx11|dx12|gl <seconds> [recreate]
+// With "recreate", halfway through it drops its swap chain (DirectX 9: its device) and
+// makes a new one on the same window, as games do on settings changes. Exit code 2
+// means that failed. The overlay is drawing again when seer.log says so a second time.
 #define WIDL_EXPLICIT_AGGREGATE_RETURNS
 #include <windows.h>
 #include <d3d11.h>
@@ -21,6 +24,7 @@ struct Dx12
 {
     ID3D12Device* dev = nullptr;
     ID3D12CommandQueue* queue = nullptr;
+    IDXGIFactory2* factory = nullptr;
     IDXGISwapChain3* sc = nullptr;
     ID3D12DescriptorHeap* heap = nullptr;
     ID3D12Resource* back[2] = {};
@@ -39,6 +43,26 @@ struct Dx12
         if (FAILED(dev->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), (void**)&queue))) return false;
         IDXGIFactory2* f = nullptr;
         if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory2), (void**)&f))) return false;
+        factory = f;
+        D3D12_DESCRIPTOR_HEAP_DESC hd{};
+        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        hd.NumDescriptors = 2;
+        dev->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), (void**)&heap);
+        step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        if (!make_chain(wnd)) return false;
+        dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void**)&alloc);
+        dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc, nullptr, __uuidof(ID3D12GraphicsCommandList), (void**)&list);
+        list->Close();
+        dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&fence);
+        event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        return sc && list && fence;
+    }
+
+    bool make_chain(HWND wnd)
+    {
+        for (auto*& b : back)
+            if (b) { b->Release(); b = nullptr; }
+        if (sc) { sc->Release(); sc = nullptr; }
         DXGI_SWAP_CHAIN_DESC1 d{};
         d.BufferCount = 2;
         d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -46,25 +70,16 @@ struct Dx12
         d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         d.SampleDesc.Count = 1;
         IDXGISwapChain1* sc1 = nullptr;
-        if (FAILED(f->CreateSwapChainForHwnd(queue, wnd, &d, nullptr, nullptr, &sc1))) return false;
+        if (FAILED(factory->CreateSwapChainForHwnd(queue, wnd, &d, nullptr, nullptr, &sc1))) return false;
         sc1->QueryInterface(__uuidof(IDXGISwapChain3), (void**)&sc);
-        D3D12_DESCRIPTOR_HEAP_DESC hd{};
-        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-        hd.NumDescriptors = 2;
-        dev->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), (void**)&heap);
-        step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        sc1->Release();
         for (UINT i = 0; i < 2; i++) {
             sc->GetBuffer(i, __uuidof(ID3D12Resource), (void**)&back[i]);
             D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
             h.ptr += i * step;
             dev->CreateRenderTargetView(back[i], nullptr, h);
         }
-        dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void**)&alloc);
-        dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc, nullptr, __uuidof(ID3D12GraphicsCommandList), (void**)&list);
-        list->Close();
-        dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&fence);
-        event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        return sc && list && fence;
+        return sc != nullptr;
     }
 
     void barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
@@ -106,6 +121,7 @@ int main(int argc, char** argv)
     const char* mode = argc > 1 ? argv[1] : "dx11";
     bool gl = strcmp(mode, "gl") == 0, dx9 = strcmp(mode, "dx9") == 0, dx12 = strcmp(mode, "dx12") == 0;
     int seconds = argc > 2 ? atoi(argv[2]) : 20;
+    bool recreate = argc > 3 && strcmp(argv[3], "recreate") == 0;
     DWORD h = 0;
     GetFileVersionInfoSizeW(L"kernel32.dll", &h);  // loads version.dll like a real game
     WNDCLASSW wc{};
@@ -123,9 +139,37 @@ int main(int argc, char** argv)
     HDC dc = GetDC(wnd);
     IDirect3DDevice9* d9 = nullptr;
     Dx12 d12;
+    if (recreate) Sleep(1500);  // let the overlay watch DXGI before the first swap chain
+
+    // A flip model chain, which Windows refuses while the old one on the window is still held.
+    auto recreate11 = [&] {
+        IDXGIFactory2* f = nullptr;
+        if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory2), (void**)&f))) return false;
+        if (rtv) { rtv->Release(); rtv = nullptr; }
+        if (sc) { sc->Release(); sc = nullptr; }
+        ctx->ClearState();
+        ctx->Flush();
+        DXGI_SWAP_CHAIN_DESC d{};
+        d.BufferCount = 2;
+        d.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        d.OutputWindow = wnd;
+        d.SampleDesc.Count = 1;
+        d.Windowed = TRUE;
+        d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        const HRESULT hr = f->CreateSwapChain(dev, &d, &sc);
+        f->Release();
+        if (FAILED(hr)) { printf("swap chain not recreated: 0x%08lX\n", hr); return false; }
+        ID3D11Texture2D* back = nullptr;
+        sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back);
+        dev->CreateRenderTargetView(back, nullptr, &rtv);
+        back->Release();
+        return true;
+    };
+    IDirect3D9* d3d = nullptr;
+    D3DPRESENT_PARAMETERS pp{};
     if (dx9) {
-        IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION);
-        D3DPRESENT_PARAMETERS pp{};
+        d3d = Direct3DCreate9(D3D_SDK_VERSION);
         pp.Windowed = TRUE;
         pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
         pp.BackBufferFormat = D3DFMT_UNKNOWN;
@@ -159,6 +203,7 @@ int main(int argc, char** argv)
         sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back);
         dev->CreateRenderTargetView(back, nullptr, &rtv);
         back->Release();
+        if (recreate && !recreate11()) return 2;  // start on a flip model chain
     }
     using GlClear = void(WINAPI*)(unsigned);
     using GlColor = void(WINAPI*)(float, float, float, float);
@@ -166,8 +211,18 @@ int main(int argc, char** argv)
     auto clear = ogl ? (GlClear)GetProcAddress(ogl, "glClear") : nullptr;
     auto color = ogl ? (GlColor)GetProcAddress(ogl, "glClearColor") : nullptr;
     ULONGLONG end = GetTickCount64() + seconds * 1000ull;
+    ULONGLONG change = recreate ? GetTickCount64() + seconds * 500ull : ~0ull;
     MSG msg;
     while (GetTickCount64() < end) {
+        if (GetTickCount64() >= change) {
+            change = ~0ull;
+            if (dx12) {
+                if (!d12.make_chain(wnd)) { printf("swap chain not recreated\n"); return 2; }
+            } else if (dx9) {
+                d9->Release();
+                if (FAILED(d3d->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, wnd, D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &d9))) return 2;
+            } else if (!gl && !recreate11()) return 2;
+        }
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);

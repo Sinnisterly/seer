@@ -94,7 +94,10 @@ WNDPROC g_wndproc = nullptr;
 ID3D11Device* g_dev = nullptr;
 ID3D11DeviceContext* g_ctx = nullptr;
 ID3D11RenderTargetView* g_rtv = nullptr;
+IDirect3DDevice9* g_dev9 = nullptr;
 bool g_inited = false;
+// Drawing and letting go of a swap chain can come from different game threads.
+std::recursive_mutex g_draw_mutex;
 
 // What to draw, refreshed from the menu module a few times a second (not every frame).
 struct Frame
@@ -337,6 +340,28 @@ bool init_common(HWND hwnd)
     return g_wndproc != nullptr;
 }
 
+// ImGui and the window hook outlive swap chains and devices. They are only made again
+// for a new window, after the old one is gone.
+bool attach_window(HWND hwnd)
+{
+    if (g_wndproc && hwnd == g_hwnd) return true;
+    if (g_wndproc) {
+        ImGui_ImplWin32_Shutdown();
+        ImGui::DestroyContext();
+        g_wndproc = nullptr;
+    }
+    return init_common(hwnd) && ImGui_ImplWin32_Init(hwnd);
+}
+
+// True while another window still has the overlay.
+bool taken(HWND w) { return g_wndproc && w != g_hwnd && IsWindow(g_hwnd); }
+
+HWND window_of(IDXGISwapChain* sc)
+{
+    DXGI_SWAP_CHAIN_DESC d{};
+    return SUCCEEDED(sc->GetDesc(&d)) ? d.OutputWindow : nullptr;
+}
+
 void begin_frame()
 {
     auto& io = ImGui::GetIO();
@@ -470,7 +495,7 @@ bool init_dx12(IDXGISwapChain* sc, ID3D12Device* dev)
     g12.event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     DXGI_SWAP_CHAIN_DESC d{};
     sc->GetDesc(&d);
-    if (!g12.event || !init_common(d.OutputWindow) || !ImGui_ImplWin32_Init(d.OutputWindow)) return false;
+    if (!g12.event || !attach_window(d.OutputWindow)) return false;
     if (!make_buffers12()) return false;
     ID3D12CommandAllocator* a = g12.alloc[0];
     if (FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, a, nullptr, __uuidof(ID3D12GraphicsCommandList), reinterpret_cast<void**>(&g12.list)))) return false;
@@ -529,7 +554,7 @@ void init_dxgi(IDXGISwapChain* sc)
         g_dev->GetImmediateContext(&g_ctx);
         DXGI_SWAP_CHAIN_DESC d{};
         sc->GetDesc(&d);
-        if (!init_common(d.OutputWindow) || !ImGui_ImplWin32_Init(d.OutputWindow) || !ImGui_ImplDX11_Init(g_dev, g_ctx)) {
+        if (!attach_window(d.OutputWindow) || !ImGui_ImplDX11_Init(g_dev, g_ctx)) {
             g_broken = true;
             log::warn("Overlay", "Could not set up ImGui on DirectX 11");
             return;
@@ -560,19 +585,69 @@ void init_dxgi(IDXGISwapChain* sc)
     log::info("Overlay", "Drawing on DirectX 12");
 }
 
+// Lets go of everything belonging to the swap chain or device; the next frame sets it
+// up again. Called with g_draw_mutex held.
+template <class T> void drop(T*& p)
+{
+    if (p) p->Release();
+    p = nullptr;
+}
+
+void release_renderer()
+{
+    if (g_backend == DX11) {
+        ImGui_ImplDX11_Shutdown();
+        drop(g_rtv);
+        drop(g_ctx);
+        drop(g_dev);
+    } else if (g_backend == DX12) {
+        wait_gpu12(1000);
+        if (g12.imgui) ImGui_ImplDX12_Shutdown();
+        release_buffers12();
+        for (auto*& a : g12.alloc) drop(a);
+        drop(g12.list);
+        drop(g12.fence);
+        drop(g12.rtv_heap);
+        drop(g12.srv_heap);
+        drop(g12.sc3);
+        drop(g12.queue);
+        drop(g12.dev);
+        if (g12.event) CloseHandle(g12.event);
+        g12 = {};
+    } else if (g_backend == DX9) {
+        ImGui_ImplDX9_Shutdown();
+        g_dev9 = nullptr;
+    } else {
+        return;
+    }
+    g_inited = false;
+    g_backend = NONE;
+}
+
+// Windows refuses a new swap chain on a window while anything of the old one is held.
+void before_swap_chain(HWND w)
+{
+    std::lock_guard lock(g_draw_mutex);
+    if (g_broken || (g_backend != DX11 && g_backend != DX12) || taken(w)) return;
+    auto g = guarded([&] { release_renderer(); });
+    if (!g.ok) crashed(g);
+}
+
 void on_present(IDXGISwapChain* sc)
 {
+    std::lock_guard lock(g_draw_mutex);
     int b = g_backend;
     if (g_broken || t_in_present || (b != NONE && b != DX11 && b != DX12)) return;
     t_in_present = true;
     auto g = guarded([&] {
         refresh();
         if (!g_inited) {
-            if (!anything_to_draw()) return;
+            if (!anything_to_draw() || taken(window_of(sc))) return;
             init_dxgi(sc);
             if (!g_inited) return;
         }
-        if (!anything_to_draw()) return;
+        // A second window's swap chain must not be handed this one's views.
+        if (!anything_to_draw() || window_of(sc) != g_hwnd) return;
         if (g_backend == DX12) {
             draw_dx12(sc);
             return;
@@ -616,6 +691,7 @@ HRESULT STDMETHODCALLTYPE present1_12(IDXGISwapChain1* sc, UINT sync, UINT flags
 // Back buffers must be let go of before the game can resize them.
 void before_resize(IDXGISwapChain* sc)
 {
+    std::lock_guard lock(g_draw_mutex);
     if (g_rtv) {
         g_rtv->Release();
         g_rtv = nullptr;
@@ -737,6 +813,7 @@ ID3D12CommandQueue* queue_for(IDXGISwapChain* sc)
 
 HRESULT STDMETHODCALLTYPE make_sc(IDXGIFactory* f, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* d, IDXGISwapChain** out)
 {
+    if (d) before_swap_chain(d->OutputWindow);
     HRESULT hr = o_make_sc(f, dev, d, out);
     if (SUCCEEDED(hr) && out && !g_broken) guarded([&] {
             adopt(*out);
@@ -748,6 +825,7 @@ HRESULT STDMETHODCALLTYPE make_sc(IDXGIFactory* f, IUnknown* dev, DXGI_SWAP_CHAI
 HRESULT STDMETHODCALLTYPE make_sc_hwnd(IDXGIFactory2* f, IUnknown* dev, HWND w, const DXGI_SWAP_CHAIN_DESC1* d, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fs,
                                        IDXGIOutput* o, IDXGISwapChain1** out)
 {
+    before_swap_chain(w);
     HRESULT hr = o_make_sc_hwnd(f, dev, w, d, fs, o, out);
     if (SUCCEEDED(hr) && out && !g_broken) guarded([&] {
             adopt(*out);
@@ -758,7 +836,6 @@ HRESULT STDMETHODCALLTYPE make_sc_hwnd(IDXGIFactory2* f, IUnknown* dev, HWND w, 
 
 // ---- DirectX 9 ---------------------------------------------------------------------
 
-IDirect3DDevice9* g_dev9 = nullptr;
 
 HWND window9(IDirect3DDevice9* d)
 {
@@ -791,12 +868,16 @@ HRESULT STDMETHODCALLTYPE end_scene(IDirect3DDevice9* d)
 {
     int b = g_backend;
     if (g_broken || (b != NONE && b != DX9)) return o_end_scene(d);
+    std::lock_guard lock(g_draw_mutex);
     auto g = guarded([&] {
         refresh();
+        // The game made a new device for the same window: move over to it.
+        if (g_backend == DX9 && d != g_dev9 && !taken(window9(d)) && on_back_buffer(d)) release_renderer();
         if (!g_inited) {
             if (!anything_to_draw()) return;
             HWND w = window9(d);
-            if (!w || !init_common(w) || !ImGui_ImplWin32_Init(w) || !ImGui_ImplDX9_Init(d)) {
+            if (taken(w)) return;
+            if (!w || !attach_window(w) || !ImGui_ImplDX9_Init(d)) {
                 g_broken = true;
                 log::warn("Overlay", "Could not set up ImGui on DirectX 9");
                 return;
@@ -820,6 +901,7 @@ HRESULT STDMETHODCALLTYPE end_scene(IDirect3DDevice9* d)
 HRESULT STDMETHODCALLTYPE reset9(IDirect3DDevice9* d, D3DPRESENT_PARAMETERS* pp)
 {
     // DirectX 9 drops video memory on reset. ImGui makes its textures again on the next frame.
+    std::lock_guard lock(g_draw_mutex);
     if (g_backend == DX9 && d == g_dev9) {
         auto g = guarded([&] { ImGui_ImplDX9_InvalidateDeviceObjects(); });
         if (!g.ok) crashed(g);
