@@ -18,4 +18,4 @@ Known limits:
 - Dashboard links contain a session key. Use the dashboard hotkey and keep links, screenshots and browser history private. Older logs may contain keys. Stop the game before sharing diagnostics and redact private details.
 - Local software with access to the game process may read the key.
 
-Found a problem? Open an issue on GitHub. For something serious, contact the author privately first.
+Found a security problem? Report it privately, as [SECURITY.md](../SECURITY.md) describes. Open an issue for anything else.
