@@ -21,7 +21,7 @@ By loathe. GPL-3.0.
 
 ## Quick start
 
-Needs CMake 3.25+, Ninja, MinGW-w64 (or Visual Studio 2022), and Node 20.19 or 22.12+ for the first dashboard build.
+Needs CMake 3.25+, Ninja, MinGW-w64 (or Visual Studio 2022 or later), and Node 20.19 or 22.12+ for the first dashboard build.
 
 ```sh
 npm ci --prefix dashboard
@@ -79,7 +79,7 @@ npm run build && npm run mock   # Node mock server, same protocol as the DLL
 
 By loathe. [github.com/Sinnisterly](https://github.com/Sinnisterly) and [ko-fi.com/loathed](https://ko-fi.com/loathed).
 
-Uses MinHook (BSD-2), SafetyHook (Boost 1.0), Zydis (MIT), Harmony (MIT), nlohmann/json (MIT), React (MIT) and TanStack Virtual (MIT).
+Uses MinHook (BSD-2), SafetyHook (Boost 1.0), Zydis (MIT), Harmony (MIT), Dear ImGui (MIT), nlohmann/json (MIT), React (MIT) and TanStack Virtual (MIT). Their license texts are in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md).
 
 This is an unofficial tool and is not affiliated with any game or publisher. Use it on games you own, offline or where mods are allowed.
 

@@ -14,6 +14,7 @@ const libs = [
   { name: "SafetyHook", license: "Boost 1.0", url: "https://github.com/cursey/safetyhook", note: "Optional hook backend" },
   { name: "Zydis", license: "MIT", url: "https://github.com/zyantific/zydis", note: "Disassembly and xref analysis" },
   { name: "Harmony", license: "MIT", url: "https://github.com/pardeike/Harmony", note: "Managed method patches (Unity Mono)" },
+  { name: "Dear ImGui", license: "MIT", url: "https://github.com/ocornut/imgui", note: "The in-game menu" },
   { name: "nlohmann/json", license: "MIT", url: "https://github.com/nlohmann/json", note: "JSON in the runtime" },
   { name: "React", license: "MIT", url: "https://github.com/facebook/react", note: "This dashboard" },
   { name: "TanStack Virtual", license: "MIT", url: "https://github.com/TanStack/virtual", note: "Large trees and logs" },
