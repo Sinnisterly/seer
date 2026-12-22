@@ -108,16 +108,20 @@ export function MenuPreview({ title, hotkey, accent, width, tabs, onAct, onClose
   );
 }
 
+// Unsaved edits, kept while another section is open. The page unmounts this one.
+const drafts = new WeakMap<object, { layout: MenuLayout; tabs: ETab[]; tab: number }>();
+
 export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
   const { t } = useStore();
   const toast = useToast();
-  const [layout, setLayout] = useState<MenuLayout | null>(null);
-  const [tabs, setTabs] = useState<ETab[]>([]);
-  const [tab, setTab] = useState(0);
+  const [draft] = useState(() => drafts.get(t));
+  const [layout, setLayout] = useState<MenuLayout | null>(draft?.layout ?? null);
+  const [tabs, setTabs] = useState<ETab[]>(draft?.tabs ?? []);
+  const [tab, setTab] = useState(draft?.tab ?? 0);
   const [status, setStatus] = useState<MenuStatus | null>(null);
   const [hint, setHint] = useState<Hint | null>(null);
   const [feats, setFeats] = useState<FeatureView[]>([]);
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirty] = useState(!!draft);
   const [exporting, setExporting] = useState(false);
   const [announce, setAnnounce] = useState("");
   const refocus = useRef<string | null>(null);
@@ -126,9 +130,13 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
   const loadFeats = useCallback(() => t.request<{ features: FeatureView[] }>("features.list").then((r) => setFeats(r.features)).catch(() => {}), [t]);
   const loadStatus = useCallback(() => t.request<{ status: MenuStatus; hint: Hint }>("menu.status").then((r) => { setStatus(r.status); setHint(r.hint); }).catch(() => {}), [t]);
   useEffect(() => {
-    t.request<{ layout: MenuLayout; status: MenuStatus; hint: Hint }>("menu.get").then((r) => { setLayout(r.layout); setTabs(withKeys(r.layout)); setStatus(r.status); setHint(r.hint); }).catch(() => {});
+    t.request<{ layout: MenuLayout; status: MenuStatus; hint: Hint }>("menu.get").then((r) => { if (!draft) { setLayout(r.layout); setTabs(withKeys(r.layout)); } setStatus(r.status); setHint(r.hint); }).catch(() => {});
     loadFeats();
-  }, [t, loadFeats]);
+  }, [t, draft, loadFeats]);
+  useEffect(() => {
+    if (dirty && layout) drafts.set(t, { layout, tabs, tab });
+    else drafts.delete(t);
+  }, [t, dirty, layout, tabs, tab]);
   useEvent("features", loadFeats);
   useEvent("menu", loadStatus);
   useEffect(() => { const id = setInterval(loadStatus, 3000); return () => clearInterval(id); }, [loadStatus]);
