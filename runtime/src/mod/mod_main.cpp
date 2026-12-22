@@ -132,17 +132,24 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved)
         register_games();
         auto& m = loathe::detail::mod();
         // An exported menu only runs in the game it was made for.
-        if (loathe::detail::load_pack(module)) {
+        const auto pack = loathe::detail::load_pack(module);
+        // A damaged export must not turn into the full build in a player's game.
+        if (pack == loathe::detail::Pack::Damaged) return TRUE;
+        if (pack == loathe::detail::Pack::Loaded) {
             const auto& g = m.pack["game"];
+            // value() throws on a wrong type, and nothing here can catch it.
+            const auto text = [](const loathe::json& o, const char* key, const char* other) {
+                return o.is_object() && o.contains(key) && o[key].is_string() ? o[key].get<std::string>() : std::string(other);
+            };
             std::vector<std::string> exes;
             if (g.contains("exes") && g["exes"].is_array())
                 for (auto& e : g["exes"])
                     if (e.is_string()) exes.push_back(e.get<std::string>());
-            m.games = { { g.value("id", "game"), g.value("display", "Game"), g.value("engine", "detect"), exes } };
+            m.games = { { text(g, "id", "game"), text(g, "display", "Game"), text(g, "engine", "detect"), exes } };
             m.dashboard = false;
             m.universal = false;
             const auto& menu = m.pack.contains("menu") ? m.pack["menu"] : loathe::json();
-            m.mod_name = menu.is_object() ? menu.value("title", std::string("Mod menu")) : std::string("Mod menu");
+            m.mod_name = text(menu, "title", "Mod menu");
         }
         m.game = pick_game();
         // Unknown exe (launcher, crash reporter): just forward the exports.

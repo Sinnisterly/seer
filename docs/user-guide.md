@@ -218,7 +218,7 @@ Everything you saved from the Explorer, Discover or Find a value. **Add custom**
 | toggle | On / off. On writes the on value (or calls a method with `true`), off writes the off value (or calls it with `false`). **Keep it on** writes the on value again every 50 ms |
 | freeze | Keeps writing a value |
 | set | Writes a value once (a button) |
-| scale | Multiplies the value, puts the original back when turned off |
+| scale | Multiplies the value. Turning it off puts back the last value the game set. Use it for stats such as speed or damage, not for amounts that go up and down such as health or money |
 | clamp | Keeps a value between min and max |
 | patch | Writes bytes, puts the original back when turned off |
 | call | Calls a function or method (a button) |

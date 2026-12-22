@@ -54,31 +54,32 @@ uint64_t split(const std::string& bytes, std::string* pack)
 }
 
 // Called from DllMain: kernel32 file reads only, no LoadLibrary.
-bool load_pack(void* self)
+Pack load_pack(void* self)
 {
     std::wstring path = module_file(static_cast<HMODULE>(self));
-    if (path.empty()) return false;
+    if (path.empty()) return Pack::None;
     HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return false;
-    bool ok = false;
+    if (f == INVALID_HANDLE_VALUE) return Pack::None;
+    Pack found = Pack::None;
     LARGE_INTEGER size{};
     char tail[16];
     if (GetFileSizeEx(f, &size) && size.QuadPart >= 16 && read_at(f, size.QuadPart - 16, tail, 16) && std::memcmp(tail + 8, kMagic, 8) == 0) {
+        found = Pack::Damaged;
         uint64_t len = 0;
         std::memcpy(&len, tail, 8);
         if (len > 0 && len <= kMaxPack && len <= (uint64_t)size.QuadPart - 16) {
             std::string text(len, '\0');
             if (read_at(f, size.QuadPart - 16 - len, text.data(), (DWORD)len)) {
                 json p = json::parse(text, nullptr, false);
-                if (p.is_object() && p.value("format", 0) == 1 && p.contains("game") && p["game"].is_object()) {
+                if (p.is_object() && p.contains("format") && p["format"] == 1 && p.contains("game") && p["game"].is_object()) {
                     mod().pack = std::move(p);
-                    ok = true;
+                    found = Pack::Loaded;
                 }
             }
         }
     }
     CloseHandle(f);
-    return ok;
+    return found;
 }
 
 bool player() { return mod().pack.is_object(); }

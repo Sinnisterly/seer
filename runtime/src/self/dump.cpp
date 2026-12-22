@@ -117,6 +117,7 @@ std::vector<RttiClass> rtti_classes(const Image& img)
     std::vector<RttiClass> out;
     std::map<uintptr_t, std::string> cols;  // COL address -> class name
     for (auto& r : img.data()) {
+        if (!mem::readable(r.begin, r.end - r.begin)) continue;
         for (uintptr_t a = r.begin; a + 24 <= r.end; a += 4) {
             auto* p = reinterpret_cast<const uint32_t*>(a);
 #if defined(_WIN64)
@@ -126,7 +127,7 @@ std::vector<RttiClass> rtti_classes(const Image& img)
             if (p[0] != 0) continue;
             uintptr_t td = p[3];
 #endif
-            if (!img.contains(td)) continue;
+            if (!img.contains(td) || !mem::readable(td, 2 * sizeof(void*) + 8)) continue;
             const char* name = reinterpret_cast<const char*>(td + 2 * sizeof(void*));
             if (!img.contains((uintptr_t)name + 8) || strncmp(name, ".?A", 3) != 0) continue;
             cols[a] = undecorate(name);
@@ -134,6 +135,7 @@ std::vector<RttiClass> rtti_classes(const Image& img)
     }
     if (cols.empty()) return out;
     for (auto& r : img.data()) {
+        if (!mem::readable(r.begin, r.end - r.begin)) continue;
         for (uintptr_t a = r.begin; a + 2 * sizeof(void*) <= r.end; a += sizeof(void*)) {
             uintptr_t v = *reinterpret_cast<const uintptr_t*>(a);
             auto it = cols.find(v);
@@ -215,6 +217,7 @@ void native_dump(const fs::path& dir, json& files, json& notes)
     std::vector<std::pair<uintptr_t, std::string>> keyword_hits;
     static const char* kKeys[] = { "health", "player", "ammo", "damage", "stamina", "money", "inventory", "weapon", "speed", "god" };
     for (auto& r : img->data()) {
+        if (!mem::readable(r.begin, r.end - r.begin)) continue;
         std::string cur;
         uintptr_t start = 0;
         for (uintptr_t a = r.begin; a < r.end && n_str < 200000; a++) {

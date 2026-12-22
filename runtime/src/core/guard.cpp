@@ -1,6 +1,7 @@
 #include "loathe/guard.hpp"
 
 #include <windows.h>
+#include <malloc.h>
 
 #include <format>
 
@@ -51,6 +52,8 @@ GuardResult guarded(void (*fn)(void*), void* ctx)
         r.ok = false;
         r.code = code;
     }
+    // Puts the guard page back, or the next overflow ends the game. Not allowed inside the handler.
+    if (r.code == EXCEPTION_STACK_OVERFLOW) _resetstkoflw();
     return r;
 }
 
@@ -107,6 +110,7 @@ GuardResult guarded(void (*fn)(void*), void* ctx)
     t_frame = &f;
     if (__builtin_setjmp(f.jb) == 0) fn(ctx);
     t_frame = f.prev;
+    if (r.code == EXCEPTION_STACK_OVERFLOW) _resetstkoflw();
     return r;
 }
 

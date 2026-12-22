@@ -49,6 +49,9 @@ if(WIN32 AND NOT CMAKE_CROSSCOMPILING AND LOATHE_PROXY STREQUAL "version")
     add_test(NAME seer.native COMMAND ${CMAKE_COMMAND}
       "-DHOST=$<TARGET_FILE:loathe_test_host>" "-DDLL=$<TARGET_FILE:seer>"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/smoke.cmake")
+    add_test(NAME seer.damaged_export COMMAND ${CMAKE_COMMAND}
+      "-DHOST=$<TARGET_FILE:loathe_test_host>" "-DDLL=$<TARGET_FILE:seer>" -DDAMAGED=1
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/smoke.cmake")
   endif()
   if(LOATHE_ANY_GAME)
     add_test(NAME seer.delayed_unity COMMAND ${CMAKE_COMMAND}
@@ -90,6 +93,25 @@ target_link_libraries(seer_sdk_test PRIVATE nlohmann_json::nlohmann_json)
 target_compile_features(seer_sdk_test PRIVATE cxx_std_20)
 if(NOT CMAKE_CROSSCOMPILING)
   add_test(NAME seer.unreal_sdk COMMAND seer_sdk_test)
+endif()
+
+# Repair decisions on hand-written code. The fixtures use MSVC sections.
+if(MSVC AND NOT CMAKE_CROSSCOMPILING)
+  add_executable(seer_repair_test repair.cpp)
+  target_link_libraries(seer_repair_test PRIVATE loathe_runtime)
+  add_test(NAME seer.repair COMMAND seer_repair_test)
+endif()
+
+if(MSVC AND NOT CMAKE_CROSSCOMPILING)
+  add_executable(seer_unreachable_test unreachable.cpp)
+  target_link_libraries(seer_unreachable_test PRIVATE loathe_runtime)
+  add_test(NAME seer.unreachable COMMAND seer_unreachable_test)
+endif()
+
+if(MSVC AND NOT CMAKE_CROSSCOMPILING)
+  add_executable(seer_overflow_test overflow.cpp)
+  target_link_libraries(seer_overflow_test PRIVATE loathe_runtime)
+  add_test(NAME seer.overflow COMMAND seer_overflow_test)
 endif()
 
 # Builds a separate project that includes Seer the documented way.

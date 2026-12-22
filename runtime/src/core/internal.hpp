@@ -33,7 +33,8 @@ void set_emitter(std::function<void(const std::string&, const json&)> fn);
 
 // Exported menus (pack.cpp). A DLL with a pack runs in player mode: no dashboard,
 // menu, features and offsets come from the pack.
-bool load_pack(void* self);                  // DllMain only
+enum class Pack { None, Loaded, Damaged };   // Damaged: the export marker is there, the pack is not readable
+Pack load_pack(void* self);                  // DllMain only
 bool player();
 const json& pack_section(const char* name);  // "menu", "features", "offsets", "game"; null when missing
 std::string credit();                        // "Made with Seer" in player mode, else empty
