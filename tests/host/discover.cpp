@@ -40,7 +40,7 @@ int main()
     expect(method("SetGodMode", "void", { "Boolean on" }), true);
     expect(method("DebugDraw", "void", { "Boolean on" }), true);  // a switch
     for (auto* n : { "DebugLog", "DebugBreak", "DebugDraw", "DisplayDebug", "DebugPrintInfo" }) expect(method(n, "void"), false);
-    for (auto* n : { "IsGodMode", "CanFly", "HasCheat", "GetDebugDrawWind", "get_IsFlyCheat", "is_god" }) expect(method(n, "Boolean"), false);
+    for (auto* n : { "IsGodMode", "CanFly", "HasCheat", "GetDebugDrawState", "get_IsFlyCheat", "is_god" }) expect(method(n, "Boolean"), false);
     expect(method("CanFly", "void"), true);  // returns nothing, so it does something
 
     if (!failed) std::printf("discover name rules passed\n");
