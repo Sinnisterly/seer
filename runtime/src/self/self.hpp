@@ -49,6 +49,7 @@ struct OverlayApi
     void (*uninstall)();
     const char* (*active_api)();         // "DirectX 11", "OpenGL" and so on once it has drawn a frame, else ""
     void (*early)();                     // at start up: watches DXGI make swap chains, before the game makes one
+    bool (*vulkan_failed)();             // it can not draw in this Vulkan game
 };
 void overlay_early();
 void register_overlay(const OverlayApi* api);

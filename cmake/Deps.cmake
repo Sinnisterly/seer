@@ -57,7 +57,17 @@ else()
   endif()
 endif()
 
-# Dear ImGui for the standalone in-game menu (DX9, DX11, DX12 and OpenGL). The DX11 and DX12
+# Header files only, for the Vulkan overlay. vulkan-1.dll comes with the graphics driver.
+FetchContent_Declare(vulkan_headers
+  GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
+  GIT_TAG b379292b2ab6df5771ba9870d53cf8b2c9295daf  # vulkan-sdk-1.3.290.0
+  )
+FetchContent_GetProperties(vulkan_headers)
+if(NOT vulkan_headers_POPULATED)
+  FetchContent_Populate(vulkan_headers)
+endif()
+
+# Dear ImGui for the standalone in-game menu (DX9, DX11, DX12, Vulkan and OpenGL). The DX11 and DX12
 # backends' one link-time import (D3DCompile) is rewritten to a runtime-loaded copy, so the
 # proxy DLL never imports d3dcompiler, d3d11 or opengl32 itself.
 FetchContent_Declare(imgui
@@ -97,10 +107,11 @@ add_library(loathe_imgui STATIC
   ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp ${imgui_SOURCE_DIR}/imgui_tables.cpp
   ${imgui_SOURCE_DIR}/imgui_widgets.cpp
   ${_imgui_win32} ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp ${_imgui_dx11}
-  ${imgui_SOURCE_DIR}/backends/imgui_impl_dx9.cpp ${_imgui_dx12})
-target_include_directories(loathe_imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_dx9.cpp ${_imgui_dx12}
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
+target_include_directories(loathe_imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${vulkan_headers_SOURCE_DIR}/include)
 # WIDL_EXPLICIT_AGGREGATE_RETURNS: MinGW's d3d12.h then returns structs the way Windows does.
-target_compile_definitions(loathe_imgui PUBLIC WIDL_EXPLICIT_AGGREGATE_RETURNS IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_IMPL_WIN32_DISABLE_GAMEPAD
+target_compile_definitions(loathe_imgui PUBLIC WIDL_EXPLICIT_AGGREGATE_RETURNS IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_IMPL_VULKAN_NO_PROTOTYPES IMGUI_IMPL_WIN32_DISABLE_GAMEPAD
   IMGUI_DISABLE_WIN32_DEFAULT_IME_FUNCTIONS)
 set_target_properties(loathe_imgui PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(NOT MSVC)

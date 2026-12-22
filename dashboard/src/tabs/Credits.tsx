@@ -15,6 +15,7 @@ const libs = [
   { name: "Zydis", license: "MIT", url: "https://github.com/zyantific/zydis", note: "Disassembly and xref analysis" },
   { name: "Harmony", license: "MIT", url: "https://github.com/pardeike/Harmony", note: "Managed method patches (Unity Mono)" },
   { name: "Dear ImGui", license: "MIT", url: "https://github.com/ocornut/imgui", note: "The in-game menu" },
+  { name: "Vulkan headers", license: "MIT", url: "https://github.com/KhronosGroup/Vulkan-Headers", note: "The in-game menu on Vulkan" },
   { name: "nlohmann/json", license: "MIT", url: "https://github.com/nlohmann/json", note: "JSON in the runtime" },
   { name: "React", license: "MIT", url: "https://github.com/facebook/react", note: "This dashboard" },
   { name: "TanStack Virtual", license: "MIT", url: "https://github.com/TanStack/virtual", note: "Large trees and logs" },

@@ -7,6 +7,7 @@ Fixes from a full code and security review.
 New:
 
 - GDScript games: in Godot 4.1 and later the Explorer, search, Discover, features, method calls and the dumper work without any offsets, on 64-bit and 32-bit.
+- The in-game menu and status text draw inside Vulkan games, exclusive fullscreen included. The Windows overlay is now the fallback.
 
 Things that work differently now:
 

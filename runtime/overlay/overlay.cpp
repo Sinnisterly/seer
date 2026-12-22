@@ -1,11 +1,11 @@
 // The runtime's own in-game overlay: the status text in the top left and the menu
-// built in the dashboard. Draws with Dear ImGui over DirectX 9, 11, 12 or OpenGL.
+// built in the dashboard. Draws with Dear ImGui over DirectX 9, 11, 12, Vulkan or OpenGL.
 //
 // It hooks IDXGISwapChain::Present (found through a throwaway swap chain, and through
 // the game's own swap chains as DXGI makes them), IDirect3DDevice9::EndScene and
-// wglSwapBuffers. Whichever the game calls first wins. Hooks go in as each graphics
+// wglSwapBuffers, and for Vulkan vkQueuePresentKHR (see vulkan.hpp). Whichever the game calls first wins. Hooks go in as each graphics
 // DLL shows up. All graphics DLLs are loaded at runtime, so the proxy DLL never imports
-// d3d9, d3d11, d3d12, dxgi, opengl32 or d3dcompiler.
+// d3d9, d3d11, d3d12, dxgi, vulkan-1, opengl32 or d3dcompiler.
 //
 // This file is its own object library. Mods that ship their own ImGui build with
 // NO_OVERLAY and draw the menu themselves (see loathe/menu.hpp).
@@ -27,9 +27,14 @@
 #include <d3dcompiler.h>
 #include <dxgi1_4.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <map>
 #include <mutex>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "imgui.h"
@@ -37,6 +42,7 @@
 #include "imgui_impl_dx12.h"
 #include "imgui_impl_dx9.h"
 #include "imgui_impl_opengl3.h"
+#include "imgui_impl_vulkan.h"
 #include "imgui_impl_win32.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -86,7 +92,7 @@ EndSceneFn o_end_scene = nullptr;
 Reset9Fn o_reset9 = nullptr;
 SwapFn o_swap = nullptr;
 
-enum Backend { NONE = 0, DX11 = 1, GL = 2, DX9 = 3, DX12 = 4 };
+enum Backend { NONE = 0, DX11 = 1, GL = 2, DX9 = 3, DX12 = 4, VULKAN = 5 };
 std::atomic<int> g_backend{ NONE };
 std::atomic<bool> g_broken{ false };
 HWND g_hwnd = nullptr;
@@ -633,8 +639,28 @@ void before_swap_chain(HWND w)
     if (!g.ok) crashed(g);
 }
 
-void on_present(IDXGISwapChain* sc)
+#ifdef _MSC_VER
+#define CALLER _ReturnAddress()
+#else
+#define CALLER __builtin_return_address(0)
+#endif
+
+HMODULE module_at(void* code)
 {
+    HMODULE m = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(code), &m);
+    return m;
+}
+
+void on_present(IDXGISwapChain* sc, void* caller)
+{
+    // Vulkan drivers can show their frames through a DXGI swap chain of their own. That is a
+    // Vulkan game, and the Vulkan hooks draw in it.
+    if (g_backend == NONE && GetModuleHandleW(L"vulkan-1.dll"))
+        if (HMODULE m = module_at(caller); m && GetProcAddress(m, "vk_icdGetInstanceProcAddr")) {
+            self::set_graphics("vulkan", true);
+            return;
+        }
     std::lock_guard lock(g_draw_mutex);
     int b = g_backend;
     if (g_broken || t_in_present || (b != NONE && b != DX11 && b != DX12)) return;
@@ -666,25 +692,25 @@ void on_present(IDXGISwapChain* sc)
 
 HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* sc, UINT sync, UINT flags)
 {
-    if (!(flags & DXGI_PRESENT_TEST)) on_present(sc);
+    if (!(flags & DXGI_PRESENT_TEST)) on_present(sc, CALLER);
     return o_present(sc, sync, flags);
 }
 
 HRESULT STDMETHODCALLTYPE present1(IDXGISwapChain1* sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* p)
 {
-    if (!(flags & DXGI_PRESENT_TEST)) on_present(sc);
+    if (!(flags & DXGI_PRESENT_TEST)) on_present(sc, CALLER);
     return o_present1(sc, sync, flags, p);
 }
 
 HRESULT STDMETHODCALLTYPE present12(IDXGISwapChain* sc, UINT sync, UINT flags)
 {
-    if (!(flags & DXGI_PRESENT_TEST)) on_present(sc);
+    if (!(flags & DXGI_PRESENT_TEST)) on_present(sc, CALLER);
     return o_present12(sc, sync, flags);
 }
 
 HRESULT STDMETHODCALLTYPE present1_12(IDXGISwapChain1* sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* p)
 {
-    if (!(flags & DXGI_PRESENT_TEST)) on_present(sc);
+    if (!(flags & DXGI_PRESENT_TEST)) on_present(sc, CALLER);
     return o_present1_12(sc, sync, flags, p);
 }
 
@@ -915,9 +941,8 @@ HRESULT STDMETHODCALLTYPE reset9(IDirect3DDevice9* d, D3DPRESENT_PARAMETERS* pp)
 // OpenGL, and the overlay should draw through the API the game itself uses.
 bool from_direct3d(void* ret)
 {
-    HMODULE m = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(ret), &m) || !m)
-        return false;
+    HMODULE m = module_at(ret);
+    if (!m) return false;
     wchar_t path[MAX_PATH];
     DWORD n = GetModuleFileNameW(m, path, MAX_PATH);
     if (!n || n >= MAX_PATH) return false;
@@ -931,11 +956,7 @@ BOOL WINAPI swap_buffers(HDC dc)
 {
     int b = g_backend;
     if (g_broken || (b != NONE && b != GL)) return o_swap(dc);
-#ifdef _MSC_VER
-    if (b == NONE && from_direct3d(_ReturnAddress())) return o_swap(dc);
-#else
-    if (b == NONE && from_direct3d(__builtin_return_address(0))) return o_swap(dc);
-#endif
+    if (b == NONE && from_direct3d(CALLER)) return o_swap(dc);
     auto g = guarded([&] {
             refresh();
             if (!g_inited) {
@@ -960,6 +981,10 @@ BOOL WINAPI swap_buffers(HDC dc)
     if (!g.ok) crashed(g);
     return o_swap(dc);
 }
+
+// ---- Vulkan ------------------------------------------------------------------------
+
+#include "vulkan.hpp"
 
 // ---- Finding the functions to hook ------------------------------------------------------
 // Each graphics API is found through a throwaway device on a hidden window. The game's
@@ -1073,11 +1098,12 @@ bool find_d3d9(void** end_scene_fn, void** reset_fn)
 // the menu, so a game that starts DirectX late still gets the overlay.
 ULONGLONG g_early_at = 0;
 bool g_probed = false;
+bool g_vk_probed = false;
 
 struct Installed
 {
-    bool factory = false, dx9 = false, gl = false;
-    bool any() const { return factory || g_fns.present || dx9 || gl; }
+    bool factory = false, dx9 = false, gl = false, vulkan = false;
+    bool any() const { return factory || g_fns.present || dx9 || gl || vulkan; }
 } g_installed;
 
 // Hooks are made first and turned on together at the end of install(): a live Present
@@ -1089,6 +1115,39 @@ template <class Fn> bool hook_one(const char* name, void* target, Fn detour, Fn*
     if (!target || !hooks::create(name, reinterpret_cast<uintptr_t>(target), detour, orig)) return false;
     g_pending.push_back(name);
     return true;
+}
+
+template <int N> bool hook_vulkan(const VkAddresses& a)
+{
+    using H = VkHooks<N>;
+    if (!hook_now(kVkNames[N][3], a.create, &H::create, &H::o_create) || !hook_now(kVkNames[N][4], a.destroy, &H::destroy, &H::o_destroy)
+        || !hook_now(kVkNames[N][5], a.device, &H::device, &H::o_device) || !hook_now(kVkNames[N][0], a.present, &H::present, &H::o_present))
+        return false;
+    hook_now(kVkNames[N][1], a.acquire, &H::acquire, &H::o_acquire);
+    hook_now(kVkNames[N][2], a.acquire2, &H::acquire2, &H::o_acquire2);
+    return true;
+}
+
+// Hooks one driver's functions, unless they are already.
+void vk_adopt(const VkAddresses& a)
+{
+    std::lock_guard lock(g_install_mutex);
+    static std::vector<void*> done;
+    if (!a.present || done.size() >= std::size(kVkNames) || std::find(done.begin(), done.end(), a.present) != done.end()) return;
+    bool ok = done.empty() ? hook_vulkan<0>(a) : done.size() == 1 ? hook_vulkan<1>(a) : hook_vulkan<2>(a);
+    done.push_back(a.present);
+    if (ok) g_installed.vulkan = true;
+}
+
+// Before the game makes its Vulkan device, when Seer is in time.
+bool g_vk_watching = false;
+void vk_watch()
+{
+    std::lock_guard lock(g_install_mutex);
+    if (g_vk_watching || !vk_load()) return;
+    g_vk_made = GetTickCount64();
+    g_vk_watching = hook_now("overlay.vkinstance", reinterpret_cast<void*>(vk.CreateInstance), &vk_make_instance, &o_vk_instance)
+        && hook_now("overlay.vkmake", reinterpret_cast<void*>(vk.CreateDevice), &vk_make, &o_vk_make);
 }
 
 bool install(std::string* why)
@@ -1125,10 +1184,30 @@ bool install(std::string* why)
         if (HMODULE gl = GetModuleHandleW(L"opengl32.dll"))
             if (auto f = GetProcAddress(gl, "wglSwapBuffers"); f && hook_one("overlay.swapbuffers", reinterpret_cast<void*>(f), &swap_buffers, &o_swap))
                 I.gl = true;
+    if (g_backend == NONE && !g_vk_probed && !I.vulkan && GetModuleHandleW(L"vulkan-1.dll") && self::graphics() == "vulkan") {
+        lock.unlock();
+        vk_watch();
+        // Seer came too late to see the game make its device. Wait until the game is done with that.
+        if (std::lock_guard making(g_vk_making); !g_installed.vulkan && GetTickCount64() - g_vk_made > 1500) {
+            g_vk_probed = t_vk_probe = true;
+            std::vector<VkAddresses> at;
+            auto g = guarded([&] { at = vk_probe(); });
+            if (!g.ok) log::warn("Overlay", "The Vulkan driver or one of its overlays crashed ({}) while Seer looked at it", exception_name(g.code));
+            t_vk_probe = false;
+            for (auto& a : at) vk_adopt(a);
+            if (!g_installed.vulkan) g_vk_failed = true;
+        }
+        lock.lock();
+    }
+    // The game shows frames but never made a new swap chain, so the overlay can not draw.
+    if (!g_vk_failed && g_vk_asked && GetTickCount64() - g_vk_asked > 10000) {
+        g_vk_failed = true;
+        log::info("Overlay", "This game keeps the Vulkan swap chain it made before Seer was ready, so the menu uses a desktop window instead");
+    }
     for (const char* n : g_pending) hooks::enable(n);
     g_pending.clear();
     if (!I.any()) {
-        if (why && why->empty()) *why = "waiting for the game to start DirectX 9, 11, 12 or OpenGL";
+        if (why && why->empty()) *why = "waiting for the game to start DirectX 9, 11, 12, Vulkan or OpenGL";
         return false;
     }
     if (!before) log::info("Overlay", "Overlay hooks are in, it shows up on the next frame");
@@ -1139,6 +1218,11 @@ bool install(std::string* why)
 // so making one cannot wait on the game's rendering.
 void early()
 {
+    // The game loads Vulkan a moment before it makes its device.
+    std::thread([] {
+        for (int i = 0; i < 6000 && !g_vk_watching && !GetModuleHandleW(L"vulkan-1.dll"); i++) Sleep(5);
+        vk_watch();
+    }).detach();
     std::lock_guard lock(g_install_mutex);
     g_early_at = GetTickCount64();
     if (g_installed.factory) return;
@@ -1159,6 +1243,11 @@ void uninstall()
                            "overlay.resize_b", "overlay.resize1_b", "overlay.makeswapchain", "overlay.makeswapchain2", "overlay.endscene",
                            "overlay.reset9", "overlay.swapbuffers" })
         hooks::enable(n, false);
+    if (g_installed.vulkan)
+        for (auto& set : kVkNames)
+            for (const char* n : set) hooks::enable(n, false);
+    if (g_vk_watching)
+        for (const char* n : { "overlay.vkinstance", "overlay.vkmake" }) hooks::enable(n, false);
     Sleep(100);  // let a frame that is already inside a hook finish
     if (g_hwnd && g_wndproc) SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_wndproc));
 }
@@ -1166,10 +1255,12 @@ void uninstall()
 const char* active_api()
 {
     int b = g_backend;
-    return b == DX11 ? "DirectX 11" : b == GL ? "OpenGL" : b == DX9 ? "DirectX 9" : b == DX12 ? "DirectX 12" : "";
+    return b == DX11 ? "DirectX 11" : b == GL ? "OpenGL" : b == DX9 ? "DirectX 9" : b == DX12 ? "DirectX 12" : b == VULKAN ? "Vulkan" : "";
 }
 
-const self::OverlayApi kApi{ install, uninstall, active_api, early };
+bool vulkan_failed() { return g_vk_failed; }
+
+const self::OverlayApi kApi{ install, uninstall, active_api, early, vulkan_failed };
 
 struct Register
 {

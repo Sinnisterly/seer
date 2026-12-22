@@ -5,7 +5,7 @@ A modding SDK that builds into one proxy DLL (`version.dll` by default). The uni
 - **Export forwarding.** The game still gets the real `version.dll` functions. Unknown exes only forward and do nothing else.
 - **Self-healing offsets.** Targets are found by several anchors (signatures, string refs, RTTI). When an update moves something, the runtime finds it again, re-binds it live, and writes a dated dump you can review and save.
 - **Seer, a local web dashboard.** Finds the game's engine, version and graphics API by itself. Discover lists likely cheats by name, Find a value scans memory for a number you can see, and the Explorer browses and searches the whole game. Save what works as features.
-- **An in-game menu builder.** Lay out your features, preview them, and send the menu to the game. Seer uses ImGui on DirectX and OpenGL, Unity IMGUI in Mono games, and Godot UI in Godot C# games. The Windows overlay supports windowed and borderless Vulkan. Exclusive fullscreen needs an in-engine renderer.
+- **An in-game menu builder.** Lay out your features, preview them, and send the menu to the game. Seer uses ImGui on DirectX 9, 11 and 12, Vulkan and OpenGL, Unity IMGUI in Mono games, and Godot UI in Godot C# games.
 - **Dumpers.** Unity Mono, IL2CPP (runtime declarations and validated metadata when available, plus `script.json` for IDA and Ghidra), .NET and Godot C#, Unreal (Dumper-7 style SDK headers), Godot, and a native scan for any game: modules, exports, RTTI classes, strings and an offsets scaffold. Written to a `dump` folder next to the DLL.
 - **In-game status text.** The top left of the game shows the dashboard key and whether it is ready. Ctrl+F7 hides it.
 - **User-made features.** Freeze, set, scale, clamp, byte patch or call. Saved in `mod_features.json` with hotkeys. They show up in your in-game menu's "Self-found" tab.
@@ -81,7 +81,7 @@ npm run build && npm run mock   # Node mock server, same protocol as the DLL
 
 By loathe. [github.com/Sinnisterly](https://github.com/Sinnisterly) and [ko-fi.com/loathed](https://ko-fi.com/loathed).
 
-Uses MinHook (BSD-2), SafetyHook (Boost 1.0), Zydis (MIT), Harmony (MIT), Dear ImGui (MIT), nlohmann/json (MIT), React (MIT) and TanStack Virtual (MIT). Their license texts are in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md).
+Uses MinHook (BSD-2), SafetyHook (Boost 1.0), Zydis (MIT), Harmony (MIT), Dear ImGui (MIT), the Vulkan headers (MIT), nlohmann/json (MIT), React (MIT) and TanStack Virtual (MIT). Their license texts are in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md).
 
 This is an unofficial tool and is not affiliated with any game or publisher. Use it on games you own, offline or where mods are allowed.
 

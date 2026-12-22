@@ -10,8 +10,14 @@ endif()
 add_executable(loathe_test_render render.cpp)
 set_target_properties(loathe_test_render PROPERTIES OUTPUT_NAME RenderGame RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/out)
 target_link_libraries(loathe_test_render PRIVATE version d3d9 d3d11 d3d12 dxgi opengl32 gdi32)
+# VulkanGame.exe: the same for Vulkan.
+add_executable(loathe_test_render_vk render_vk.cpp)
+set_target_properties(loathe_test_render_vk PROPERTIES OUTPUT_NAME VulkanGame RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/out)
+target_include_directories(loathe_test_render_vk PRIVATE ${vulkan_headers_SOURCE_DIR}/include)
+target_link_libraries(loathe_test_render_vk PRIVATE version gdi32 user32)
 if(NOT MSVC)
   target_link_options(loathe_test_render PRIVATE -static -static-libgcc -static-libstdc++)
+  target_link_options(loathe_test_render_vk PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
 # DotnetHost.exe: starts .NET like Godot's C# games do, to test the .NET bridge. See tests/dotnet.

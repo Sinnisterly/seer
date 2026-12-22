@@ -74,7 +74,7 @@ Lay out an in-game menu: tabs, single features, *All features* (grouped, new one
 - **Save** writes `mod_menu.json`. **Send to game** saves and turns the menu on. Its hotkey (Insert by default) shows or hides it.
 - Once it is in the game, the button reads **Update in game**: press it after changing the look or **Draw with**, and the game switches over. **Remove from game** takes the menu out and keeps it saved.
 - The status card says how the game will draw it: ImGui on DirectX 9, 11, 12 or OpenGL, Unity IMGUI in Unity Mono games, or inside your own mod's menu if it claimed the layout.
-- For windowed or borderless Vulkan games, use **Windows overlay**. When Godot C# or Unity Mono reports exclusive Vulkan fullscreen, Seer switches to its in-engine UI. Other engines may require borderless mode, the browser pop-out, or hotkeys.
+- Vulkan games get the same menu as DirectX games. If Seer can not draw in one, it switches to the **Windows overlay**, which needs windowed or borderless mode. You can also pick that yourself. When Godot C# or Unity Mono reports exclusive Vulkan fullscreen, Seer switches to its in-engine UI. Other engines may require borderless mode, the browser pop-out, or hotkeys.
 
 ![Menu Builder](screenshots/24-menu-builder.png)
 

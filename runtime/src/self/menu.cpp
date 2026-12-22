@@ -216,7 +216,7 @@ void pick_renderer()
         r = "godot";
     } else if (!g_overlay) {
         why = "this build has no in-game overlay (NO_OVERLAY)";
-    } else if (want == "desktop" || api == "vulkan") {
+    } else if (want == "desktop" || (api == "vulkan" && g_overlay->vulkan_failed())) {
         r = "desktop";
     } else {
         r = "imgui";
