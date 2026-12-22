@@ -1,7 +1,7 @@
 {
   "name": "seer-dashboard",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0-beta.1",
   "type": "module",
   "description": "Web dashboard embedded in the Seer proxy DLL",
   "license": "GPL-3.0-only",
