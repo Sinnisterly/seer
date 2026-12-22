@@ -56,7 +56,15 @@ const log = () => readFileSync(join(dir, "seer.log"), "utf8");
 const ref = extra => ({engine: "unity", ...player, instance: "first", ...extra});
 const health = {engine: "unity", binding: "Player.Health"};
 
+const saved = () => JSON.parse(readFileSync(join(dir, "mod_offsets.json"), "utf8")).unity["Player.Health"].field;
+
 try {
+  // An approval lives in memory until Save.
+  await session(async ({request}) => {
+    await request("targets.approve", {name: "Player.Health", index: 0, rva: ""});
+    assert.equal((await request("targets.list")).unsaved, true);
+    assert.equal(saved(), "helth", "Approve wrote the file");
+  });
   await session(async ({request, refused}) => {
     const value = async field => (await request("ref.read", {ref: ref({field})})).value;
     const target = async name => (await request("targets.list")).targets.find(t => t.name === name);
@@ -111,10 +119,11 @@ try {
     assert.equal((await target("Player.Health")).status, "ok", "A rescan forgot the approval");
     await request("features.toggle", {id: freeze.id, on: false});
     await request("targets.save");
+    assert.equal(saved(), "health");
   });
   await session(async ({request}) => {
-    const saved = (await request("targets.list")).targets.find(t => t.name === "Player.Health");
-    assert.equal(saved.status, "ok", "The approval did not survive a restart");
+    const after = (await request("targets.list")).targets.find(t => t.name === "Player.Health");
+    assert.equal(after.status, "ok", "The approval did not survive a restart");
     assert.equal((await request("ref.write", {ref: health, value: 42})).value, 42);
   });
   console.log("Bindings, overload, shared code and constant checks passed.");
