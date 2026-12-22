@@ -63,6 +63,10 @@ try {
   const odd = row(await godot("explorer.inspect", { id: save.link }), "a:b");
   assert.equal(odd.editable, false, "a key that is not a path can only be shown");
   assert.match(String(row(await godot("explorer.inspect", { id: state.id }), "save").value), /999/);
+  await assert.rejects(set(save.link, "removed", 1), /no removed here/);
+  await assert.rejects(set(player.id, "removed", 1), /no removed here/);
+  assert.equal(row(await godot("explorer.inspect", { id: save.link }), "removed"), undefined, "a missing key must not be created");
+  assert.equal(await set(state.id, "nothing", 5), 5, "a variable that is empty can still be set");
   done("values inside resources, dictionaries and lists");
 
   const call = async (member, ...a) => (await godot("explorer.invoke", { id: player.id, member, args: a })).result;
