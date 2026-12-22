@@ -645,6 +645,16 @@ await session(async request => {
 });
 
 const menuFile = join(dir, "mod_menu.json");
+const keptCopy = text => readdirSync(dir).some(n => n.startsWith("mod_menu.broken.") && readFileSync(join(dir, n), "utf8") === text);
+
+// A menu file that needs cleaning is copied before it is rewritten.
+const oddKey = JSON.stringify({version:1, title:"Mine", hotkey:"NotAKey"});
+writeFileSync(menuFile, oddKey);
+await session(async request => {
+  assert.equal((await request("menu.get")).layout.title, "Mine");
+  assert.ok(keptCopy(oddKey), "The original menu file was not kept");
+  assert.equal(JSON.parse(readFileSync(menuFile + ".bak", "utf8")).title, "Mine");
+});
 
 // One wrong-typed value in the menu file is skipped on its own, and everything still starts.
 const oddTypes = JSON.stringify({version:1, width:1e300, title:7, tabs:[
@@ -654,6 +664,7 @@ await session(async request => {
   const {layout} = await request("menu.get");
   assert.deepEqual(layout.tabs, [{name:"Tab", items:[{type:"header", text:"Kept"}]}]);
   assert.equal(layout.width, 900);
+  assert.ok(keptCopy(oddTypes));
 });
 
 await session(async request => {

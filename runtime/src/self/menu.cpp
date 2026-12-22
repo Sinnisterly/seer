@@ -146,17 +146,13 @@ void load()
         return;
     }
     auto path = paths::file(kFile);
-    auto text = files::read(path);
+    auto file = files::load_json(path);  // moves a broken file aside and keeps .bak
     json d = default_layout();
-    if (text) {
-        json raw = json::parse(*text, nullptr, false);
+    if (file.from != files::JsonLoad::From::Missing) {
         std::vector<std::string> problems;
-        if (raw.is_discarded()) problems.push_back("it is not valid JSON");
-        d = clean(raw.is_discarded() ? json() : raw, &problems);
-        if (!problems.empty()) {
-            for (auto& p : problems) log::warn("Menu", "mod_menu.json: {}", p);
-            if (!raw.is_discarded() || !files::move_broken(path).empty()) files::write_atomic(path, d.dump(2));
-        }
+        d = clean(file.doc, &problems);
+        for (auto& p : problems) log::warn("Menu", "mod_menu.json: {}", p);
+        if (!problems.empty()) files::rewrite_clean(path, d);
     }
     std::lock_guard lock(g_mutex);
     g_layout = d;
@@ -578,6 +574,7 @@ json menu_set(const json& layout_in, bool send)
     if (send) d["enabled"] = true;
     if (!files::write_atomic(paths::file(kFile), d.dump(2)))
         throw std::runtime_error("Could not save the menu. The previous layout is still active.");
+    files::keep_backup(paths::file(kFile));
     if (!d.value("enabled", false)) g_visible = false;  // removed from the game
     {
         std::lock_guard lock(g_mutex);
