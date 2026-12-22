@@ -216,6 +216,26 @@ bool godot_ui()
 }
 
 // Decides who draws. Called when the layout or the game's state changes.
+// The last finished copy of what the menu draws. The worker loop builds it, so a thread
+// that draws never waits for the features. The lock is never held during other work.
+std::mutex g_copy_mutex;
+json g_drawn = { { "tabs", json::array() } };
+std::vector<features::View> g_views;
+std::atomic<uint64_t> g_drawn_rev{ 0 };
+
+// Waits for the features, so only the worker (or startup) calls it.
+void publish()
+{
+    const uint64_t rev = g_rev.load() + features::revision();
+    if (rev == g_drawn_rev) return;
+    json drawn = resolve(menu::layout());
+    auto views = features::snapshot();
+    std::lock_guard lock(g_copy_mutex);
+    g_drawn.swap(drawn);
+    g_views.swap(views);
+    g_drawn_rev = rev;
+}
+
 void pick_renderer()
 {
     json l = menu::layout();
@@ -344,6 +364,7 @@ void loop()
                 g_rev++;
                 changed = true;
             }
+            publish();  // before the engine calls below, which can take a while
             // A late DXGI load can still precede swap-chain creation by less than a second.
             const auto current = tick++;
             if (current % 40 == 0) {
@@ -453,6 +474,7 @@ void menu_start()
 {
     if (g_run.exchange(true)) return;
     load();
+    publish();
     g_thread = new std::thread(loop);  // never destroyed, see features.cpp
 }
 
@@ -472,9 +494,13 @@ json layout()
     return self::g_layout.is_null() ? self::default_layout() : self::g_layout;
 }
 
-json resolved() { return self::resolve(layout()); }
+json resolved()
+{
+    std::lock_guard lock(self::g_copy_mutex);
+    return self::g_drawn;
+}
 
-uint64_t revision() { return self::g_rev.load() + features::revision(); }
+uint64_t revision() { return self::g_drawn_rev; }
 
 bool visible() { return self::g_visible; }
 void set_visible(bool on)
@@ -500,6 +526,7 @@ void do_act(const json& a)
     if (op == "trigger") features::trigger(id);
     else if (op == "enabled") features::set_enabled(id, a.value("on", false));
     else if (op == "value" && a.contains("value") && a["value"].is_number()) features::set_value(id, a["value"].get<double>());
+    else if (op == "hotkey") features::set_hotkey(id, a.value("hotkey", ""));
     else if (op == "close") set_visible(false);
 }
 }
@@ -515,7 +542,10 @@ void act(const json& a)
     static bool started = false;
     {
         std::lock_guard lock(m);
-        if (q.size() < 256) q.push_back(a);
+        // A dragged slider sends a value every frame: only the newest one waiting matters.
+        if (!q.empty() && a.value("op", json()) == "value" && q.back().value("op", json()) == "value" && q.back().value("id", json()) == a.value("id", json()))
+            q.back() = a;
+        else if (q.size() < 256) q.push_back(a);
         if (!started) {
             started = true;
             std::thread([] {
@@ -564,8 +594,16 @@ std::string renderer()
 
 }
 
+std::vector<features::View> features::latest()
+{
+    std::lock_guard lock(self::g_copy_mutex);
+    return self::g_views;
+}
+
 // Saving and sending a layout from the dashboard (api.cpp calls this).
 namespace self {
+json menu_now() { return { { "menu", resolve(menu::layout()) }, { "revision", g_rev.load() + features::revision() } }; }
+
 json menu_set(const json& layout_in, bool send)
 {
     if (detail::player()) throw std::runtime_error("an exported menu cannot be changed");

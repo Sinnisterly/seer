@@ -120,7 +120,9 @@ struct Frame
     std::string accent;
 };
 Frame g_frame;
-std::vector<std::pair<std::string, double>> g_held;  // slider values being dragged
+// Slider values being dragged, or let go and not yet in the copy (sent is when).
+struct Held { std::string id; float v; ULONGLONG sent; };
+std::vector<Held> g_held;
 
 ImVec4 hex(const std::string& s, float a = 1.f)
 {
@@ -254,17 +256,23 @@ void draw_item(const json& it)
     }
     if (it.value("available", true) && it.value("hasValue", false) && it.value("style", "") != "toggle-only") {
         float v = (float)it.value("value", 0.0);
-        auto held = std::find_if(g_held.begin(), g_held.end(), [&](auto& p) { return p.first == id; });
-        if (held != g_held.end()) v = (float)held->second;
+        auto find = [&] { return std::find_if(g_held.begin(), g_held.end(), [&](auto& h) { return h.id == id; }); };
+        auto held = find();
+        // The copy is a moment old: keep what was let go until it shows up there.
+        if (held != g_held.end() && held->sent && (held->v == v || GetTickCount64() - held->sent > 5000)) {
+            g_held.erase(held);
+            held = g_held.end();
+        }
+        if (held != g_held.end()) v = held->v;
         ImGui::SetNextItemWidth(-1);
         if (ImGui::SliderFloat("##v", &v, (float)it.value("min", 0.0), (float)it.value("max", 100.0), "%.2f")) {
-            if (held == g_held.end()) g_held.push_back({ id, v });
-            else held->second = v;
+            if (held == g_held.end()) g_held.push_back({ id, v, 0 });
+            else *held = { id, v, 0 };
         }
         // Send once the user lets go, so a drag does not write the file every frame.
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             act({ { "op", "value" }, { "id", id }, { "value", v } });
-            std::erase_if(g_held, [&](auto& p) { return p.first == id; });
+            if (auto h = find(); h != g_held.end()) h->sent = GetTickCount64();
         }
     }
     ImGui::PopID();

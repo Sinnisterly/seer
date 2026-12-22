@@ -8,13 +8,16 @@
 //   loathe::imgui::DrawSelfFoundTab();                 // plain ImGui widgets
 //   loathe::imgui::DrawSelfFoundTab(MyMenuWidgets());  // your menu's own widgets
 //
-// The snapshot is cached and only rebuilt when features::revision() changes, so
-// calling this every frame is cheap.
+// The snapshot is cached and only copied when menu::revision() changes, so calling
+// this every frame is cheap. It is safe in a render hook: it never waits for the
+// game, and changes are queued with menu::act().
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "features.hpp"
+#include "menu.hpp"
 
 #ifndef IMGUI_VERSION
 #error "Include imgui.h before loathe/imgui_self_found.hpp"
@@ -87,6 +90,8 @@ struct Cache
 {
     uint64_t rev = ~0ull;
     std::vector<features::View> items;
+    // Values just set. The copy is a moment old, and a slider must not jump back to it.
+    std::map<std::string, std::pair<double, double>> held;  // id: value, ImGui time
 };
 inline Cache& cache()
 {
@@ -98,9 +103,9 @@ inline Cache& cache()
 inline void DrawSelfFoundTab(const Widgets& w = DefaultWidgets())
 {
     auto& c = detail::cache();
-    uint64_t rev = features::revision();
+    uint64_t rev = menu::revision();
     if (rev != c.rev) {
-        c.items = features::snapshot();
+        c.items = features::latest();
         c.rev = rev;
     }
     if (c.items.empty()) {
@@ -117,17 +122,24 @@ inline void DrawSelfFoundTab(const Widgets& w = DefaultWidgets())
         if (!f.available) {
             w.unavailable(f.name.c_str(), f.reason.c_str());
         } else if (f.is_action) {
-            if (w.button(f.name.c_str(), f.description.c_str())) features::trigger(f.id);
+            if (w.button(f.name.c_str(), f.description.c_str())) menu::act({ { "op", "trigger" }, { "id", f.id } });
         } else {
             bool on = f.enabled;
-            if (w.toggle(f.name.c_str(), &on, f.description.c_str())) features::set_enabled(f.id, on);
+            if (w.toggle(f.name.c_str(), &on, f.description.c_str())) menu::act({ { "op", "enabled" }, { "id", f.id }, { "on", on } });
             if (f.has_value) {
                 double v = f.value;
-                if (w.slider("##value", &v, f.min, f.max, f.step)) features::set_value(f.id, v);
+                if (auto held = c.held.find(f.id); held != c.held.end()) {
+                    if (held->second.first == f.value || ImGui::GetTime() - held->second.second > 5) c.held.erase(held);
+                    else v = held->second.first;
+                }
+                if (w.slider("##value", &v, f.min, f.max, f.step)) {
+                    c.held[f.id] = { v, ImGui::GetTime() };
+                    menu::act({ { "op", "value" }, { "id", f.id }, { "value", v } });
+                }
             }
         }
         std::string key = f.hotkey;
-        if (w.hotkey && w.hotkey(f.id.c_str(), &key)) features::set_hotkey(f.id, key);
+        if (w.hotkey && w.hotkey(f.id.c_str(), &key)) menu::act({ { "op", "hotkey" }, { "id", f.id }, { "hotkey", key } });
         ImGui::PopID();
     }
 }

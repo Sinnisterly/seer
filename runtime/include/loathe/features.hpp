@@ -29,6 +29,9 @@ struct View
 
 uint64_t revision();
 std::vector<View> snapshot();
+// The in-game menu's last copy of snapshot(). It never waits, so a thread that draws can
+// call it. Change features from there with menu::act().
+std::vector<View> latest();
 bool toggle(const std::string& id);
 bool set_enabled(const std::string& id, bool on);
 bool set_value(const std::string& id, double value);
