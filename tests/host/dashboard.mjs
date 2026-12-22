@@ -353,6 +353,39 @@ await withHost(async ({request}) => {
   await request("ping");
 });
 
+// A request may nest 256 levels, counting its own braces. Deeper ones are refused before anything walks them.
+await withHost(async ({request, socket}) => {
+  const send = text => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error("No reply to a request of " + text.length + " bytes")), 5000);
+    socket.onmessage = event => {
+      const m = JSON.parse(event.data);
+      if (m.event) return;
+      clearTimeout(timer);
+      resolve(m);
+    };
+    socket.send(text);
+  });
+  const arrays = n => "[".repeat(n) + "]".repeat(n);
+  const objects = n => '{"a":'.repeat(n) + "1" + "}".repeat(n);
+  for (const nest of [arrays, objects]) {
+    // The request is one level and "args" another, so these totals are exactly 256, 257 and 100000.
+    for (const [levels, ok] of [[256, true], [257, false], [100000, false]]) {
+      const inId = await send(`{"id":${nest(levels - 1)},"op":"ping"}`);
+      const inArgs = await send(`{"id":7,"op":"ping","args":{"x":${nest(levels - 2)}}}`);
+      for (const reply of [inId, inArgs]) {
+        assert.equal(reply.ok, ok, `${levels} levels gave ${JSON.stringify(reply).slice(0, 80)}`);
+        if (!ok) assert.match(reply.error, /nested/);
+      }
+      assert.equal(inArgs.id, 7);
+      await request("ping");
+    }
+  }
+  // Brackets inside a string are text, and an escaped quote or backslash does not end or extend one.
+  const brackets = await send(JSON.stringify({id: 8, op: "ping", args: {x: '"\\' + "[{".repeat(1000) + '\\"['}}));
+  assert.equal(brackets.ok, true);
+  assert.equal((await send(`{"id":9,"op":"ping","args":{"x":"\\\\","y":${arrays(300)}}}`)).ok, false);
+});
+
 // Live watch values keep the server up only while a dashboard is there to see them.
 writeFileSync(join(dir, "seer.ini"), "idle_minutes=1\r\n");
 await withHost(async ({request, socket, url}) => {

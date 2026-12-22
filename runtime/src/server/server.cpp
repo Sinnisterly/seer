@@ -217,6 +217,37 @@ bool origin_ok(const std::string& origin)
     return origin.empty() || origin == std::format("http://127.0.0.1:{}", g_port) || origin == std::format("http://localhost:{}", g_port);
 }
 
+// How deep a request may nest, counting its own braces. Copying or dumping JSON recurses once per
+// level, so a far deeper one would overflow the game's stack.
+constexpr int kMaxDepth = 256;
+
+// Reads the raw text, before anything recursive sees it. Brackets inside strings are only text.
+bool too_deep(const std::string& text)
+{
+    int depth = 0;
+    bool in_string = false;
+    for (size_t i = 0; i < text.size(); i++) {
+        char ch = text[i];
+        if (in_string) {
+            if (ch == '\\') i++;
+            else if (ch == '"') in_string = false;
+        } else if (ch == '"') in_string = true;
+        else if (ch == '[' || ch == '{') {
+            if (++depth > kMaxDepth) return true;
+        } else if (ch == ']' || ch == '}') depth--;
+    }
+    return false;
+}
+
+// Refuses such a request. Its id is read without building the nested part, so the caller hears at once.
+json refuse_deep(const std::string& text)
+{
+    json res = { { "ok", false }, { "error", std::format("the request is nested more than {} levels deep", kMaxDepth) } };
+    json top = json::parse(text, [](int depth, json::parse_event_t, json&) { return depth < 2; }, false);
+    if (top.is_object() && top.contains("id") && top["id"].is_primitive()) res["id"] = top["id"];
+    return res;
+}
+
 void ws_loop(std::shared_ptr<Client> c)
 {
     while (g_running) {
@@ -245,9 +276,9 @@ void ws_loop(std::shared_ptr<Client> c)
         if (op == 0x9) { answer(*c, 0xA, payload); continue; }
         if (op != 0x1) continue;
         touch();
-        json req = json::parse(payload, nullptr, false);
         json res;
-        if (req.is_discarded()) res = { { "ok", false }, { "error", "not JSON" } };
+        if (too_deep(payload)) res = refuse_deep(payload);
+        else if (json req = json::parse(payload, nullptr, false); req.is_discarded()) res = { { "ok", false }, { "error", "not JSON" } };
         else res = api::handle(req);
         answer(*c, 0x1, res.dump(-1, ' ', false, json::error_handler_t::replace));
     }

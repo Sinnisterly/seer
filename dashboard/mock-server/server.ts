@@ -29,6 +29,17 @@ const hostOk = (h = "") => /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(h);
 const originOk = (o?: string) => !o || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(o);
 const keyOf = (url = "") => new URL(url, "http://x").searchParams.get("t");
 
+// The DLL refuses requests nested more than 256 levels, so the mock does too.
+const tooDeep = (value: unknown) => {
+  let level = [value];
+  for (let depth = 0; ; depth++) {
+    const nested = level.filter((v): v is object => typeof v === "object" && v !== null);
+    if (!nested.length) return false;
+    if (depth === 256) return true;
+    level = nested.flatMap((v) => Object.values(v));
+  }
+};
+
 const server = createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://x");
   if (req.method !== "GET") return void res.writeHead(405).end("Only GET is supported.");
@@ -71,6 +82,7 @@ server.on("upgrade", (req, socket, head) => {
       } catch {
         return;
       }
+      if (tooDeep(r)) return ws.send(JSON.stringify({ id: typeof r.id === "number" ? r.id : undefined, ok: false, error: "the request is nested more than 256 levels deep" }));
       ws.send(JSON.stringify(backend.handle(r)));
     });
   });
