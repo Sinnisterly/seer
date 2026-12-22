@@ -13,7 +13,7 @@ const libs = [
   { name: "MinHook", license: "BSD 2-Clause", url: "https://github.com/TsudaKageyu/minhook", note: "Default hook backend" },
   { name: "SafetyHook", license: "Boost 1.0", url: "https://github.com/cursey/safetyhook", note: "Optional hook backend" },
   { name: "Zydis", license: "MIT", url: "https://github.com/zyantific/zydis", note: "Disassembly and xref analysis" },
-  { name: "Harmony", license: "MIT", url: "https://github.com/pardeike/Harmony", note: "Managed method patches (Unity Mono)" },
+  { name: "Harmony", license: "MIT", url: "https://github.com/pardeike/Harmony", note: "Managed method patches (Unity Mono), with MonoMod, Mono.Cecil and Iced inside" },
   { name: "Dear ImGui", license: "MIT", url: "https://github.com/ocornut/imgui", note: "The in-game menu" },
   { name: "Vulkan headers", license: "MIT", url: "https://github.com/KhronosGroup/Vulkan-Headers", note: "The in-game menu on Vulkan" },
   { name: "nlohmann/json", license: "MIT", url: "https://github.com/nlohmann/json", note: "JSON in the runtime" },

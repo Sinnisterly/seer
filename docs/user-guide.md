@@ -95,6 +95,8 @@ When the menu is how you want it, press **Export**. Seer builds a `version.dll` 
 - If a game update moves something, the DLL tries the same repairs Seer does. Features that still cannot be found turn off with a reason in `seer.log`.
 - An exported DLL cannot export again. Make changes in Seer and export a new one.
 
+Seer is [GPL-3.0](../LICENSE). If you share an exported DLL, offer its source under the GPL too and include [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES.md).
+
 ### Target a nested managed object
 
 For Unity Mono and .NET games, including Godot C#, you can set a feature's `target.instance` in `mod_features.json` to a path such as `static:Game.RunManager::Instance.State.Players[0].Combat`. Use the actual names from your game. Set the target class to the class of the final object and specify the field or property on that object.

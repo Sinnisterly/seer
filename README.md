@@ -139,7 +139,7 @@ npm run build && npm run mock   # Node mock server, same protocol as the DLL
 
 By loathe. [github.com/Sinnisterly](https://github.com/Sinnisterly) and [ko-fi.com/loathed](https://ko-fi.com/loathed).
 
-Uses MinHook (BSD-2), SafetyHook (Boost 1.0), Zydis (MIT), Harmony (MIT), Dear ImGui (MIT), the Vulkan headers (MIT), nlohmann/json (MIT), React (MIT) and TanStack Virtual (MIT). Their license texts are in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md).
+Uses MinHook (BSD-2), SafetyHook (Boost 1.0), Zydis (MIT), Harmony (MIT) with MonoMod, Mono.Cecil, Iced and parts of .NET (all MIT), Dear ImGui (MIT), the Vulkan headers (MIT), nlohmann/json (MIT), React (MIT) and TanStack Virtual (MIT). Their license texts are in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md).
 
 The way Seer measures Unreal layouts follows [Dumper-7](https://github.com/Encryqed/Dumper-7). No code was copied. The test layouts come from [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS).
 
