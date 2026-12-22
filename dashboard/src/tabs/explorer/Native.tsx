@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { ChainStep, Json } from "../../protocol";
 import { usePoll, useStore } from "../../lib/store";
 import { refFromExpr, type Picked } from "../../lib/refs";
-import { parseValue } from "../../lib/num";
+import { parseFor, parseValue } from "../../lib/num";
 import { Icon } from "../../ui/Icon";
 import { CopyButton, Empty, IconBtn, Seg } from "../../ui/controls";
 import { Tip } from "../../ui/Tooltip";
@@ -114,8 +114,7 @@ function MemoryTool({ expr, setExpr, onFeature, onPin, onWatch }: ToolProps) {
                 <input className="input sm mono grow" value={wVal} onChange={(e) => setWVal(e.target.value)} placeholder={wType === "bytes" ? "90 90 90" : "value"} aria-label="New value" />
                 <button className="btn sm" onClick={async () => {
                   try {
-                    const value: Json = wType === "bytes" || wType === "ptr" ? wVal : wType === "bool" ? wVal === "true" || wVal === "1" : parseValue(wVal);
-                    await t.request("mem.write", { address: selAddr, type: wType, value });
+                    await t.request("mem.write", { address: selAddr, type: wType, value: parseFor(wType, wVal) });
                     toast("success", `Wrote ${wVal}`, selAddr);
                     load();
                   } catch (e) { fail("Write failed", e); }
@@ -280,10 +279,11 @@ function StructTool({ expr }: ToolProps) {
                 <td className="m-type">{r.offset}</td>
                 <td className="m-type">{r.type}</td>
                 <td className="m-val">
-                  <input className="val-edit" defaultValue={String(r.value)} key={String(r.value)} aria-label={`${r.name} value`} onKeyDown={async (e) => {
+                  {/* Follows the game each second, but not while someone is typing in it. */}
+                  <input className="val-edit" ref={(el) => { if (el && el !== document.activeElement) el.value = String(r.value); }} onBlur={(e) => { e.target.value = String(r.value); }} aria-label={`${r.name} value`} onKeyDown={async (e) => {
                     if (e.key !== "Enter") return;
                     const text = (e.target as HTMLInputElement).value;
-                    try { await t.request("mem.write", { address: r.address, type: r.type, value: r.type === "ptr" ? text : r.type === "bool" ? text === "true" : parseValue(text) }); }
+                    try { await t.request("mem.write", { address: r.address, type: r.type, value: parseFor(r.type, text) }); }
                     catch (err) { fail("Write failed", err); }
                   }} />
                 </td>

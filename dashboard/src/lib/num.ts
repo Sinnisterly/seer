@@ -31,6 +31,6 @@ export function encodeWire(value: unknown): string {
 export function parseFor(type: string, text: string): Json {
   const t = type.toLowerCase();
   if (/bool/.test(t)) return text === "true" || text === "1";
-  if (/(int|single|float|double|byte|short|long|property$)/.test(t) && !/str/.test(t)) return parseValue(text);
+  if (/(int|single|float|double|byte|short|long|property$)/.test(t) && !/str|bytes/.test(t)) return parseValue(text);
   return text;
 }

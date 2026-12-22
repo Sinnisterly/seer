@@ -104,3 +104,8 @@ test("64-bit integers cross the wire digit for digit", () => {
   }
   assert.equal(parseFor("Int64", "25"), 25);
 });
+
+test("memory writes send text for the text types", () => {
+  for (const type of ["string", "wstring", "bytes", "ptr"]) assert.equal(parseFor(type, "90 90"), "90 90");
+  assert.equal(parseFor("uint8", "90"), 90);
+});
