@@ -46,7 +46,8 @@ function ValueCell({ m, onSave }: { m: Member; onSave: (v: Json) => Promise<void
       onKeyDown={async (e) => {
         if (e.key === "Escape") { setText(show(m.value)); (e.target as HTMLInputElement).blur(); }
         if (e.key !== "Enter") return;
-        await onSave(parseFor(m.type, text));
+        // The box can hold a rounded or older copy. Writing it back unedited would change the value.
+        if (text !== show(m.value)) await onSave(parseFor(m.type, text));
         (e.target as HTMLInputElement).blur();
       }}
     />

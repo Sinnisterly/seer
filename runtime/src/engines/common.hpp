@@ -99,8 +99,11 @@ inline bool write_typed(uintptr_t addr, const std::string& type, const json& v)
     if (t == "uint16" || t == "ushort" || t == "char") return mem::write<uint16_t>(addr, (uint16_t)num());
     if (t == "int32" || t == "int" || t == "enum") return mem::write<int32_t>(addr, (int32_t)num());
     if (t == "uint32" || t == "uint") return mem::write<uint32_t>(addr, (uint32_t)num());
-    if (t == "int64" || t == "long") return mem::write<int64_t>(addr, (int64_t)num());
-    if (t == "uint64" || t == "ulong") return mem::write<uint64_t>(addr, (uint64_t)num());
+    // 64-bit integers must not pass through a double.
+    if (t == "int64" || t == "long")
+        return mem::write<int64_t>(addr, v.is_number_integer() ? v.get<int64_t>() : v.is_string() ? std::stoll(v.get<std::string>()) : (int64_t)num());
+    if (t == "uint64" || t == "ulong")
+        return mem::write<uint64_t>(addr, v.is_number_integer() ? v.get<uint64_t>() : v.is_string() ? std::stoull(v.get<std::string>()) : (uint64_t)num());
     if (t == "float" || t == "single") return mem::write<float>(addr, (float)num());
     if (t == "double") return mem::write<double>(addr, num());
     return false;

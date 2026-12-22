@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { ChainStep, Json } from "../../protocol";
 import { usePoll, useStore } from "../../lib/store";
 import { refFromExpr, type Picked } from "../../lib/refs";
-import { parseNumber } from "../../lib/num";
+import { parseValue } from "../../lib/num";
 import { Icon } from "../../ui/Icon";
 import { CopyButton, Empty, IconBtn, Seg } from "../../ui/controls";
 import { Tip } from "../../ui/Tooltip";
@@ -114,7 +114,7 @@ function MemoryTool({ expr, setExpr, onFeature, onPin, onWatch }: ToolProps) {
                 <input className="input sm mono grow" value={wVal} onChange={(e) => setWVal(e.target.value)} placeholder={wType === "bytes" ? "90 90 90" : "value"} aria-label="New value" />
                 <button className="btn sm" onClick={async () => {
                   try {
-                    const value: Json = wType === "bytes" || wType === "ptr" ? wVal : wType === "bool" ? wVal === "true" || wVal === "1" : parseNumber(wVal);
+                    const value: Json = wType === "bytes" || wType === "ptr" ? wVal : wType === "bool" ? wVal === "true" || wVal === "1" : parseValue(wVal);
                     await t.request("mem.write", { address: selAddr, type: wType, value });
                     toast("success", `Wrote ${wVal}`, selAddr);
                     load();
@@ -283,7 +283,7 @@ function StructTool({ expr }: ToolProps) {
                   <input className="val-edit" defaultValue={String(r.value)} key={String(r.value)} aria-label={`${r.name} value`} onKeyDown={async (e) => {
                     if (e.key !== "Enter") return;
                     const text = (e.target as HTMLInputElement).value;
-                    try { await t.request("mem.write", { address: r.address, type: r.type, value: r.type === "ptr" ? text : r.type === "bool" ? text === "true" : parseNumber(text) }); }
+                    try { await t.request("mem.write", { address: r.address, type: r.type, value: r.type === "ptr" ? text : r.type === "bool" ? text === "true" : parseValue(text) }); }
                     catch (err) { fail("Write failed", err); }
                   }} />
                 </td>
@@ -309,7 +309,7 @@ function CallTool({ expr }: ToolProps) {
       <label className="field"><span>Arguments (up to 6, comma separated)</span><input className="input mono" value={args} placeholder="0x1F0A0000, 25" onChange={(e) => setArgs(e.target.value)} spellCheck={false} /><small>Numbers, true or false, or address expressions.</small></label>
       <div className="row">
         <button className="btn primary" onClick={async () => {
-          const list: Json[] = args.split(",").map((s) => s.trim()).filter(Boolean).map((s) => (/^-?\d+$/.test(s) ? Number(s) : s === "true" ? true : s === "false" ? false : s));
+          const list: Json[] = args.split(",").map((s) => s.trim()).filter(Boolean).map((s) => (/^-?\d+$/.test(s) ? parseValue(s) : s === "true" ? true : s === "false" ? false : s));
           try { const r = await t.request<{ result: string; resultInt: number }>("func.call", { expr: addr, args: list }); setOut(`${r.result} (${r.resultInt})`); }
           catch (e) { setOut(null); fail("Call failed", e); }
         }}><Icon name="play" size={12} /> Call</button>

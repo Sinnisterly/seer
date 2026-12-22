@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { DiscoverItem, DiscoverReply, EngineId, Json } from "../protocol";
 import { useRequest, useStore } from "../lib/store";
 import { valueTypeOf, type Picked } from "../lib/refs";
-import { parseNumber } from "../lib/num";
+import { parseValue } from "../lib/num";
 import { Icon } from "../ui/Icon";
 import { Empty, IconBtn } from "../ui/controls";
 import { Term } from "../ui/Term";
@@ -60,7 +60,7 @@ function Value({ engine, it, live }: { engine: EngineId; it: DiscoverItem; live:
     );
   }
   return (
-    <form className="row" style={{ gap: 6 }} onSubmit={(e) => { e.preventDefault(); if (draft == null) return; try { write(parseNumber(draft)); } catch (err) { toast("error", "Could not change it", errText(err)); } }}>
+    <form className="row" style={{ gap: 6 }} onSubmit={(e) => { e.preventDefault(); if (draft == null) return; try { write(parseValue(draft)); } catch (err) { toast("error", "Could not change it", errText(err)); } }}>
       <input
         className="input sm mono"
         style={{ width: 92, textAlign: "right" }}

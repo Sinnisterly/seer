@@ -117,7 +117,8 @@ public:
         if (!a) return false;
         auto t = symbols::type_from(ref.value("value_type", "float")).value_or(symbols::Type::F32);
         double d = v.is_boolean() ? (v.get<bool>() ? 1.0 : 0.0) : v.is_number() ? v.get<double>() : 0.0;
-        json out = (t == symbols::Type::F32 || t == symbols::Type::F64) ? json(d) : t == symbols::Type::Bool ? json(d != 0) : json((int64_t)std::llround(d));
+        json out = (t == symbols::Type::F32 || t == symbols::Type::F64) ? json(d) : t == symbols::Type::Bool ? json(d != 0)
+                 : v.is_number_integer() ? v : json((int64_t)std::llround(d));  // integers stay exact
         return symbols::write_value(*a, t, out);
     }
 

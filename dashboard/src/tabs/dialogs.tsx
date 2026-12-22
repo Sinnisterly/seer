@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { FeatureDef, FeatureKind, Json } from "../protocol";
 import { useStore } from "../lib/store";
 import { refFromExpr, type Picked } from "../lib/refs";
-import { parseNumber } from "../lib/num";
+import { parseNumber, parseValue } from "../lib/num";
 import { Dialog } from "../ui/Dialog";
 import { HotkeyInput } from "../ui/controls";
 import { Icon } from "../ui/Icon";
@@ -50,11 +50,13 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
     setGroup("");
     setKind(picked.isMethod ? (picked.boolArg ? "toggle" : "call") : picked.bytes ? "patch" : picked.valueType === "bool" ? "toggle" : "freeze");
     setOnValue("1");
-    setOffValue(typeof picked.value === "number" && picked.valueType !== "bool" ? String(picked.value) : "0");
+    // 64-bit values too large for a double arrive as strings of digits.
+    const digits = typeof picked.value === "number" || (typeof picked.value === "string" && /^-?\d+$/.test(picked.value));
+    setOffValue(digits && picked.valueType !== "bool" ? String(picked.value) : "0");
     setHold(false);
     setValueType(picked.valueType);
     const v = picked.value;
-    setValue(typeof v === "number" ? String(v) : typeof v === "boolean" ? (v ? "1" : "0") : "0");
+    setValue(digits ? String(v) : typeof v === "boolean" ? (v ? "1" : "0") : "0");
     setMin("0");
     setMax(typeof v === "number" && v > 100 ? String(Math.ceil(v * 2)) : "100");
     setBytes(picked.bytes ?? "90 90 90 90 90");
@@ -67,7 +69,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
       ? k.method || (k.value === "toggle" && boolArg) || (k.value === "patch" && native)
       : !k.method && (k.value !== "patch" || native));
   const isBool = valueType === "bool";
-  const num = (x: string) => (isBool ? Number(x) !== 0 : parseNumber(x));
+  const num = (x: string) => (isBool ? Number(x) !== 0 : parseValue(x));
   const hasValue = ["freeze", "set", "scale", "clamp"].includes(kind);
 
   // Writes the value (or calls the method) once, so the user sees it work before saving.

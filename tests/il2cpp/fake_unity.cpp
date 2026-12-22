@@ -14,8 +14,13 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 
+// Neighbors that are equal as doubles, for the 64-bit scan test.
+static volatile long long g_wide[2] = { 0x0123456789ABCDEF, 0x0123456789ABCDF0 };
+
 int main(int argc, char** argv)
 {
+    (void)g_wide[0];
+    (void)g_wide[1];
     int seconds = argc > 1 ? atoi(argv[1]) : 20;
     GetFileVersionInfoSizeW(L"kernel32.dll", nullptr);  // keeps the version.dll import
     WNDCLASSW wc{};

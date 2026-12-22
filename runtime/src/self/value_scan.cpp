@@ -27,7 +27,7 @@ enum class Type { I8, I16, I32, I64, F32, F64 };
 struct Hit
 {
     uintptr_t addr;
-    double last;
+    uint64_t last;  // the bytes as read, so 64-bit integers stay exact
 };
 void register_block(void* p);
 void unregister_block(void* p);
@@ -131,6 +131,34 @@ bool equal(double have, double want, Type t)
     return std::abs(have - want) <= tol;
 }
 
+int64_t whole_of(uint64_t bits) { return static_cast<int64_t>(bits); }
+double decode(uint64_t bits, Type t) { return decode(reinterpret_cast<const uint8_t*>(&bits), t); }
+json shown(uint64_t bits, Type t) { return t == Type::I64 ? json(whole_of(bits)) : json(decode(bits, t)); }
+
+// The searched value: as a double, and exact for int64 where a double cannot be.
+struct Want
+{
+    double number = 0;
+    int64_t whole = 0;
+};
+
+Want want_of(const json& v)
+{
+    Want w;
+    if (v.is_number_integer()) return { v.get<double>(), v.get<int64_t>() };
+    std::string s = v.is_number() ? "" : v.get<std::string>();
+    w.number = v.is_number() ? v.get<double>() : std::stod(s);
+    if (!s.empty() && s.find_first_of(".eE") == std::string::npos) w.whole = std::stoll(s);
+    else if (std::abs(w.number) < 9.2e18) w.whole = static_cast<int64_t>(w.number);
+    return w;
+}
+
+bool matches(uint64_t bits, const Want& want, Type t)
+{
+    if (t == Type::I64) return want.number == std::floor(want.number) && whole_of(bits) == want.whole;
+    return equal(decode(bits, t), want.number, t);
+}
+
 // Memory the game can write to, minus this DLL and guard pages.
 struct Region
 {
@@ -193,7 +221,7 @@ void finish(const std::string& msg)
     detail::emit("scan", scan_status());
 }
 
-void run_first(Type t, double want, bool unknown)
+void run_first(Type t, Want want, bool unknown)
 {
     auto list = regions();
     size_t total = 0, done = 0;
@@ -206,10 +234,11 @@ void run_first(Type t, double want, bool unknown)
         each_chunk(r, [&](uintptr_t base, const uint8_t* p, size_t n) {
             if (too_many) return;
             for (size_t i = 0; i + sz <= n; i += step) {
-                double v = decode(p + i, t);
-                if (unknown ? (is_float(t) ? std::isfinite(v) : true) : equal(v, want, t)) {
+                uint64_t bits = 0;
+                memcpy(&bits, p + i, sz);
+                if (unknown ? (is_float(t) ? std::isfinite(decode(bits, t)) : true) : matches(bits, want, t)) {
                     if (hits.size() >= kMaxHits) { too_many = true; return; }
-                    hits.push_back({ base + i, v });
+                    hits.push_back({ base + i, bits });
                 }
             }
         });
@@ -232,7 +261,7 @@ void run_first(Type t, double want, bool unknown)
                     : std::format("Found {} place{}.", count, count == 1 ? "" : "s"));
 }
 
-void run_next(const std::string& mode, double want)
+void run_next(const std::string& mode, Want want)
 {
     PageVec<Hit> hits;
     Type t;
@@ -244,18 +273,20 @@ void run_next(const std::string& mode, double want)
     PageVec<Hit> keep;
     keep.reserve(hits.size() / 4);
     size_t sz = size_of(t);
-    uint8_t buf[8];
+    auto moved = [&](auto now, auto was) {
+        if (mode == "changed") return now != was;
+        if (mode == "unchanged") return now == was;
+        if (mode == "increased") return now > was;
+        return now < was;
+    };
     for (size_t i = 0; i < hits.size(); i++) {
         auto& h = hits[i];
-        if (!peek(h.addr, buf, sz)) continue;
-        double v = decode(buf, t);
-        bool ok = false;
-        if (mode == "exact") ok = equal(v, want, t);
-        else if (mode == "changed") ok = v != h.last;
-        else if (mode == "unchanged") ok = v == h.last;
-        else if (mode == "increased") ok = v > h.last;
-        else if (mode == "decreased") ok = v < h.last;
-        if (ok) keep.push_back({ h.addr, v });
+        uint64_t bits = 0;
+        if (!peek(h.addr, &bits, sz)) continue;
+        bool ok = mode == "exact" ? matches(bits, want, t)
+                : t == Type::I64  ? moved(whole_of(bits), whole_of(h.last))
+                                  : moved(decode(bits, t), decode(h.last, t));
+        if (ok) keep.push_back({ h.addr, bits });
         if (i % 100000 == 0) g_progress = (int)(i * 100 / std::max<size_t>(1, hits.size()));
     }
     size_t count = keep.size();
@@ -304,10 +335,10 @@ json scan_first(const json& a)
     Type t;
     if (!parse_type(a.value("type", "int32"), t)) throw std::runtime_error("type must be int8, int16, int32, int64, float or double");
     bool unknown = a.value("unknown", false);
-    double want = 0;
+    Want want;
     if (!unknown) {
         if (!a.contains("value")) throw std::runtime_error("type the value you see in game");
-        want = a["value"].is_number() ? a["value"].get<double>() : std::stod(a["value"].get<std::string>());
+        want = want_of(a["value"]);
     }
     start_job([t, want, unknown] { run_first(t, want, unknown); });
     return scan_status();
@@ -322,10 +353,10 @@ json scan_next(const json& a)
         std::lock_guard lock(g_mutex);
         if (g_round == 0) throw std::runtime_error("start with a first scan");
     }
-    double want = 0;
+    Want want;
     if (mode == "exact") {
         if (!a.contains("value")) throw std::runtime_error("type the value you see in game now");
-        want = a["value"].is_number() ? a["value"].get<double>() : std::stod(a["value"].get<std::string>());
+        want = want_of(a["value"]);
     }
     start_job([mode, want] { run_next(mode, want); });
     return scan_status();
@@ -357,7 +388,9 @@ json scan_results(const json& a)
         bool st = false;
         std::string w = where(h.addr, &st);
         bool live = peek(h.addr, buf, sz);
-        rows.push_back({ { "address", util::hex(h.addr) }, { "value", live ? decode(buf, t) : h.last }, { "previous", h.last },
+        uint64_t now = 0;
+        if (live) memcpy(&now, buf, sz);
+        rows.push_back({ { "address", util::hex(h.addr) }, { "value", shown(live ? now : h.last, t) }, { "previous", shown(h.last, t) },
                          { "live", live }, { "static", st }, { "module", w } });
     }
     return { { "total", total }, { "offset", off }, { "rows", rows }, { "type", type_name(t) } };

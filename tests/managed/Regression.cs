@@ -136,8 +136,12 @@ class Regression
         catch (InvalidOperationException) { }
     }
 
+    public static ulong Big;
+
     static void Main()
     {
+        Entry.Handle("{\"op\":\"set\",\"args\":{\"id\":\"t:" + typeof(Regression).AssemblyQualifiedName + "\",\"member\":\"Big\",\"value\":18446744073709551615}}");
+        if (Big != ulong.MaxValue) throw new Exception("A large unsigned value arrived as " + Big);
         Structs();
         GodotMenuSteps();
         Check("\"field\":\"Health\",\"type\":\"Int32\"", "ok");

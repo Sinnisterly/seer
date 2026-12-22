@@ -1287,8 +1287,10 @@ private:
             if (!std::isfinite(value)) return false;
             auto type = prim(p.type);
             if (type == "float" && std::abs(value) > std::numeric_limits<float>::max()) return false;
-            if (type != "float" && type != "double") {
-                bool sign = type.starts_with("int");
+            bool sign = type.starts_with("int");
+            // A 64-bit integer in range is exact as it is: the double check below would round INT64_MAX out.
+            bool exact = p.size == 8 && v.is_number_integer() && (sign ? v <= INT64_MAX : v >= 0);
+            if (type != "float" && type != "double" && !exact) {
                 double limit = std::ldexp(1.0, p.size * 8 - int(sign));
                 if (std::trunc(value) != value || value < (sign ? -limit : 0) || value >= limit) return false;
             }

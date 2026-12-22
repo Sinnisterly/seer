@@ -1,7 +1,8 @@
 // Message shapes shared by the DLL server, the mock backend and the UI.
 // Requests: {id, op, args}. Replies: {id, ok, result | error}. Events: {event, data}.
 
-export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
+// bigint only travels outward: see lib/num.ts.
+export type Json = null | boolean | number | bigint | string | Json[] | { [k: string]: Json };
 
 export interface Request { id: number; op: string; args?: unknown }
 export interface Reply { id: number; ok: boolean; result?: unknown; error?: string }
@@ -154,7 +155,7 @@ export interface DiscoverReply { categories: DiscoverCategory[]; scanned: number
 export type ScanType = "int8" | "int16" | "int32" | "int64" | "float" | "double";
 export type ScanMode = "exact" | "changed" | "unchanged" | "increased" | "decreased";
 export interface ScanStatus { busy: boolean; progress: number; count: number; round: number; type: ScanType; message: string; tooMany: boolean }
-export interface ScanRow { address: string; value: number; previous: number; live: boolean; static: boolean; module: string }
+export interface ScanRow { address: string; value: number | string; previous: number | string; live: boolean; static: boolean; module: string }
 export interface ScanResults { total: number; offset: number; rows: ScanRow[]; type: ScanType }
 
 export type MenuItemType = "feature" | "text" | "header" | "separator" | "all-features";

@@ -144,7 +144,8 @@ function WatchesCard() {
   useEvent<{ t: number; values: { id: number; value: Json }[] }>("watch", (d) => {
     for (const v of d.values) {
       const h = hist.current.get(v.id) ?? [];
-      if (typeof v.value === "number") h.push(v.value);
+      // 64-bit values too large for a double arrive as strings. The graph can round them.
+      if (typeof v.value === "number" || (typeof v.value === "string" && /^-?\d{16,}$/.test(v.value))) h.push(Number(v.value));
       if (h.length > 60) h.shift();
       hist.current.set(v.id, h);
     }

@@ -73,7 +73,8 @@ async function connect(child, previous) {
   const request = (op, args = {}, expected = true) => new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(Error(op + " timed out")), 5000);
     socket.onmessage = event => {
-      const m = JSON.parse(event.data);
+      // Keep 64-bit integers as their digits: a double cannot hold them.
+      const m = JSON.parse(event.data, (_, v, c) => typeof v === "number" && !Number.isSafeInteger(v) && /^-?\d+$/.test(c.source) ? c.source : v);
       if (m.id !== id) return;
       clearTimeout(timer);
       if (m.ok === expected) resolve(m.result);
@@ -120,6 +121,25 @@ for (let run = 0; run < 3; ++run) {
   try {
     assert.ok((await request("engines")).some(e => e.id === "unity" && e.ready));
     assert.ok((await request("explorer.classes", {engine: "unity"})).classes.length);
+    // 64-bit values are exact through the scanner, memory writes and native refs.
+    const wide = "81985529216486895", raw = text => JSON.rawJSON(text);
+    const scanned = async () => {
+      for (let i = 0; i < 300 && (await request("scan.status")).busy; i++) await sleep(50);
+      return (await request("scan.results", {limit: 500})).rows;
+    };
+    await request("scan.first", {type: "int64", value: raw(wide)});
+    let rows = await scanned();
+    // previous is what matched. Some heap copies change before the results are read.
+    assert.deepEqual([...new Set(rows.map(r => r.previous))], [wide]);
+    const spot = rows.find(r => r.static && r.module.startsWith("FakeUnity.exe+"));
+    assert.ok(spot, "The fixture's own value was not found");
+    await request("mem.write", {address: spot.address, type: "int64", value: raw("81985529216486897")});
+    assert.equal((await request("mem.value", {address: spot.address})).int64, "81985529216486897");
+    await request("scan.next", {mode: "increased"});
+    assert.ok((await scanned()).some(r => r.address === spot.address && r.value === "81985529216486897"));
+    const native = {engine: "native", type: "address", address: spot.address, value_type: "int64"};
+    assert.equal((await request("ref.write", {ref: native, value: raw("-9223372036854775807")})).value, "-9223372036854775807");
+    await request("scan.reset");
     const list = async () => (await request("features.list")).defs;
     const target = {engine:"unity", ns:"Game", class:"Player", instance:"first", field:"gold"};
     if (!run) {

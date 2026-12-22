@@ -1,12 +1,24 @@
 #include "engines/unreal_sparse.hpp"
 #include "engines/collection_path.hpp"
 #include "engines/unreal_sdk.hpp"
+#include "engines/common.hpp"
 
 #include <map>
 #include <utility>
 
+// The two runtime calls write_typed needs, against this test's own memory.
+namespace loathe {
+bool mem::write(uintptr_t addr, const void* data, size_t n) { std::memcpy(reinterpret_cast<void*>(addr), data, n); return true; }
+std::string util::lower(std::string_view s) { std::string out(s); for (auto& c : out) c = (char)std::tolower((unsigned char)c); return out; }
+}
+
 int main()
 {
+    int64_t whole = 0;
+    uint64_t wide = 0;
+    if (!loathe::engines::write_typed((uintptr_t)&whole, "int64", loathe::json(int64_t{ 76561198000000001 })) || whole != 76561198000000001) return 40;
+    if (!loathe::engines::write_typed((uintptr_t)&wide, "uint64", loathe::json(UINT64_MAX)) || wide != UINT64_MAX) return 41;
+    if (!loathe::engines::write_typed((uintptr_t)&wide, "uint64", loathe::json("18446744073709551615")) || wide != UINT64_MAX) return 42;
     loathe::engines::CollectionStep step;
     if (!step.parse("Players[12]") || step.member != "Players" || step.index != 12) return 30;
     if (!step.parse("Stats") || step.index != -1) return 31;

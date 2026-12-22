@@ -144,6 +144,7 @@ template <class T> static bool put(uintptr_t addr, const json& v)
         try {
             if constexpr (std::is_floating_point_v<T>) x = static_cast<T>(std::stod(s));
             else if (s.rfind("0x", 0) == 0 || s.rfind("0X", 0) == 0) x = static_cast<T>(util::parse_hex(s).value_or(0));
+            else if constexpr (std::is_unsigned_v<T>) x = static_cast<T>(std::stoull(s));
             else x = static_cast<T>(std::stoll(s));
         } catch (...) {
             return false;

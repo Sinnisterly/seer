@@ -1,5 +1,6 @@
 import { MockBackend } from "../mock/backend";
 import { Emitter, type ConnState, type Listener, type Transport } from "./client";
+import { decodeWire, encodeWire } from "../lib/num";
 
 // Runs the mock game inside the page. Used by `npm run dev` and when the page
 // is opened without a token, so the UI can be tried without a game.
@@ -10,7 +11,8 @@ export class MockTransport implements Transport {
 
   async request<T>(op: string, args?: unknown): Promise<T> {
     await new Promise((r) => setTimeout(r, 40 + Math.random() * 80));
-    const reply = this.backend.handle({ id: 0, op, args: args ?? {} });
+    // Through the same text form as the game's socket.
+    const reply = this.backend.handle({ id: 0, op, args: decodeWire(encodeWire(args ?? {})) as object });
     if (!reply.ok) throw new Error(reply.error);
     return structuredClone(reply.result) as T;
   }

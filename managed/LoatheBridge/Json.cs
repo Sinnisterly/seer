@@ -75,6 +75,8 @@ namespace Loathe.Bridge
             if (num.Length == 0) throw new FormatException("bad JSON value");
             long l;
             if (num.IndexOfAny(new[] { '.', 'e', 'E' }) < 0 && long.TryParse(num, NumberStyles.Integer, CultureInfo.InvariantCulture, out l)) return l;
+            ulong u;
+            if (ulong.TryParse(num, NumberStyles.None, CultureInfo.InvariantCulture, out u)) return u;
             return double.Parse(num, NumberStyles.Float, CultureInfo.InvariantCulture);
         }
 

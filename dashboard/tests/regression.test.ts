@@ -89,5 +89,18 @@ test("the page policy lists each inline script by hash and allows no other", () 
   // sha256 of "a()" and of "b()\n", as a browser computes them.
   assert.match(policy, /script-src 'sha256-[^']+' 'sha256-[^']+';/);
   assert.equal(policy, csp('<script>a()</script><script type="module">b()\n</script>'));
+  assert.throws(() => csp("<script>\0</script>"), /NUL/);
   assert.doesNotMatch(policy.match(/default-src ([^;]*)/)![1], /unsafe-inline/);
+});
+
+import { decodeWire, encodeWire } from "../src/lib/num";
+
+test("64-bit integers cross the wire digit for digit", () => {
+  const reply = decodeWire('{"a":76561198000000001,"b":-9223372036854775808,"c":1.2345678901234567,"s":"id 76561198000000001","q":"\\"12345678901234567","n":42,"e":1e300}') as any;
+  assert.deepEqual(reply, { a: "76561198000000001", b: "-9223372036854775808", c: 1.2345678901234567, s: "id 76561198000000001", q: "\"12345678901234567", n: 42, e: 1e300 });
+  for (const type of ["Int64", "UInt64", "int64"]) {
+    const sent = encodeWire({ value: parseFor(type, "18446744073709551615"), name: "x" });
+    assert.equal(sent, '{"value":18446744073709551615,"name":"x"}');
+  }
+  assert.equal(parseFor("Int64", "25"), 25);
 });

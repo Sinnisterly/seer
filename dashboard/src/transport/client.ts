@@ -1,4 +1,5 @@
 import type { EventMsg, Reply } from "../protocol";
+import { decodeWire, encodeWire } from "../lib/num";
 
 export type Listener = (data: unknown) => void;
 export type ConnState = "connecting" | "open" | "closed" | "denied";
@@ -68,7 +69,7 @@ export class WsTransport implements Transport {
     ws.onmessage = (e) => {
       let msg: Reply & EventMsg;
       try {
-        msg = JSON.parse(String(e.data));
+        msg = decodeWire(String(e.data)) as Reply & EventMsg;
       } catch {
         return;
       }
@@ -120,7 +121,7 @@ export class WsTransport implements Transport {
   request<T>(op: string, args?: unknown): Promise<T> {
     if (this.stopped || this.state === "denied") return Promise.reject(new Error("connection closed"));
     const id = this.next++;
-    const text = JSON.stringify({ id, op, args: args ?? {} });
+    const text = encodeWire({ id, op, args: args ?? {} });
     return new Promise<T>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         this.queue.delete(id);

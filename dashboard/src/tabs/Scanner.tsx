@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { Json, ScanMode, ScanResults, ScanRow, ScanStatus, ScanType } from "../protocol";
 import { useEvent, useStore } from "../lib/store";
 import type { Picked } from "../lib/refs";
-import { parseNumber } from "../lib/num";
+import { parseValue } from "../lib/num";
 import { Icon } from "../ui/Icon";
 import { CopyButton, Empty, IconBtn } from "../ui/controls";
 import { Term } from "../ui/Term";
@@ -36,6 +36,9 @@ function pickedOf(r: ScanRow, type: ScanType): Picked {
   const ref: Record<string, Json> = r.static && plus > 0 ? { type: "module", module: r.module.slice(0, plus), rva: r.module.slice(plus + 1) } : { type: "address", address: r.address };
   return { engine: "native", label: r.static ? r.module : r.address, ref, valueType: type, value: r.value };
 }
+
+// A string is a 64-bit value too large for a double: show it as it is.
+const shown = (v: number | string) => (typeof v === "string" ? v : String(Math.round(v * 1000) / 1000));
 
 export function Scanner() {
   const { t } = useStore();
@@ -87,7 +90,7 @@ export function Scanner() {
 
   const write = async (r: ScanRow) => {
     try {
-      const v = parseNumber(edit[r.address] ?? "");
+      const v = parseValue(edit[r.address] ?? "");
       await t.request("mem.write", { address: r.address, type: res?.type ?? type, value: v });
       setEdit((e) => { const n = { ...e }; delete n[r.address]; return n; });
       loadResults();
@@ -129,7 +132,7 @@ export function Scanner() {
       </ol>
 
       <section className="card">
-        <form className="card-body scan-form" onSubmit={(e) => { e.preventDefault(); if (!canGo) return; run(started ? "scan.next" : "scan.first", started ? { mode, value: num } : { type, value: num }); }}>
+        <form className="card-body scan-form" onSubmit={(e) => { e.preventDefault(); if (!canGo) return; const v = needValue ? parseValue(value) : undefined; run(started ? "scan.next" : "scan.first", started ? { mode, value: v } : { type, value: v }); }}>
           {!started ? (
             <label className="field" style={{ minWidth: 220 }}>
               <span>What kind of number</span>
@@ -197,11 +200,11 @@ export function Scanner() {
                       <td>
                         <form className="row" style={{ gap: 6 }} onSubmit={(e) => { e.preventDefault(); write(r); }}>
                           <input className="input sm mono" style={{ width: 100, textAlign: "right" }} aria-label={`New value at ${r.address}`}
-                            value={edit[r.address] ?? String(Math.round(r.value * 1000) / 1000)} onChange={(e) => setEdit((x) => ({ ...x, [r.address]: e.target.value }))} />
+                            value={edit[r.address] ?? shown(r.value)} onChange={(e) => setEdit((x) => ({ ...x, [r.address]: e.target.value }))} />
                           {edit[r.address] != null && <button className="btn sm primary" type="submit">Set</button>}
                         </form>
                       </td>
-                      <td className="num muted">{Math.round(r.previous * 1000) / 1000}</td>
+                      <td className="num muted">{shown(r.previous)}</td>
                       <td>{r.static ? <span className="badge ok">Every run</span> : <Tip content="On the heap: the address changes every time you start the game. Fine for testing. For a mod, use it to find the object in the Explorer."><span className="badge pending" tabIndex={0}>This run</span></Tip>}</td>
                       <td>
                         <div className="row" style={{ gap: 2, flexWrap: "nowrap" }}>
