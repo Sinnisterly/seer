@@ -58,6 +58,8 @@ Shows the game Seer found (name, engine, version, graphics API, exe) and the nex
 
 Seer looks through the game's classes for names like health, gold, speed, god mode and debug, and lists the best matches per category. Switches can be flipped and numbers changed right there, and values refresh every 2 seconds. Test in game, then **Save as feature**. Actions (methods with no arguments) have a **Run** button. Methods that take one true or false value, like `SetGodMode(bool)`, get **On** and **Off** buttons. Get and Set pairs such as `GetHealth()` and `SetHealth(float)` show as one value: some games keep the real value there, not in a field.
 
+In Unreal games, a row with a value or a button has a live object right now. The other rows need you to be further into the game, for example in a level with your character.
+
 In Unity Mono and .NET games, Discover also checks stored player and world data, including up to 64 entries per array or list. The owner column shows which entry supplied the value. For example, `Players[1]` is the second slot. An index follows the slot if the game reorders its players. Open Discover again after a scene change to find new objects. The scan limits how many objects it visits, and each category shows up to ten matches.
 
 ![Discover](screenshots/21-discover.png)

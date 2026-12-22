@@ -6,6 +6,7 @@ Fixes from a full code and security review.
 
 New:
 
+- 64-bit and 32-bit DLLs are ready to download. GitHub Actions builds them, with checksums and a verification record you can check with `gh attestation verify`.
 - GDScript games: in Godot 4.1 and later the Explorer, search, Discover, features, method calls and the dumper work without any offsets, on 64-bit and 32-bit.
 - The in-game menu and status text draw inside Vulkan games, exclusive fullscreen included. The Windows overlay is now the fallback.
 - Unreal Engine 5.3 to 5.8: properties can be read and edited. Seer measures the layout in the running game for every Unreal 4 and 5 version, including builds with a changed object table, case-preserving names or numbers kept in the name table.
@@ -14,6 +15,13 @@ New:
 
 Menu and dashboard fixes:
 
+- Pressing Enter in a value box sends only what you typed.
+- Editing a clamp feature changes the limits it uses.
+- The dashboard says when it has lost the game and refuses edits until it is back. It used to look as if they had worked.
+- Leaving with unsaved menu edits asks first.
+- Exporting saves only a real DLL, in every browser.
+- Hotkeys that the game cannot use are refused, and Tab still moves between controls.
+- The dashboard can no longer turn off the hooks that draw Seer's own menu.
 - A long menu title or name with accented or non-Latin characters no longer stops the layout from saving.
 - A wrong value in `mod_menu.json` is skipped and logged. It no longer stops features and the dashboard from starting.
 - When Seer has to clean up `mod_menu.json`, it keeps your original as a `.broken` copy, and it keeps a `.bak` of the last good menu.
@@ -23,6 +31,12 @@ Menu and dashboard fixes:
 
 Things that work differently now:
 
+- A renamed Unity, .NET or Unreal member that is found only by a similar name waits for your approval in Offsets & Log, under either repair policy. Rescan keeps the approval, and Save makes it permanent.
+- One pattern counts as one vote when Seer repairs a target. Some repairs that used to be applied on their own now ask you.
+- IL2CPP: a saved method runs only the exact version it names. If the game changed it, pick it again in the Explorer.
+- IL2CPP: skipping a method is refused when other methods share its code, and features can no longer write to constants.
+- A feature whose value is out of reach can be turned off, edited and deleted. The log says when the original value was not put back.
+- A damaged exported menu does nothing. It used to open the full dashboard.
 - Feature values, on and off, and hotkeys are saved about a third of a second after you change them, on a background thread. Slider changes from a mod or menu no longer stall the game. If the save fails, the change stays on and the Features tab says it is not saved.
 - `targets::get()` returns `std::optional<Target>` instead of a pointer. C++ mods that wrote `auto* t = targets::get(...)` need `auto t`. The C API is unchanged.
 - Unreal names in UE4.23 and later show their number, such as `Rifle_3`. Saved features with the short name still work.
@@ -33,6 +47,10 @@ Things that work differently now:
 
 Crashes and hangs:
 
+- The game keeps running after Seer catches a second stack overflow.
+- A DirectX 12 setup that fails partway no longer blocks the game from resizing its window.
+- Mouse and keyboard input can no longer collide with the in-game menu while it draws.
+- Dumping a native game skips memory that cannot be read.
 - The game's main thread can use the feature and target API while features or a rescan are running. This used to stall or hang the game.
 - A slow or stuck dashboard tab no longer blocks the game.
 - Deeply nested address expressions, garbled module exports and an oversized Unreal object table no longer crash the game.
@@ -48,6 +66,9 @@ Features and saved files:
 
 Engines:
 
+- Unreal: Discover builds its list from the game's own classes, ranks health and movement first, and drops names that only look like game values.
+- Unreal: Seer no longer mistakes a class template for the live object.
+- Godot: Discover finds the player's health in more C# games, and a write to a GDScript variable that does not exist reports an error.
 - IL2CPP: dictionary and hash set lookups work in real games, objects are found again after the game replaces them, and skipped methods return a proper zero. Static reference fields can be written, and an object of the wrong type is refused.
 - Unreal: functions are called only on objects that are still alive. Setting `UObject.ProcessEvent` no longer turns off layout detection, and live objects list all their functions in games that link only the first one.
 - Godot: the scene tree is read once per node at any depth, and the in-game menu keeps decimals.
@@ -64,6 +85,8 @@ Dashboard:
 
 Building:
 
+- Visual Studio builds made with the presets no longer need the Visual C++ Redistributable. A project that adds Seer can do the same with `CMAKE_MSVC_RUNTIME_LIBRARY`.
+- `loathe/engine.hpp` no longer causes unused parameter warnings.
 - A menu project that adds Seer with FetchContent or a submodule builds as the docs describe. It used to stop at missing packages, the C++ version or an empty dashboard file.
 - Every preset has a Visual Studio version, and they use the newest Visual Studio installed.
 
