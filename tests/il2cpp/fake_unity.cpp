@@ -84,6 +84,9 @@ int main(int argc, char** argv)
     }
     if (testing) {
         auto balanced = reinterpret_cast<int (*)()>(GetProcAddress(ga, "fake_balanced"));
+        // Seer is still working, so a worker may be mid-call. Only one that never lets go is a leak.
+        const DWORD until = GetTickCount() + 2000;
+        while (balanced && !balanced() && GetTickCount() < until) Sleep(1);
         if (!balanced || !balanced()) return 9;
     }
     DestroyWindow(wnd);
