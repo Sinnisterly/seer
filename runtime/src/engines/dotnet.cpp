@@ -4,6 +4,7 @@
 // (LoatheBridgeNet.dll) in the game's runtime. The bridge is the same code as the
 // Unity Mono bridge, built with SEER_DOTNET, so every explorer feature works the same.
 #include "core/internal.hpp"
+#include "engines/bridge_file.hpp"
 #include "engines/common.hpp"
 #include "engines/factories.hpp"
 #include "loathe/guard.hpp"
@@ -16,7 +17,6 @@
 #include <atomic>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -39,31 +39,6 @@ using HandleFn = char*(__stdcall*)(const char*, int);
 using FreeFn = void(__stdcall*)(char*);
 
 const char* kSection = "dotnet";
-
-// The bridge must be a file for ExecuteInDefaultAppDomain. It goes in %TEMP%\Seer,
-// named by its size and checksum so a newer Seer never loads an older copy.
-fs::path write_bridge(const std::string& bytes)
-{
-    uint32_t sum = 2166136261u;
-    for (unsigned char c : bytes) sum = (sum ^ c) * 16777619u;
-    wchar_t tmp[MAX_PATH];
-    DWORD n = GetTempPathW(MAX_PATH, tmp);
-    fs::path dir = n ? fs::path(std::wstring(tmp, n)) / L"Seer" : paths::data_dir();
-    std::error_code ec;
-    fs::create_directories(dir, ec);
-    fs::path file = dir / std::format(L"LoatheBridgeNet-{:x}-{:08x}.dll", bytes.size(), sum);
-    if (fs::exists(file, ec) && fs::file_size(file, ec) == bytes.size()) return file;
-    fs::path part = file;
-    part += std::format(L".{}.part", GetCurrentProcessId());
-    {
-        std::ofstream out(part, std::ios::binary | std::ios::trunc);
-        out.write(bytes.data(), (std::streamsize)bytes.size());
-        if (!out) return {};
-    }
-    // Another game may have written it at the same moment: theirs is identical, keep it.
-    if (!MoveFileExW(part.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) fs::remove(part, ec);
-    return fs::exists(file, ec) ? file : fs::path{};
-}
 
 class DotnetEngine : public Engine
 {
@@ -181,7 +156,9 @@ private:
 
         auto bytes = detail::resource("BRIDGE_NET");
         if (!bytes || bytes->empty()) return log::warn(".NET", "the embedded .NET bridge is missing");
-        fs::path file = write_bridge(*bytes);
+        wchar_t tmp[MAX_PATH];
+        DWORD n = GetTempPathW(MAX_PATH, tmp);
+        fs::path file = write_bridge(n ? fs::path(std::wstring(tmp, n)) / L"Seer" : paths::data_dir(), *bytes);
         if (file.empty()) return log::error(".NET", "could not write the bridge to the temp folder");
 
         void* host = nullptr;

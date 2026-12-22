@@ -1,8 +1,51 @@
+#include "engines/bridge_file.hpp"
 #include "self/metadata_layout.hpp"
+#include <cstdlib>
 #include <iostream>
 #include <string>
 
 using namespace loathe::metadata;
+
+// The bridge is loaded into the game, so a file someone else left in its folder must never be used.
+static void bridge_file()
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::current_path() / "seer-bridge-test";
+    fs::remove_all(dir);
+    const std::string bytes = "MZ genuine bridge", planted(bytes.size(), 'E');
+    auto check = [](bool ok, const char* what) {
+        if (ok) return;
+        std::cerr << what << "\n";
+        std::exit(1);
+    };
+    auto text = [](const fs::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    auto overwrite = [&](const fs::path& p) { std::ofstream(p, std::ios::binary | std::ios::trunc) << planted; };
+
+    const fs::path file = loathe::engines::write_bridge(dir, bytes);
+    check(text(file) == bytes, "The bridge was not written");
+    const fs::path other = dir.parent_path() / "seer-bridge-test-2";
+    fs::remove_all(other);
+    fs::create_directories(other);
+    overwrite(other / file.filename());
+    check(text(loathe::engines::write_bridge(other, bytes)) == bytes, "A planted file of the same size was used");
+
+    // A planted file that cannot be replaced: another name, never the stale file.
+    const fs::path third = dir.parent_path() / "seer-bridge-test-3";
+    fs::remove_all(third);
+    fs::create_directories(third);
+    overwrite(third / file.filename());
+    HANDLE held = CreateFileW((third / file.filename()).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    const fs::path fresh = loathe::engines::write_bridge(third, bytes);
+    check(text(fresh) == bytes, "No bridge when the planted file cannot be replaced");
+    CloseHandle(held);
+
+    // Until the runtime loads it, the file we checked cannot be swapped.
+    overwrite(fresh);
+    check(text(fresh) == bytes, "The checked bridge could be overwritten");
+}
 
 static void put(std::string& s, size_t at, uint32_t n) { std::memcpy(s.data() + at, &n, 4); }
 
@@ -58,5 +101,6 @@ int main()
     copy = v39;
     put(copy, 12, 0);
     reject(copy, "no data");
+    bridge_file();
     std::cout << "Metadata layout regression checks passed.\n";
 }
