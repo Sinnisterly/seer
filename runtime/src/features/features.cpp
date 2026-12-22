@@ -331,9 +331,9 @@ bool apply_enabled(State& s, bool on)
     bool skip_restore = false;
     if (k == "toggle" || k == "scale") {
         const auto owner = refresh_owner(s);
-        if (owner == OwnerState::error) return false;
-        if (on && owner == OwnerState::missing) return false;
+        if (on && (owner == OwnerState::error || owner == OwnerState::missing)) return false;
         skip_restore = !on && (owner != OwnerState::current || (k == "toggle" && !s.toggled));
+        if (!on && owner == OwnerState::error) log::warn("Features", "{}: the original value was not put back", s.def.value("name", "?"));
     }
     bool ok = true;
     // A waiting patch never went in, so turning it off has nothing to put back.
@@ -341,8 +341,13 @@ bool apply_enabled(State& s, bool on)
     else if (k == "toggle" && !skip_restore) ok = do_toggle(s, on, why);
     else if (k == "scale" && !on && !skip_restore && s.has_base) ok = write_num(s, s.base, why);
     if (!ok) {
-        log::warn("Features", "{}: {}", s.def.value("name", "?"), why);
-        return false;
+        // A value that cannot be reached must not keep the feature from being turned off.
+        // A patch is different: it is never forgotten while its bytes are in the game.
+        if (on || k == "patch") {
+            log::warn("Features", "{}: {}", s.def.value("name", "?"), why);
+            return false;
+        }
+        log::warn("Features", "{}: {}, the original value was not put back", s.def.value("name", "?"), why);
     }
     s.enabled = on;
     s.waiting = false;
@@ -875,6 +880,8 @@ json update(const std::string& id, const json& patch)
     if (!valid(candidate, why)) throw std::runtime_error(why);
     const bool was = s.enabled, waited = s.waiting;
     Busy busy(s);
+    // A value that is already out of reach stays off if the edit cannot start it.
+    const bool lost = was && kind_of(s) != "patch" && !check(s);
     if (was && !apply_enabled(s, false)) throw std::runtime_error("Could not disable the previous feature.");
     State previous = std::move(s);
     s = State{};
@@ -885,8 +892,8 @@ json update(const std::string& id, const json& patch)
         s.key = hotkey::parse(s.def.value("hotkey", ""));
         check(s);
         if (was && !is_action(kind_of(s)) && !apply_enabled(s, true)) {
-            if (!waited || kind_of(s) != "patch") throw std::runtime_error("Edited feature could not start.");
-            s.enabled = s.waiting = true;
+            if (waited && kind_of(s) == "patch") s.enabled = s.waiting = true;
+            else if (!lost) throw std::runtime_error("Edited feature could not start.");
         }
         if (!save()) throw std::runtime_error("Edit canceled. Check folder permissions.");
     } catch (...) {
