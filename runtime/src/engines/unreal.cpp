@@ -1,4 +1,5 @@
 #include "engines/unreal_sparse.hpp"
+#include "core/main_thread.hpp"
 #include "engines/collection_path.hpp"
 // Unreal explorer for UE3, UE4 and UE5. Finds GObjects and GNames (anchors from the
 // "unreal" section of mod_offsets.json first, a data scan second), then walks
@@ -307,25 +308,33 @@ public:
         return { { "value", read_prop(o, *p) } };
     }
 
+    // ProcessEvent only runs safely on the game thread. m_mutex is taken there and
+    // released before the call, so the game thread is never waited on while it is held.
     json invoke(const json& a) override
     {
-        std::lock_guard lock(m_mutex);
-        need_ready();
-        if (m_l.process_event < 0) throw std::runtime_error("set unreal.offsets.UObject.ProcessEvent (vtable index) in mod_offsets.json first");
-        uintptr_t o = obj_from_id(a.value("id", ""));
-        uintptr_t f = 0;
-        for (auto fn : funcs_of(class_of(o)))
-            if (name_of(fn) == a.value("member", "")) f = fn;
-        if (!o || !f) throw std::runtime_error("no such function");
-        int32_t size = val_at<int32_t>(f + m_l.props_size, 0);
-        if (size < 0 || size > 4096) throw std::runtime_error("this function's parameters look wrong");
-        std::vector<uint8_t> params(size + 16, 0);
-        uintptr_t vt = ptr_at(o);
-        uintptr_t pe = ptr_at(vt + m_l.process_event * P);
-        if (!pe) throw std::runtime_error("ProcessEvent not found at that vtable index");
-        using Fn = void(__fastcall*)(uintptr_t, uintptr_t, void*);
-        auto r = guarded([&] { reinterpret_cast<Fn>(pe)(o, f, params.data()); });
-        if (!r.ok) throw std::runtime_error("the call crashed: " + exception_name(r.code));
+        auto call = [&] {
+            std::unique_lock lock(m_mutex);
+            need_ready();
+            if (m_l.process_event < 0) throw std::runtime_error("set unreal.offsets.UObject.ProcessEvent (vtable index) in mod_offsets.json first");
+            uintptr_t o = obj_from_id(a.value("id", ""));
+            if (!registered_object(o)) throw std::runtime_error("this object is gone");
+            uintptr_t f = 0;
+            for (auto fn : funcs_of(class_of(o)))
+                if (name_of(fn) == a.value("member", "")) f = fn;
+            if (!f) throw std::runtime_error("no such function");
+            int32_t size = val_at<int32_t>(f + m_l.props_size, 0);
+            if (size < 0 || size > 4096) throw std::runtime_error("this function's parameters look wrong");
+            std::vector<uint8_t> params(size + 16, 0);
+            uintptr_t vt = ptr_at(o);
+            uintptr_t pe = ptr_at(vt + m_l.process_event * P);
+            if (!pe) throw std::runtime_error("ProcessEvent not found at that vtable index");
+            lock.unlock();
+            using Fn = void(__fastcall*)(uintptr_t, uintptr_t, void*);
+            auto r = guarded([&] { reinterpret_cast<Fn>(pe)(o, f, params.data()); });
+            if (!r.ok) throw std::runtime_error("the call crashed: " + exception_name(r.code));
+        };
+        if (!main_thread::run(call, 8000))
+            throw std::runtime_error("The game's main thread did not answer in time. It may be loading or paused, so try again in a moment.");
         return { { "result", "called" } };
     }
 

@@ -131,17 +131,20 @@ bool run(const std::function<void()>& fn, int timeout_ms)
 {
     if (detail::shutting_down() || detail::unity_closing()) return false;
     auto job = std::make_shared<Job>();
-    HWND window;
+    HWND window = nullptr;
     {
         std::lock_guard lock(g_mutex);
         if (!ready_locked()) return false;
-        if (GetCurrentThreadId() == g_thread) {
-            fn();
-            return true;
+        if (GetCurrentThreadId() != g_thread) {
+            job->fn = fn;
+            g_jobs.push_back(job);
+            window = g_window;
         }
-        job->fn = fn;
-        g_jobs.push_back(job);
-        window = g_window;
+    }
+    // Already on the main thread. Run it unlocked, since fn may call here() or run().
+    if (!window) {
+        fn();
+        return true;
     }
     PostMessageW(window, WM_NULL, 0, 0);
     if (WaitForSingleObject(job->done, (DWORD)timeout_ms) != WAIT_OBJECT_0) {
