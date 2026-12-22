@@ -42,6 +42,15 @@ int main()
     if (sparse_integer(64, false, 11, read) != 1 || sparse_integer(64, false, 9, read) != 0) return 40;
     header.external = 1;
     if (sparse_integer(64, false, 11, read)) return 41;
+    // A table is only as long as its readable blocks, however large it claims to be.
+    using loathe::engines::readable_items;
+    auto block = [](int64_t i) -> uintptr_t { return i < 3 ? uintptr_t(0x10000 * (i + 1)) : 0; };
+    auto two = [](uintptr_t at, size_t) { return at <= 0x20000; };
+    auto all = [](uintptr_t, size_t) { return true; };
+    if (readable_items(10, 4, 8, block, all) != 10) return 42;
+    if (readable_items(INT32_MAX, 4, 8, block, all) != 12) return 43;
+    if (readable_items(10, 4, 8, block, two) != 8) return 44;
+    if (readable_items(0, 4, 8, block, all) != 0 || readable_items(10, 0, 8, block, all) != 0) return 45;
     using namespace loathe::engines::unreal_sdk;
     using Node = std::pair<uintptr_t, std::string>;
     std::map<std::pair<uintptr_t, unsigned>, Node> edges{

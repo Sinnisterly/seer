@@ -34,6 +34,20 @@ struct SparseHeader {
 };
 static_assert(sizeof(SparseHeader) == 56);
 
+// How many of a table's count entries are really there: blocks are checked in
+// order and counting stops at the first unreadable one, so a bad count is harmless.
+template<class Block, class Readable>
+int32_t readable_items(int32_t count, int32_t per_block, size_t item_size, Block block, Readable readable)
+{
+    if (per_block <= 0) return 0;
+    for (int64_t done = 0; done < count; done += per_block) {
+        const uintptr_t at = block(done / per_block);
+        const int64_t n = count - done < per_block ? count - done : per_block;
+        if (!at || !readable(at, size_t(n) * item_size)) return int32_t(done);
+    }
+    return count;
+}
+
 // Int32 keys and values only. A set entry ends with two hash indices.
 // Copy the data twice and compare before returning any scalar.
 template<class Read>

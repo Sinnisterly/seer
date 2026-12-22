@@ -209,6 +209,15 @@ public:
                 m_name_cache.clear();
             }
         }
+        if (m_objects && count() < 0) {
+            targets::Target t;
+            t.name = "GObjects";
+            t.section = "unreal";
+            t.status = targets::Status::Broken;
+            t.reason = "the address does not hold a readable object table";
+            targets::report(t);
+            m_objects = 0;
+        }
         validated_properties = false;
         adaptive_properties = sec.value("layout", "").empty() && !sec.contains("offsets");
         if (ready()) validated_properties = select_properties(adaptive_properties);
@@ -892,7 +901,20 @@ private:
         return 0;
     }
 
-    int32_t count() const { return m_objects ? count_from(m_objects) : 0; }
+    // -1 when the table's numbers or pointers make no sense.
+    int32_t count() const
+    {
+        const int32_t n = m_objects ? count_from(m_objects) : 0;
+        if (n <= 0) return n;
+        const bool chunked = m_l.objects == Objects::Chunked, flat = m_l.objects == Objects::Flat;
+        const uintptr_t table = ptr_at(m_objects + (chunked || flat ? m_l.objobjects : 0));
+        const size_t size = chunked || flat ? m_l.item_size : P;
+        const int32_t per_block = chunked ? m_l.chunk : 65536;
+        const int32_t there = readable_items(n, per_block, size,
+            [&](int64_t i) { return !table ? 0 : chunked ? ptr_at(table + i * P) : table + i * per_block * size; },
+            [](uintptr_t at, size_t bytes) { return mem::readable(at, bytes); });
+        return there ? there : -1;
+    }
 
     std::vector<uintptr_t> all_objects() const
     {
