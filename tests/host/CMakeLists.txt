@@ -49,6 +49,9 @@ if(WIN32 AND NOT CMAKE_CROSSCOMPILING AND LOATHE_PROXY STREQUAL "version")
     add_test(NAME seer.native COMMAND ${CMAKE_COMMAND}
       "-DHOST=$<TARGET_FILE:loathe_test_host>" "-DDLL=$<TARGET_FILE:seer>"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/smoke.cmake")
+    add_test(NAME seer.damaged_export COMMAND ${CMAKE_COMMAND}
+      "-DHOST=$<TARGET_FILE:loathe_test_host>" "-DDLL=$<TARGET_FILE:seer>" -DDAMAGED=1
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/smoke.cmake")
   endif()
   if(LOATHE_ANY_GAME)
     add_test(NAME seer.delayed_unity COMMAND ${CMAKE_COMMAND}
