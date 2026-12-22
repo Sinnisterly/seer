@@ -8,6 +8,45 @@
 
 ## Build and check
 
+### Visual Studio
+
+This builds and tests everything a release ships. Run it in PowerShell from the repository root. `verify_pe.py` needs Python 3 with `pefile`.
+
+```powershell
+npm ci --prefix dashboard
+npm test --prefix dashboard
+npm run typecheck --prefix dashboard
+dotnet run --project tests/managed
+
+$env:CL = "/MP"   # compile on all cores
+
+# 64-bit tests, with the example game so seer.native runs too
+cmake --preset win64-universal-msvc -B build/test-win64 -DLOATHE_GAMES=example-native
+cmake --build build/test-win64 --config Release
+ctest --test-dir build/test-win64 -C Release --output-on-failure
+
+# the 64-bit DLL to ship, without the example game
+cmake --preset win64-universal-msvc
+cmake --build --preset win64-universal-msvc
+
+# 32-bit build and tests
+cmake --preset win32-universal-msvc
+cmake --build --preset win32-universal-msvc
+ctest --test-dir build/win32-universal-msvc -C Release --output-on-failure
+
+py -3 -m pip install pefile==2024.8.26
+py -3 tools/verify_pe.py build/win64-universal-msvc/out/Release/version.dll
+py -3 tools/verify_pe.py build/win32-universal-msvc/out/Release/version.dll
+```
+
+On a 12-thread PC, each of the two CTest runs takes about 7 minutes. `seer.dashboard_restart` is about 5 of them, mostly waiting out idle timeouts, and `seer.consumer` builds a whole second project. Without `$env:CL = "/MP"`, the builds and that test take two to three times as long.
+
+The presets link the C++ runtime into the DLL. A build configured without a preset does not.
+
+### MinGW
+
+The MinGW builds are untested for this beta.
+
 ```sh
 cmake --preset win64-native && cmake --build build/win64-native
 python3 tools/verify_pe.py build/win64-native/out/version.dll
@@ -57,7 +96,7 @@ npm test --prefix dashboard
 dotnet run --project tests/managed
 ```
 
-For a native Windows x64 Release build with the example game, universal mode and tests enabled, run `ctest --test-dir <build-directory> -C Release --output-on-failure`. Each host runs in a separate folder under the build tree. The native test expects only the intentionally missing Hud.Draw target to fail. The Unity fixture delays initialization and checks that Seer waits for the runtime before reporting readiness.
+The commands for the Windows CTest suite are under [Visual Studio](#visual-studio). Each host runs in a separate folder under the build tree. The native test expects only the intentionally missing Hud.Draw target to fail. The Unity fixture delays initialization and checks that Seer waits for the runtime before reporting readiness.
 
 The Unity fixture cannot establish compatibility with a specific game. During a real-game investigation, record the build, startup stage and faulting thread. Remove dashboard URLs and session keys before sharing logs.
 
