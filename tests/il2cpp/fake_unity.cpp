@@ -60,6 +60,12 @@ int main(int argc, char** argv)
     auto url = reinterpret_cast<size_t (*)(char*, size_t)>(
         GetProcAddress(GetModuleHandleW(L"version.dll"), "Loathe_DashboardUrl"));
     DWORD end = GetTickCount() + seconds * 1000, next = 0;
+    // With poll.flag present the main thread uses the feature API like a mod's own menu would.
+    const HMODULE seer = GetModuleHandleW(L"version.dll");
+    auto count = reinterpret_cast<int (*)()>(GetProcAddress(seer, "Loathe_FeatureCount"));
+    auto set = reinterpret_cast<int (*)(const char*, double)>(GetProcAddress(seer, "Loathe_SetFeatureValue"));
+    const bool poll = testing && count && set && GetFileAttributesW(L"poll.flag") != INVALID_FILE_ATTRIBUTES;
+    ULONGLONG nextPoll = 0, stall = 0;
     while (GetTickCount() < end) {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -76,11 +82,19 @@ int main(int argc, char** argv)
                 pending = false;
             }
         }
+        if (poll && GetTickCount64() >= nextPoll) {
+            const ULONGLONG before = GetTickCount64();
+            count();
+            set("polled", 64);
+            const ULONGLONG took = GetTickCount64() - before;
+            if (took > stall) stall = took;
+            nextPoll = GetTickCount64() + 100;
+        }
         if (GetTickCount() >= next) {
             char buf[512];
             status(buf, sizeof buf);
             if (FILE* f = fopen("status.txt", "w")) {
-                fputs(buf, f);
+                fprintf(f, "%s stall %llu ", buf, stall);
                 fclose(f);
             }
             next = GetTickCount() + 500;

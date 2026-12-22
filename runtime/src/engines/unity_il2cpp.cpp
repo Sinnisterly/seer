@@ -883,7 +883,7 @@ private:
     Api m_api;
     bool m_ok = false;
     void* m_domain = nullptr;
-    std::recursive_mutex m_mutex;
+    main_thread::Mutex m_mutex;  // held across on_main
     std::vector<void*> m_images;
     std::unordered_map<uintptr_t, mem::Patch> m_skips;
     std::vector<uintptr_t> m_code;
@@ -916,7 +916,7 @@ private:
     void* owned_thread = nullptr;
     struct Operation {
         Il2cppEngine& engine;
-        std::lock_guard<std::recursive_mutex> lock;
+        std::lock_guard<main_thread::Mutex> lock;
         explicit Operation(Il2cppEngine& e) : engine(e), lock(e.m_mutex) { ++engine.depth; }
         ~Operation() {
             if (--engine.depth || !engine.owned_thread) return;

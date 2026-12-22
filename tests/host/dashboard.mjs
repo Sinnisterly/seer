@@ -431,6 +431,8 @@ await withHost(async ({request, socket, url}) => {
 async function session(body) {
   const child = spawn(join(dir, basename(host)), ["6", "300", "--test-pipe"], {cwd: dir, windowsHide: true});
   const exited = once(child, "exit");
+  // A hung game never exits on its own.
+  const hung = setTimeout(() => child.kill(), 30000);
   try {
     const {socket, request} = await connect(child);
     try {
@@ -443,6 +445,7 @@ async function session(body) {
     } finally { socket.close(); }
   } finally {
     assert.equal((await exited)[0], 0);
+    clearTimeout(hung);
   }
 }
 const featureFile = join(dir, "mod_features.json");
@@ -610,3 +613,33 @@ await session(async request => {
   const {rows} = await request("scan.results", {limit:500});
   assert.ok(rows.some(r => (BigInt(r.address) & 0xffffn) === 0xfffcn), "Missed a value on the read boundary");
 });
+
+// The game's own thread can use the feature API while the features are working, including
+// from inside a method that a feature is calling.
+writeFileSync(featureFile, JSON.stringify({version:1, features:[
+  {name:"Polled", kind:"freeze", value:64, enabled:true, target:gold},
+  // Property freezes write through the setter, which only the main thread may run.
+  ...[1, 2, 3].map(n => ({name:"Speed " + n, kind:"freeze", value:9, enabled:true, target:{engine:"unity", ns:"Game", class:"Player", instance:"first", property:"Speed"}})),
+  {name:"Self off", kind:"toggle", enabled:true, target:{engine:"unity", ns:"Game", class:"Player", instance:"first", method:"SelfOff"}}]}));
+writeFileSync(join(dir, "poll.flag"), "");
+await session(async request => {
+  const status = () => readFileSync(join(dir, "status.txt"), "utf8");
+  const enabled = async () => (await request("features.list")).defs.find(f => f.name === "Self off").enabled;
+  const restored = async times => {
+    for (let i = 0; i < 40 && !status().includes(`self ${times}/${times} `); i++) await sleep(100);
+    assert.match(status(), new RegExp(`self ${times}/${times} `), "The feature was not put back");
+    assert.equal(await enabled(), false);
+  };
+  await expectGold(64);
+  await restored(1);
+  await request("features.toggle", {id:"self-off", on:true});
+  await restored(2);
+  // The same method run from the dashboard: the engine call holds the engine while the
+  // freezes hold the features, and the game thread needs both to move on.
+  const cls = (await request("explorer.classes", {engine:"unity", filter:"Player"})).classes.find(c => c.name === "Player");
+  const hero = (await request("explorer.invoke", {engine:"unity", id:cls.id, member:"__instances"})).result[0];
+  for (let i = 0; i < 20; i++) await request("explorer.invoke", {engine:"unity", id:hero.id, member:"SelfOff", args:[true]});
+  await sleep(1000);
+  assert.ok(Number(status().match(/stall (\d+)/)[1]) < 400, "A call on the game thread stalled: " + status());
+});
+rmSync(join(dir, "poll.flag"));

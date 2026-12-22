@@ -6,6 +6,7 @@
 #include "core/internal.hpp"
 #include "loathe/log.hpp"
 
+#include <algorithm>
 #include <windows.h>
 
 #include <atomic>
@@ -13,6 +14,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 namespace loathe::main_thread {
 
@@ -23,6 +25,7 @@ struct Job
     std::function<void()> fn;
     std::exception_ptr error;
     std::atomic<int> state{ 0 };  // 0 waiting, 1 running, 2 done, 3 dropped
+    DWORD from = GetCurrentThreadId();
     HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     ~Job() { if (done) CloseHandle(done); }
 };
@@ -33,6 +36,26 @@ HWND g_window = nullptr;
 DWORD g_thread = 0;
 HHOOK g_hook = nullptr;
 thread_local bool t_draining = false;
+// Senders of the jobs this thread is running, outermost first.
+thread_local std::vector<DWORD> t_senders;
+
+// Which Mutex each blocked thread is waiting for, and who holds it.
+std::mutex g_waits_mutex;
+std::vector<std::pair<DWORD, const std::atomic<unsigned long>*>> g_waits;
+
+// True when that thread cannot go on until the job this thread is running returns.
+bool stopped_for_us(DWORD thread)
+{
+    std::lock_guard lock(g_waits_mutex);
+    // A chain of waits, no longer than the number of waiting threads.
+    for (size_t step = 0; thread && step <= g_waits.size(); step++) {
+        if (std::find(t_senders.begin(), t_senders.end(), thread) != t_senders.end()) return true;
+        auto it = std::find_if(g_waits.begin(), g_waits.end(), [&](auto& w) { return w.first == thread; });
+        if (it == g_waits.end()) return false;
+        thread = it->second->load();
+    }
+    return false;
+}
 
 BOOL CALLBACK pick_window(HWND h, LPARAM p)
 {
@@ -48,10 +71,8 @@ BOOL CALLBACK pick_window(HWND h, LPARAM p)
     return TRUE;
 }
 
-void drain()
+void run_jobs()
 {
-    if (t_draining) return;
-    t_draining = true;
     ULONGLONG start = GetTickCount64();
     for (int n = 0; n < 32; n++) {
         std::shared_ptr<Job> job;
@@ -63,11 +84,13 @@ void drain()
         }
         int waiting = 0;
         if (!job->state.compare_exchange_strong(waiting, 1)) continue;  // the caller gave up on it
+        t_senders.push_back(job->from);
         try {
             job->fn();
         } catch (...) {
             job->error = std::current_exception();
         }
+        t_senders.pop_back();
         job->state = 2;
         SetEvent(job->done);
         if (GetTickCount64() - start > 12) break;  // keep the frame short, the rest waits for the next message
@@ -78,6 +101,13 @@ void drain()
         more = !g_jobs.empty();
     }
     if (more && g_window) PostMessageW(g_window, WM_NULL, 0, 0);
+}
+
+void drain()
+{
+    if (t_draining) return;
+    t_draining = true;
+    run_jobs();
     t_draining = false;
 }
 
@@ -155,6 +185,43 @@ bool run(const std::function<void()>& fn, int timeout_ms)
     }
     if (job->error) std::rethrow_exception(job->error);
     return true;
+}
+
+void Mutex::lock()
+{
+    const DWORD self = GetCurrentThreadId();
+    for (;;) {
+        DWORD main;
+        {
+            std::lock_guard lock(g_mutex);
+            main = g_thread;
+        }
+        // Every other thread just blocks. Until the main thread is known, any thread may be it.
+        if (main && main != self) {
+            if (m_mutex.try_lock()) break;
+            {
+                std::lock_guard lock(g_waits_mutex);
+                g_waits.push_back({ self, &m_owner });
+            }
+            m_mutex.lock();
+            std::lock_guard lock(g_waits_mutex);
+            std::erase_if(g_waits, [&](auto& w) { return w.first == self; });
+            break;
+        }
+        if (stopped_for_us(m_owner)) return;
+        if (m_mutex.try_lock()) break;
+        // Also from inside a job, where drain() would not run another one.
+        if (main && !detail::unity_closing() && !detail::shutting_down()) run_jobs();
+        Sleep(1);
+    }
+    if (!m_depth++) m_owner = self;
+}
+
+void Mutex::unlock()
+{
+    if (m_owner != GetCurrentThreadId()) return;  // it was let through
+    if (!--m_depth) m_owner = 0;
+    m_mutex.unlock();
 }
 
 }

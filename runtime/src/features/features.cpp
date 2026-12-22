@@ -1,6 +1,7 @@
 #include "core/unity_close.hpp"
 #include "loathe/features.hpp"
 #include "core/internal.hpp"
+#include "core/main_thread.hpp"
 #include "features/hotkey.hpp"
 #include "loathe/engine.hpp"
 #include "loathe/files.hpp"
@@ -48,13 +49,17 @@ struct State
     double base = 0, last_written = 0;
     bool toggled = false;        // a toggle's on value has been written (or its method called)
     bool waiting = false;        // a patch that is on but cannot go in yet
+    int busy = 0;                // engine calls for this feature that are still running
+    std::optional<bool> heading; // on or off, while it is being switched
+    std::optional<bool> asked;   // a switch requested by one of those calls, done after them
     uint64_t retry_at = 0;       // next try for a toggle that is waiting for the game
     bool told_waiting = false;   // logged once that a saved toggle is waiting
     hotkey::Key key;
     hotkey::Watch watch;
 };
 
-std::recursive_mutex g_mutex;
+// Held across engine calls that need the game's thread, which may call back in here.
+main_thread::Mutex g_mutex;
 std::vector<std::string> g_order;
 std::map<std::string, State> g_items;
 std::atomic<uint64_t> g_rev{ 1 };
@@ -223,6 +228,15 @@ bool check(State& s)
     return ok;
 }
 
+// Marks a feature as in use, so that a call made from inside it cannot free it,
+// and switches it only once the engine is done with it.
+struct Busy
+{
+    State& s;
+    explicit Busy(State& state) : s(state) { s.busy++; }
+    ~Busy() { s.busy--; }
+};
+
 bool do_patch(State& s, bool on, std::string& why)
 {
     const json& ref = ref_of(s);
@@ -251,10 +265,9 @@ bool do_patch(State& s, bool on, std::string& why)
     return true;
 }
 
-json call_once(State& s, std::string& why)
+json call_once(State& s, const json& args, std::string& why)
 {
     const json& ref = ref_of(s);
-    json args = s.def.value("args", json::array());
     if (auto* e = engine_of(ref)) {
         try {
             return e->call_ref(guarded_ref(s), args);
@@ -295,11 +308,7 @@ bool calls_method(const State& s)
 bool do_toggle(State& s, bool on, std::string& why)
 {
     if (calls_method(s)) {
-        json saved = s.def.contains("args") ? s.def["args"] : json();
-        s.def["args"] = s.def.value(on ? "on_args" : "off_args", json::array({ on }));
-        call_once(s, why);
-        if (saved.is_null()) s.def.erase("args");
-        else s.def["args"] = saved;
+        call_once(s, s.def.value(on ? "on_args" : "off_args", json::array({ on })), why);
         return why.empty();
     }
     return write_num(s, s.def.value(on ? "on_value" : "off_value", on ? 1.0 : 0.0), why);
@@ -309,6 +318,8 @@ bool apply_enabled(State& s, bool on)
 {
     std::string why;
     std::string k = kind_of(s);
+    s.heading = on;
+    struct Settled { State& s; ~Settled() { s.heading.reset(); } } settled{ s };
     if (on && !check(s)) {
         // Value features may wait for a pointer chain to fill in; broken targets may not.
         bool waiting = s.reason.find("right now") != std::string::npos && k != "patch" && k != "call" && k != "toggle";
@@ -447,7 +458,7 @@ bool run_action(State& s)
         log::info("Features", "{}: {}", s.def.value("name", "?"), ok ? "set" : why);
         return ok;
     }
-    json r = call_once(s, why);
+    json r = call_once(s, s.def.value("args", json::array()), why);
     if (!why.empty()) {
         log::warn("Features", "{}: {}", s.def.value("name", "?"), why);
         return false;
@@ -494,13 +505,40 @@ bool valid(const json& f, std::string& why)
     return true;
 }
 
+// Turns a feature on or off and saves that. Called with g_mutex held and s marked busy.
+bool switch_to(const std::string& id, State& s, bool on)
+{
+    bool was = s.enabled;
+    if (was == on) return true;
+    const bool waited = s.waiting;
+    if (!apply_enabled(s, on)) return false;
+    if (!save()) {
+        if (!(was ? resume(s, waited) : apply_enabled(s, false))) {
+            log::warn("Features", "Save and rollback failed for {}", id);
+            changed();
+        }
+        return false;
+    }
+    changed();
+    return true;
+}
+
+// Does the switch that was asked for while the feature was busy, now that no engine call is running.
+void settle(const std::string& id, State& s)
+{
+    if (s.busy > 1 || !s.asked) return;
+    const bool on = *s.asked;
+    s.asked.reset();
+    if (!switch_to(id, s, on)) log::warn("Features", "{} could not be turned {}", s.def.value("name", id), on ? "on" : "off");
+}
+
 // For log messages about entries whose name may be missing or not text.
 std::string label(const json& f)
 {
     return f.is_object() && f.contains("name") && f["name"].is_string() ? f["name"].get<std::string>() : "?";
 }
 
-void add_state(json def, bool enabled)
+std::string add_state(json def, bool enabled)
 {
     State s;
     std::string id = def.value("id", "");
@@ -513,9 +551,12 @@ void add_state(json def, bool enabled)
     auto& st = g_items[id] = std::move(s);
     if (enabled && !is_action(kind_of(st))) {
         // Patches go in now if they can. Everything else starts ticking and waits for its pointers.
+        Busy busy(st);
         if (kind_of(st) != "patch") st.enabled = true;
         else if (!apply_enabled(st, true)) st.enabled = st.waiting = true;
+        settle(id, st);
     }
+    return id;
 }
 
 void loop()
@@ -525,17 +566,22 @@ void loop()
         if (detail::unity_closing()) { Sleep(50); continue; }
         {
             std::lock_guard lock(g_mutex);
-            for (auto& id : g_order) {
-                auto& s = g_items[id];
+            // Over a copy: a call made from an engine can add or remove features.
+            for (auto& id : std::vector<std::string>(g_order)) {
+                auto it = g_items.find(id);
+                if (it == g_items.end()) continue;
+                auto& s = it->second;
+                Busy busy(s);  // the reference stays good until the next feature
                 try {
                     if (s.key.valid() && s.watch.pressed(s.key)) {
                         if (is_action(kind_of(s))) run_action(s);
-                        else if (!set_enabled(id, !s.enabled))
+                        else if (!switch_to(id, s, !s.enabled))
                             log::warn("Features", "Hotkey change could not be saved");
                         changed();
                     }
                     tick(s);
                     if (n % 40 == 0 && !s.enabled) check(s);  // refresh "unavailable" every 2 s
+                    settle(id, s);
                 } catch (const std::exception& e) {
                     // One bad feature turns itself off; the others and the game keep going.
                     s.enabled = false;
@@ -583,7 +629,7 @@ std::vector<View> snapshot()
         v.group = s.def.value("group", "");
         v.kind = kind_of(s);
         v.value_type = s.def.value("value_type", "float");
-        v.enabled = s.enabled;
+        v.enabled = s.asked.value_or(s.enabled);
         v.available = s.available;
         v.reason = s.reason;
         v.is_action = is_action(v.kind);
@@ -603,28 +649,31 @@ bool set_enabled(const std::string& id, bool on)
     std::lock_guard lock(g_mutex);
     auto it = g_items.find(id);
     if (it == g_items.end()) return false;
-    if (is_action(kind_of(it->second))) return on ? run_action(it->second) : true;
     auto& s = it->second;
-    bool was = s.enabled;
-    if (was == on) return true;
-    const bool waited = s.waiting;
-    if (!apply_enabled(s, on)) return false;
-    if (!save()) {
-        if (!(was ? resume(s, waited) : apply_enabled(s, false))) {
-            log::warn("Features", "Save and rollback failed for {}", id);
-            changed();
-        }
-        return false;
+    if (is_action(kind_of(s))) {
+        if (!on) return true;
+        Busy busy(s);
+        return run_action(s);
     }
-    changed();
-    return true;
+    if (s.busy) {
+        // Called from inside this feature's own engine call.
+        s.asked = on;
+        changed();
+        return true;
+    }
+    Busy busy(s);
+    const bool ok = switch_to(id, s, on);
+    settle(id, s);
+    return ok;
 }
 
 bool toggle(const std::string& id)
 {
     std::lock_guard lock(g_mutex);
     auto it = g_items.find(id);
-    return it != g_items.end() && set_enabled(id, !it->second.enabled);
+    if (it == g_items.end()) return false;
+    const auto& s = it->second;
+    return set_enabled(id, !s.asked.value_or(s.heading.value_or(s.enabled)));
 }
 
 bool set_value(const std::string& id, double value)
@@ -632,11 +681,14 @@ bool set_value(const std::string& id, double value)
     std::lock_guard lock(g_mutex);
     auto it = g_items.find(id);
     if (it == g_items.end() || !std::isfinite(value)) return false;
+    // Only this key: the caller may be inside an engine call that is reading the rest of def.
     auto& def = it->second.def;
-    auto previous = def;
+    const bool had = def.contains("value");
+    const json previous = had ? def["value"] : json();
     def["value"] = value;
     if (!save()) {
-        def = std::move(previous);
+        if (had) def["value"] = previous;
+        else def.erase("value");
         return false;
     }
     changed();
@@ -650,10 +702,13 @@ bool set_hotkey(const std::string& id, const std::string& key)
     if (it == g_items.end()) return false;
     auto k = hotkey::parse(key);
     if (!key.empty() && !k.valid()) return false;
-    auto previous = it->second.def;
-    it->second.def["hotkey"] = hotkey::format(k);
+    auto& def = it->second.def;
+    const bool had = def.contains("hotkey");
+    const json previous = had ? def["hotkey"] : json();
+    def["hotkey"] = hotkey::format(k);
     if (!save()) {
-        it->second.def = std::move(previous);
+        if (had) def["hotkey"] = previous;
+        else def.erase("hotkey");
         return false;
     }
     it->second.key = k;
@@ -665,7 +720,11 @@ bool trigger(const std::string& id)
 {
     std::lock_guard lock(g_mutex);
     auto it = g_items.find(id);
-    return it != g_items.end() && run_action(it->second);
+    if (it == g_items.end()) return false;
+    Busy busy(it->second);
+    const bool ok = run_action(it->second);
+    settle(id, it->second);
+    return ok;
 }
 
 json file_doc();
@@ -750,7 +809,7 @@ json list_json()
     for (auto& id : g_order) {
         auto& s = g_items[id];
         json f = s.def;
-        f["enabled"] = s.enabled;
+        f["enabled"] = s.asked.value_or(s.enabled);
         f["available"] = s.available;
         f["reason"] = s.reason;
         out.push_back(f);
@@ -767,18 +826,22 @@ json add(const json& def)
     d.erase("enabled");
     d.erase("available");
     d.erase("reason");
-    add_state(d, false);
+    // By id from here: a call made from an engine can add more behind this one.
+    const std::string id = add_state(d, false);
+    auto& s = g_items.at(id);
     try {
-        check(g_items.at(g_order.back()));
+        Busy busy(s);
+        check(s);
         if (!save()) throw std::runtime_error("Creation canceled. Check folder permissions.");
+        settle(id, s);
     } catch (...) {
-        g_items.erase(g_order.back());
-        g_order.pop_back();
+        std::erase(g_order, id);
+        g_items.erase(id);
         throw;
     }
     log::info("Features", "Added feature \"{}\"", def.value("name", "?"));
     changed();
-    return g_items[g_order.back()].def;
+    return s.def;
 }
 
 json update(const std::string& id, const json& patch)
@@ -787,15 +850,19 @@ json update(const std::string& id, const json& patch)
     auto it = g_items.find(id);
     if (it == g_items.end()) throw std::runtime_error("no feature with that id");
     auto& s = it->second;
+    if (s.busy) throw std::runtime_error("This feature is busy, try again.");
     auto candidate = s.def;
     for (auto& [k, v] : patch.items())
         if (k != "id" && k != "enabled" && k != "available" && k != "reason") candidate[k] = v;
     std::string why;
     if (!valid(candidate, why)) throw std::runtime_error(why);
     const bool was = s.enabled, waited = s.waiting;
+    Busy busy(s);
     if (was && !apply_enabled(s, false)) throw std::runtime_error("Could not disable the previous feature.");
     State previous = std::move(s);
     s = State{};
+    s.busy = previous.busy;
+    s.asked = previous.asked;
     try {
         s.def = std::move(candidate);
         s.key = hotkey::parse(s.def.value("hotkey", ""));
@@ -818,6 +885,7 @@ json update(const std::string& id, const json& patch)
         throw;
     }
     changed();
+    settle(id, s);
     return s.def;
 }
 
@@ -826,10 +894,14 @@ bool remove(const std::string& id)
     std::lock_guard lock(g_mutex);
     auto it = g_items.find(id);
     if (it == g_items.end()) return false;
-    auto order = g_order;
+    if (it->second.busy) throw std::runtime_error("This feature is busy, try again.");
     bool was = it->second.enabled;
     const bool waited = it->second.waiting;
-    if (was && !apply_enabled(it->second, false)) return false;
+    {
+        Busy busy(it->second);
+        if (was && !apply_enabled(it->second, false)) return false;
+    }
+    auto order = g_order;  // after the engine call, which may have added features
     g_order.erase(std::remove(g_order.begin(), g_order.end(), id), g_order.end());
     if (!save()) {
         g_order.swap(order);

@@ -281,6 +281,21 @@ Field *pf_health, *pf_gold, *pf_god, *pf_name, *pf_team, *pf_spawn, *pf_speed, *
 
 void* unbox_arg(void** args, int i) { return args[i]; }
 
+int g_self_on = 0, g_self_off = 0;
+
+// Turns a feature off through Seer's C API. Every entry starts with its 64-byte id.
+void turn_off(const char* id)
+{
+    const HMODULE seer = GetModuleHandleW(L"version.dll");
+    auto count = (int (*)())GetProcAddress(seer, "Loathe_FeatureCount");
+    auto get = (int (*)(int, void*))GetProcAddress(seer, "Loathe_GetFeature");
+    auto set = (int (*)(const char*, int))GetProcAddress(seer, "Loathe_SetFeatureEnabled");
+    if (!count || !get || !set) return;
+    alignas(8) static char entry[1024];
+    for (int i = 0, n = count(); i < n; i++)
+        if (get(i, entry) && !strcmp(entry, id)) set(id, 0);
+}
+
 void build()
 {
     Image* core = image("mscorlib.dll");
@@ -432,6 +447,12 @@ void build()
     method(p_player, "Rename", g_void, { { g_string, "name" } }, [](void* s, void** a) { at<void*>(s, pf_name->offset) = a[0]; return (void*)nullptr; });
     method(p_player, "SetTeam", g_void, { { p_team, "team" } }, [](void* s, void** a) { at<int>(s, pf_team->offset) = *(int*)a[0]; return (void*)nullptr; });
     method(p_player, "ResetAll", g_void, {}, [](void*, void**) { return (void*)nullptr; }, true);
+    // Turns off the "self-off" feature that is calling it, like a mod reacting from game code.
+    method(p_player, "SelfOff", g_void, { { g_bool, "on" } }, [](void*, void** a) {
+        if (*(uint8_t*)a[0]) { turn_off("self-off"); g_self_on++; }
+        else g_self_off++;
+        return (void*)nullptr;
+    });
     method(p_player, "Update", g_void, {}, [](void*, void**) { return (void*)nullptr; }, false, false, 0);
     p_manager = cls(game, "Game", "GameManager", g_object);
     mf_day = field(p_manager, "day", g_int, 4);
@@ -642,10 +663,10 @@ API void fake_status(char* out, int n)
 {
     void* tr = at<void*>(at<void*>(g_player, o_comp_go), o_go_tr);
     float* pos = (float*)((uint8_t*)tr + o_tr_pos);
-    snprintf(out, n, "health %g gold %d god %d speed %g team %d name %s pos (%g, %g, %g) day %d active %d", at<float>(g_player, pf_health->offset),
+    snprintf(out, n, "health %g gold %d god %d speed %g team %d name %s pos (%g, %g, %g) day %d active %d self %d/%d", at<float>(g_player, pf_health->offset),
              at<int>(g_player, pf_gold->offset), at<uint8_t>(g_player, pf_god->offset), at<float>(g_player, pf_speed->offset),
              at<int>(g_player, pf_team->offset), text(at<void*>(g_player, pf_name->offset)).c_str(), pos[0], pos[1], pos[2],
-             at<int>(g_manager, mf_day->offset), at<uint8_t>(at<void*>(g_player, o_comp_go), o_go_active));
+             at<int>(g_manager, mf_day->offset), at<uint8_t>(at<void*>(g_player, o_comp_go), o_go_active), g_self_on, g_self_off);
 }
 
 API void* il2cpp_domain_get() { return g_main ? &g_domain : nullptr; }

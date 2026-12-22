@@ -31,6 +31,8 @@ LOATHE_C_API size_t Loathe_DashboardUrl(char* out, size_t cap);
 LOATHE_C_API uintptr_t Loathe_GetTarget(const char* name);
 LOATHE_C_API int Loathe_TargetStatus(const char* name); /* 0 ok, 1 healed, 2 pending, 3 broken, -1 unknown */
 
+/* These work from the game's own thread too, including from inside a method that a
+   feature is calling. A switch of that same feature then happens when the call returns. */
 LOATHE_C_API uint64_t Loathe_FeaturesRevision(void);
 LOATHE_C_API int Loathe_FeatureCount(void);
 LOATHE_C_API int Loathe_GetFeature(int index, LoatheFeature* out);
