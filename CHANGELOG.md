@@ -68,6 +68,7 @@ Features and saved files:
 Engines:
 
 - Unreal: Discover builds its list from the game's own classes, ranks health and movement first, and drops names that only look like game values.
+- Unity Mono and C# games: Discover no longer lists concurrency settings under Money.
 - Unreal: Seer no longer mistakes a class template for the live object.
 - Godot: Discover finds the player's health in more C# games, and a write to a GDScript variable that does not exist reports an error.
 - IL2CPP: dictionary and hash set lookups work in real games, objects are found again after the game replaces them, and skipped methods return a proper zero. Static reference fields can be written, and an object of the wrong type is refused.
@@ -86,6 +87,7 @@ Dashboard:
 
 Building:
 
+- The 32-bit DLL builds with Visual Studio 2022 setups that require SAFESEH.
 - Visual Studio builds made with the presets no longer need the Visual C++ Redistributable. A project that adds Seer can do the same with `CMAKE_MSVC_RUNTIME_LIBRARY`.
 - `loathe/engine.hpp` no longer causes unused parameter warnings.
 - A menu project that adds Seer with FetchContent or a submodule builds as the docs describe. It used to stop at missing packages, the C++ version or an empty dashboard file.
