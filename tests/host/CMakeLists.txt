@@ -134,3 +134,13 @@ if(LOATHE_ANY_GAME AND LOATHE_WITH_MANAGED)
     set_tests_properties(seer.dashboard_race PROPERTIES FIXTURES_REQUIRED seer_linked)
   endif()
 endif()
+
+# main_thread::Mutex against a faked game thread of the C# bridges.
+add_executable(seer_main_thread_test main_thread.cpp ${PROJECT_SOURCE_DIR}/runtime/src/core/main_thread.cpp)
+target_include_directories(seer_main_thread_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src ${PROJECT_SOURCE_DIR}/runtime/include)
+target_compile_features(seer_main_thread_test PRIVATE cxx_std_20)
+target_link_libraries(seer_main_thread_test PRIVATE nlohmann_json::nlohmann_json user32)
+if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
+  add_test(NAME seer.main_thread COMMAND seer_main_thread_test)
+  set_tests_properties(seer.main_thread PROPERTIES TIMEOUT 60)
+endif()

@@ -19,6 +19,7 @@ Menu and dashboard fixes:
 - When Seer has to clean up `mod_menu.json`, it keeps your original as a `.broken` copy, and it keeps a `.bak` of the last good menu.
 - New features with long names get shorter ids, so the C API can find them. Ids already in your files stay the same.
 - Starting the dashboard while it is stopping no longer crashes the game.
+- Unity (Mono) and Godot C# games no longer freeze for seconds when the game thread calls the C API, for example from a C# menu, while features are on.
 
 Things that work differently now:
 

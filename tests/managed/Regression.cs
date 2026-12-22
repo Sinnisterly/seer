@@ -1,5 +1,7 @@
 using System;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Text.Json;
 using Loathe.Bridge;
@@ -175,6 +177,50 @@ class Regression
         }
     }
 
+    // The game thread waits for a lock in native code (as main_thread::Mutex does)
+    // while the lock's holder waits for a job only that thread can run.
+    static void GameThreadCallsBack()
+    {
+        var events = new System.Collections.Generic.List<string>();
+        Pump.Hook native = (what, request) => events.Add(what + ":" + request);
+        Entry.Handle("{\"op\":\"gamethread\",\"args\":{\"hook\":\"" + Marshal.GetFunctionPointerForDelegate(native) + "\"}}");
+        Pump.Tick();
+        var features = new SemaphoreSlim(1);
+        var queued = new ManualResetEventSlim();
+        var holder = Task.Run(() => {
+            features.Wait();
+            queued.Set();
+            try { return Entry.Handle("{\"op\":\"ping\",\"call\":7}"); }
+            finally { features.Release(); }
+        });
+        queued.Wait();
+        Thread.Sleep(100);
+        // Only the game thread may run the queue.
+        Task.Run(() => Entry.Handle("drain")).Wait();
+        if (holder.IsCompleted) throw new Exception("The queue ran off the game thread");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!features.Wait(1)) Entry.Handle("drain");
+        features.Release();
+        if (clock.ElapsedMilliseconds > 1000 || !holder.Result.Contains("pong"))
+            throw new Exception("The game thread stalled " + clock.ElapsedMilliseconds + " ms: " + holder.Result);
+        if (string.Join(" ", events) != "0:0 1:7 2:7") throw new Exception("Wrong reports: " + string.Join(" ", events));
+
+        // The sender gives up on a job that is running: it ends once, and later jobs still run.
+        int runs = 0, later = 0;
+        var slow = Task.Run(() => {
+            try { Pump.Run(() => { Thread.Sleep(5500); return ++runs; }); return ""; }
+            catch (TimeoutException e) { return e.Message; }
+        });
+        Thread.Sleep(100);
+        Pump.Tick();
+        var next = Task.Run(() => Pump.Run(() => ++later));
+        while (!next.IsCompleted) Pump.Drain();
+        Pump.Tick();
+        if (!slow.Result.StartsWith("Operation already started") || runs != 1 || later != 1)
+            throw new Exception("Give up failed: " + slow.Result + ", " + runs + ", " + later);
+        GC.KeepAlive(native);
+    }
+
     static void Main()
     {
         Entry.Handle("{\"op\":\"set\",\"args\":{\"id\":\"t:" + typeof(Regression).AssemblyQualifiedName + "\",\"member\":\"Big\",\"value\":18446744073709551615}}");
@@ -285,6 +331,7 @@ class Regression
         }).GetAwaiter().GetResult();
         Pump.Tick();
         if (count != 0) throw new Exception("Expired work ran on the next frame");
-        Console.WriteLine("Passed binding, player replacement, stale write and queued timeout tests.");
+        GameThreadCallsBack();
+        Console.WriteLine("Passed binding, player replacement, stale write, queued timeout and game thread tests.");
     }
 }
