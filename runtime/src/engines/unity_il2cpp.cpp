@@ -1984,7 +1984,7 @@ private:
         if (!array || !stamp) return {};
         auto ek = m_api.class_get_element_class(class_of(array));
         if (!ek || !m_api.class_is_valuetype(ek)) return {};
-        auto stride = m_api.class_array_element_size(class_of(array));
+        auto stride = m_api.class_array_element_size(ek);  // takes the element class, not the array class
         auto n = m_api.array_length((void*)array);
         if (!n || n > 4096 || stride < 8 || stride > 1024 || n > (UINTPTR_MAX - array - 4 * P) / stride) return {};
         auto hash = field_named(ek, "hashCode"), val = field_named(ek, "value"), key = field_named(ek, "key");

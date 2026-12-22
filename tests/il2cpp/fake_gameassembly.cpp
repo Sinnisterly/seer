@@ -585,7 +585,8 @@ API int32_t il2cpp_class_value_size(void* k, uint32_t* align)
 API int il2cpp_class_get_flags(void* k) { return ((Class*)k)->flags; }
 API bool il2cpp_class_is_interface(void*) { return false; }
 API void* il2cpp_class_get_element_class(void* k) { return ((Class*)k)->element; }
-API int il2cpp_class_array_element_size(void* k) { return ((Class*)k)->element ? (int)value_size(&((Class*)k)->element->byval) : 0; }
+// Like libil2cpp, this takes the element class. An array class is a reference, so it gets a pointer's size.
+API int il2cpp_class_array_element_size(void* k) { return ((Class*)k)->valuetype ? (int)(((Class*)k)->size - H) : (int)P; }
 API const char* il2cpp_field_get_name(void* f) { return ((Field*)f)->name; }
 API size_t il2cpp_field_get_offset(void* f) { return ((Field*)f)->offset; }
 API void* il2cpp_field_get_type(void* f) { return ((Field*)f)->type; }
