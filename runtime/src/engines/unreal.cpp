@@ -293,6 +293,7 @@ public:
         uintptr_t o = obj_from_id(a.value("id", ""));
         if (!o) throw std::runtime_error("pick an object");
         uintptr_t c = class_of(o);
+        if (partial_lists()) build_index();
         json info = json::array();
         info.push_back(member("path", "string", path_of(o)));
         info.push_back(member("class", "string", name_of(c)));
@@ -334,8 +335,13 @@ public:
             uintptr_t o = obj_from_id(a.value("id", ""));
             if (!registered_object(o)) throw std::runtime_error("this object is gone");
             uintptr_t f = 0;
-            for (auto fn : funcs_of(class_of(o)))
-                if (name_of(fn) == a.value("member", "")) f = fn;
+            // The index is slow to build on the game thread, so only when it is needed and missing.
+            for (int pass = 0; pass < 2 && !f; pass++) {
+                if (pass && (!partial_lists() || !m_children.empty())) break;
+                if (pass) build_index();
+                for (auto fn : funcs_of(class_of(o)))
+                    if (name_of(fn) == a.value("member", "")) f = fn;
+            }
             if (!f) throw std::runtime_error("no such function");
             int32_t size = val_at<int32_t>(f + m_l.props_size, 0);
             if (size < 0 || size > 4096) throw std::runtime_error("this function's parameters look wrong");
@@ -381,9 +387,9 @@ public:
         for (auto f : funcs_of(c)) methods.push_back({ { "name", name_of(f) }, { "returns", "" }, { "params", json::array() }, { "static", false } });
         json supers = json::array();
         Walk bases;
-        // Some UField chains expose only the first declaration. Supplement them
-        // from the same ownership index as the tree, without inventing offsets.
-        bool indexed = m_l.name == "ue3" || m_l.name == "ue4.13";
+        // Supplement short lists from the same ownership index as the tree,
+        // without inventing offsets.
+        bool indexed = partial_lists();
         std::unordered_set<std::string> known_fields, known_methods;
         if (indexed) {
             build_index();
@@ -934,6 +940,9 @@ private:
         return out;
     }
 
+    // Some UField chains expose only the first declaration.
+    bool partial_lists() const { return m_l.name == "ue3" || m_l.name == "ue4.13"; }
+
     void build_index()
     {
         auto now = std::chrono::steady_clock::now();
@@ -1211,6 +1220,12 @@ private:
         for (uintptr_t s = cls; bases.visit(s) && out.size() < 2000; s = super_of(s))
             for (uintptr_t f = ptr_at(s + m_l.children); members.visit(f) && out.size() < 2000; f = ptr_at(f + m_l.field_next))
                 if (name_of(class_of(f)) == "Function" && visible.insert(name_of(f)).second) out.push_back(f);
+        // As in props_of: the ownership index also covers incomplete linked lists.
+        Walk owners;
+        for (uintptr_t s = cls; owners.visit(s) && out.size() < 2000; s = super_of(s))
+            if (auto it = m_children.find(s); it != m_children.end())
+                for (uintptr_t f : it->second)
+                    if (out.size() < 2000 && outer_of(f) == s && name_of(class_of(f)) == "Function" && visible.insert(name_of(f)).second) out.push_back(f);
         return out;
     }
 
