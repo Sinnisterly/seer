@@ -127,5 +127,10 @@ if(LOATHE_ANY_GAME AND LOATHE_WITH_MANAGED)
     add_test(NAME seer.unreal COMMAND ${SEER_NODE} ${PROJECT_SOURCE_DIR}/tests/unreal/run.mjs
       $<TARGET_FILE:loathe_test_fake_unreal> $<TARGET_FILE:seer_linked>)
     set_tests_properties(seer.unreal PROPERTIES FIXTURES_REQUIRED seer_linked TIMEOUT 180)
+    add_test(NAME seer.dashboard_race COMMAND ${CMAKE_COMMAND} -DRACE=ON
+      "-DHOST=$<TARGET_FILE:loathe_test_fake_unity>" "-DDLL=$<TARGET_FILE:seer_linked>"
+      "-DASSEMBLY=$<TARGET_FILE:loathe_test_fake_ga>"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/smoke.cmake")
+    set_tests_properties(seer.dashboard_race PROPERTIES FIXTURES_REQUIRED seer_linked)
   endif()
 endif()
