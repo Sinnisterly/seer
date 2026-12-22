@@ -33,6 +33,8 @@ loathe_add_mod(MyMenu
   SOURCES   src/menu.cpp src/overlay.cpp
   # MANAGED        embed the C# bridge + Harmony (needs LOATHE_WITH_MANAGED=ON)
   # NO_DASHBOARD   leave the web dashboard out
+  # NO_OVERLAY     leave the built-in ImGui overlay out (your menu has its own ImGui)
+  # ANY_GAME       attach to any exe and detect the engine at runtime
 )
 ```
 

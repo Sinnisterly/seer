@@ -28,6 +28,8 @@ loathe::imgui::DrawSelfFoundTab(w);
 
 The header is header-only and does not link ImGui itself, so it always uses your copy.
 
+If your mod brings its own ImGui, add `NO_OVERLAY` to `loathe_add_mod()` so the two copies do not clash. Seer's built-in ImGui overlay is then left out. For a menu that should work in any game, add `ANY_GAME` as well. See [Use it in your menu](use-in-your-menu.md#build-your-dll).
+
 ## Other native menus (C++)
 
 ```cpp
@@ -101,7 +103,7 @@ Format: `F5`, `Ctrl+Shift+G`, `Alt+Num1`. Hotkeys only fire while the game windo
 
 ## Menus from the Menu Builder
 
-The Menu Builder saves a layout to `mod_menu.json`. With no mod menu, Seer draws it itself (ImGui on DirectX 9, 11, 12 or OpenGL, Unity IMGUI in Unity Mono games). If your mod has its own menu, take the layout over so there is only one window:
+The Menu Builder saves a layout to `mod_menu.json`. With no mod menu, Seer draws it itself (ImGui on DirectX 9, 11, 12, Vulkan or OpenGL, Unity IMGUI in Unity Mono games). If your mod has its own menu, take the layout over so there is only one window:
 
 ```cpp
 #include <loathe/menu.hpp>
@@ -109,7 +111,7 @@ The Menu Builder saves a layout to `mod_menu.json`. With no mod menu, Seer draws
 loathe::menu::claim("My menu");        // stops Seer's own window
 // each frame:
 static uint64_t seen = 0;
-static json menu;
+static loathe::json menu;
 if (loathe::menu::revision() != seen) { seen = loathe::menu::revision(); menu = loathe::menu::resolved(); }
 // draw menu["tabs"][i]["items"]: type is feature, header, text or separator.
 // a feature item has id, text, enabled, available, reason, hasValue, value, min, max, isAction

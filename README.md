@@ -12,7 +12,7 @@ A modding SDK that builds into one proxy DLL (`version.dll` by default). The uni
 - **Hooks.** MinHook (default) or SafetyHook.
 - **Unity Mono support.** A C# bridge plus Harmony, embedded in the DLL.
 - **Unity IL2CPP support.** Scene objects, components, properties, structs, enums and calls with arguments, read through the game's own `il2cpp_` functions. Calls run on the game's main thread.
-- **Unreal Engine 3, 4 and 5.** Seer measures the memory layout in the running game, so there are no per-version offsets to set. It reads and edits properties, structs and array elements, and calls functions with values.
+- **Unreal Engine 3, 4 and 5.** For UE4 and 5, Seer measures the memory layout in the running game, so there are no per-version offsets to set. UE3 uses a fixed layout. Seer reads and edits properties, structs and array elements, and calls functions with values.
 - **.NET and Godot C# support.** The same C# bridge, loaded into the game's .NET runtime.
 - **GDScript support.** In Godot 4.1 and later, Seer reads and edits script variables, runs methods and makes features through Godot's own extension interface, with no offsets to find. Older Godot versions need a SceneTree address by hand.
 - **32-bit games.** A `win32-universal` build for old 32-bit games.
@@ -23,15 +23,47 @@ By loathe. GPL-3.0.
 
 ## Quick start
 
-Needs CMake 3.25+, Ninja, MinGW-w64 (or Visual Studio 2022 or later), and Node 20.19 or 22.12+ for the first dashboard build.
+### Use the ready-made DLL
+
+1. Download the 64-bit or 32-bit DLL from the [Releases page](https://github.com/Sinnisterly/Seer/releases). Pick the one that matches the game, not your PC.
+2. Put it next to the game's exe, named `version.dll`. Some games need [another name](docs/user-guide.md#which-file-to-use).
+3. Start the game and press **Ctrl+F8** to open the dashboard. Keep the browser link private.
+
+### Build it yourself
+
+You need:
+
+- CMake 3.25+ and Git
+- Node 20.19 or 22.12+ for the dashboard
+- the .NET SDK or `mcs` (Mono) for the C# bridge
+- Visual Studio 2022 or later with C++, or MinGW-w64 and Ninja
+- an internet connection for the first build
+
+With Visual Studio:
 
 ```sh
 npm ci --prefix dashboard
-cmake --preset win64-native
-cmake --build build/win64-native
+cmake --preset win64-universal-msvc
+cmake --build --preset win64-universal-msvc
 ```
 
-The native preset is for the bundled ExampleGame fixture. For other supported games, use the universal preset listed below. Press **Ctrl+F8** to open the dashboard. Keep the browser link private.
+The DLL is `build/win64-universal-msvc/out/Release/version.dll`.
+
+With MinGW:
+
+```sh
+npm ci --prefix dashboard
+cmake --preset win64-universal
+cmake --build build/win64-universal
+```
+
+The DLL is `build/win64-universal/out/version.dll`.
+
+For 32-bit games, use `win32` in place of `win64`. MinGW then needs its i686 compilers.
+
+### Other presets
+
+`win64-native` is only for the bundled ExampleGame fixture.
 
 | Preset | What it builds |
 | --- | --- |
@@ -57,6 +89,31 @@ The native preset is for the bundled ExampleGame fixture. For other supported ga
 | `dump/` | Output of the Dumper page. Safe to delete |
 
 Any of these can be deleted or hand-edited. A missing file means defaults. A broken file is moved to `*.broken.<date>.*`, a clean one is written from what still loaded, and the last good copy stays as `.bak`.
+
+## Known limits
+
+- Do not use Seer in online games or games with anti-cheat. You risk a ban.
+- The DLLs are not signed, so antivirus software may flag or remove them.
+- A 64-bit DLL does not load in a 32-bit game, or the other way around. The game then fails to start with error 0xc000007b. Use the other DLL.
+- IL2CPP: obfuscated names stay obfuscated. If a game hides the `il2cpp_` functions, the Explorer stays off.
+- GDScript games on Godot older than 4.1: Seer only reads values at offsets you enter, after you find the SceneTree address by hand.
+- Vulkan: if Seer cannot draw inside the game, the fallback Windows overlay needs windowed or borderless mode.
+
+### Engine status
+
+This table lists only the tests recorded in this repository.
+
+| Engine | Tested with | Real game |
+| --- | --- | --- |
+| Unity (Mono) | Valheim 1.0.32 | Valheim |
+| Unity (IL2CPP) | a fake `GameAssembly.dll` test program | The changelog reports dictionary lookups working in real games, but names none |
+| Unreal 4 and 5 | a fake game with the layouts of UE4.18 to 5.8 | Not tested in a real game |
+| Unreal 3 | no recorded test | Not tested in a real game |
+| Godot GDScript 4.1+ | a small test project in Godot 4.1.4, 4.3, 4.8 and 32-bit 4.8 | Not tested in a real game |
+| Godot 4.0 and 3.x | no recorded test | Not tested in a real game |
+| Godot C# | no recorded test in Godot | Not tested in a real game |
+| .NET | a small .NET 8 program under Wine | Not tested in a real game |
+| Native and custom engines | the bundled ExampleGame | Not tested in a real game |
 
 ## Docs
 
