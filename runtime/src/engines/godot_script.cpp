@@ -321,7 +321,10 @@ public:
                     std::string name = m["name"];
                     const auto& params = m["params"];
                     bool flag = params.size() == 1 && params[0].get<std::string>().rfind("bool", 0) == 0;
-                    if (name[0] == '_' || name[0] == '@' || (!params.empty() && !flag)) continue;
+                    // Getters report a state and on_ methods answer signals. Calling them does nothing useful.
+                    bool callback = false;
+                    for (auto* prefix : { "get_", "is_", "has_", "can_", "on_" }) callback = callback || name.rfind(prefix, 0) == 0;
+                    if (name[0] == '_' || name[0] == '@' || callback || (!params.empty() && !flag)) continue;
                     json r = ref;
                     r["method"] = name;
                     r["params"] = params.size();

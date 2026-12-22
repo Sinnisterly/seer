@@ -32,6 +32,12 @@ func take_damage(amount: int) -> int:
 func set_god_mode(on: bool) -> void:
 	invincible = on
 
+func is_god_mode() -> bool:
+	return invincible
+
+func on_debug_pressed() -> void:
+	pass
+
 func heal() -> void:
 	stats.health = stats.max_health
 

@@ -66,6 +66,7 @@ class Regression
     public static System.Collections.Generic.HashSet<DotnetGame.Player> Party = new();
     public static System.Collections.Generic.Dictionary<int, System.Collections.Generic.List<DotnetGame.Player>> Teams = new();
     static Regression Root { get; } = new Regression();
+    public static object Run = new TestRun();
     readonly System.Collections.Generic.List<DotnetGame.Player> Players = new System.Collections.Generic.List<DotnetGame.Player>();
 
     static JsonElement Inspect(string id)
@@ -219,6 +220,12 @@ class Regression
         if (!discovered.Exists(h => (string)h["member"] == "Health" &&
             (string)((System.Collections.Generic.Dictionary<string,object>)h["ref"])["instance"] == second))
             throw new Exception("Discovery missed the second player");
+        discovered.Clear();
+        Discover.Nested(new[] { typeof(Regression).GetField("Run") }, discovered);
+        var routes = discovered.ConvertAll(h => (string)((System.Collections.Generic.Dictionary<string,object>)h["ref"])["instance"]);
+        if (!discovered.Exists(h => (string)h["member"] == "_gold")) throw new Exception("Discovery lost the gold");
+        if (!discovered.Exists(h => (string)h["member"] == "_currentHp")) throw new Exception("Discovery missed the creature's health");
+        if (routes.Exists(x => x.Contains("Units["))) throw new Exception("Discovery walked a whole list of units");
         var hero = new DotnetGame.Player();
         foreach (var field in new[] { "Heroes", "Party", "Teams" })
         {
@@ -288,3 +295,13 @@ class Regression
         Console.WriteLine("Passed binding, player replacement, stale write and queued timeout tests.");
     }
 }
+
+// A run held like a Godot C# deck builder's: the player's health is on a creature object.
+class TestRun { public System.Collections.Generic.List<TestSeat> _players = new() { new TestSeat() }; }
+class TestSeat
+{
+    public int _gold = 99;
+    public TestBody Creature { get; } = new();
+    public System.Collections.Generic.List<TestBody> Units = new() { new TestBody(), new TestBody() };
+}
+class TestBody { public int _currentHp = 40; public int _maxHp = 80; }

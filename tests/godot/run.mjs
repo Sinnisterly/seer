@@ -85,6 +85,7 @@ try {
   assert.deepEqual([item("stats:health").live, item("gold").value, item("speed").value], [true, 50, 300.5]);
   assert.ok(item("save:party:#0:hp"), "Discover looks inside dictionaries and lists");
   assert.deepEqual([item("set_god_mode").action, item("set_god_mode").argType], [true, "bool"]);
+  assert.deepEqual(found.filter((i) => /^(get|is|has|can|on)_/.test(i.member)), [], "getters and signal callbacks are not buttons");
   done("search and Discover");
 
   await set(player.id, "invincible", false);
