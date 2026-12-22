@@ -22,7 +22,7 @@ type Side = "top" | "bottom" | "right" | "left";
 
 export function Tip({ content, children, side = "top", delay = 350 }: { content: ReactNode; children: ReactElement; side?: Side; delay?: number }) {
   const id = useId();
-  const tipRef = useRef<HTMLDivElement>(null);
+  const tipRef = useRef<HTMLSpanElement>(null);
   const trigger = useRef<HTMLElement | null>(null);
   const [open, setOpen] = useState(false);
   const timers = useRef<{ show?: number; hide?: number }>({});
@@ -111,7 +111,8 @@ export function Tip({ content, children, side = "top", delay = 350 }: { content:
         onBlur: chain("onBlur", () => hide(true)),
         onPointerDown: chain("onPointerDown", () => hide(true)),
       })}
-      <div
+      {/* A span: the trigger can sit inside a <p>. */}
+      <span
         ref={tipRef}
         id={id}
         role="tooltip"
@@ -121,7 +122,7 @@ export function Tip({ content, children, side = "top", delay = 350 }: { content:
         onPointerLeave={() => hide()}
       >
         {content}
-      </div>
+      </span>
     </>
   );
 }

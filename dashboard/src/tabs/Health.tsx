@@ -1,4 +1,4 @@
-// Signature Health & Watches: target status, repairs, watches, hooks and the live log.
+// Offsets & Log: target status, repairs, watches, hooks and the live log.
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { HookRow, Json, LogLine, Status, Target, TargetList, Watch } from "../protocol";
@@ -303,7 +303,7 @@ export function Health({ onSave, unsaved }: { onSave: () => void; unsaved: boole
     <div className="page">
       <div className="page-head wrap">
         <div className="grow">
-          <h1>Signature Health &amp; Watches</h1>
+          <h1>Offsets &amp; Log</h1>
           <p>What was found after this game update, what moved, and what needs you.</p>
         </div>
         <div className="row">

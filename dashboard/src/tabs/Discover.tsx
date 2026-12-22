@@ -139,7 +139,7 @@ export function Discover({ openInExplorer, go }: { openInExplorer: (engine: Engi
     <div className="page">
       <div className="page-head">
         <div className="grow">
-          <h1>Find common cheats</h1>
+          <h1>Discover</h1>
           <p>Seer read the names of everything in the game's code and picked out the ones that usually matter. Change a value to try it, then save the ones that work.</p>
         </div>
         {engines.length > 1 && (
