@@ -109,12 +109,12 @@ This table lists only the tests recorded in this repository.
 | Engine | Tested with | Real game |
 | --- | --- | --- |
 | Unity (Mono) | Valheim 1.0.32 | Valheim |
-| Unity (IL2CPP) | a fake `GameAssembly.dll` test program | The changelog reports dictionary lookups working in real games, but names none |
-| Unreal 4 and 5 | a fake game with the layouts of UE4.18 to 5.8 | Not tested in a real game |
+| Unity (IL2CPP) | a fake `GameAssembly.dll` test program | Vampire Survivors 1.17 |
+| Unreal 4 and 5 | a fake game with the layouts of UE4.18 to 5.8 | Dragon Quest XI (UE4) |
 | Unreal 3 | no recorded test | Not tested in a real game |
 | Godot GDScript 4.1+ | a small test project in Godot 4.1.4, 4.3, 4.8 and 32-bit 4.8 | Not tested in a real game |
 | Godot 4.0 and 3.x | no recorded test | Not tested in a real game |
-| Godot C# | no recorded test in Godot | Not tested in a real game |
+| Godot C# | no recorded test in Godot | Slay the Spire 2 |
 | .NET | a small .NET 8 program under Wine | Not tested in a real game |
 | Native and custom engines | the bundled ExampleGame | Not tested in a real game |
 
