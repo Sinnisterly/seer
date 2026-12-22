@@ -126,8 +126,7 @@ void load()
         d = clean(raw.is_discarded() ? json() : raw, &problems);
         if (!problems.empty()) {
             for (auto& p : problems) log::warn("Menu", "mod_menu.json: {}", p);
-            if (raw.is_discarded()) files::move_broken(path);
-            files::write_atomic(path, d.dump(2));
+            if (!raw.is_discarded() || !files::move_broken(path).empty()) files::write_atomic(path, d.dump(2));
         }
     }
     std::lock_guard lock(g_mutex);

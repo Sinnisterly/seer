@@ -63,9 +63,15 @@ void keep_backup(const fs::path& path)
 
 fs::path move_broken(const fs::path& path)
 {
-    fs::path to = path.parent_path() / (path.stem().wstring() + L".broken." + util::widen(util::now_stamp()) + path.extension().wstring());
-    if (!MoveFileExW(path.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) return {};
-    return to;
+    std::wstring base = path.stem().wstring() + L".broken." + util::widen(util::now_stamp());
+    for (int n = 1;; n++) {
+        fs::path to = path.parent_path() / (base + (n > 1 ? L"-" + std::to_wstring(n) : L"") + path.extension().wstring());
+        if (MoveFileExW(path.c_str(), to.c_str(), MOVEFILE_COPY_ALLOWED)) return to;
+        // Something holding the file open can block the move but not a copy.
+        if (GetLastError() != ERROR_ALREADY_EXISTS && CopyFileW(path.c_str(), to.c_str(), TRUE)) return to;
+        const DWORD error = GetLastError();
+        if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS) return {};
+    }
 }
 
 // Removes // and /* */ comments and trailing commas, leaving strings alone.
@@ -158,7 +164,7 @@ JsonLoad load_json(const fs::path& path)
             r.doc = std::move(*doc);
             r.from = JsonLoad::From::Backup;
             log::info("Files", "Using the last good copy of {}", name);
-            write_atomic(path, r.doc.dump(2));
+            if (!r.moved_to.empty()) write_atomic(path, r.doc.dump(2));
             return r;
         }
     }
@@ -168,8 +174,11 @@ JsonLoad load_json(const fs::path& path)
 bool rewrite_clean(const fs::path& path, const json& clean)
 {
     auto moved = move_broken(path);
-    if (!moved.empty())
-        log::info("Files", "Kept your original {} as {}", util::narrow(path.filename().wstring()), util::narrow(moved.filename().wstring()));
+    if (moved.empty()) {
+        log::warn("Files", "Could not keep a copy of {}, so it was left as it is", util::narrow(path.filename().wstring()));
+        return false;
+    }
+    log::info("Files", "Kept your original {} as {}", util::narrow(path.filename().wstring()), util::narrow(moved.filename().wstring()));
     bool ok = write_atomic(path, clean.dump(2));
     if (ok) keep_backup(path);
     return ok;

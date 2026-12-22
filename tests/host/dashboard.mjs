@@ -466,3 +466,18 @@ await session(async request => {
   await set(mid, false);
   assert.equal(await read(), o.join(""));
 });
+
+// Keeping a broken file never replaces one kept earlier, even within the same second.
+const stamp = ms => { const d = new Date(ms), two = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}-${two(d.getMinutes())}-${two(d.getSeconds())}`; };
+const earlier = [];
+for (let s = -1; s < 30; s++) {
+  earlier.push(join(dir, `mod_features.broken.${stamp(Date.now() + s * 1000)}.json`));
+  writeFileSync(earlier.at(-1), "kept earlier");
+}
+const garbled = "not json {";
+writeFileSync(featureFile, garbled);
+await session(async () => {
+  for (const file of earlier) assert.equal(readFileSync(file, "utf8"), "kept earlier");
+  assert.ok(readdirSync(dir).some(n => n.startsWith("mod_features.broken.") && readFileSync(join(dir, n), "utf8") === garbled));
+});

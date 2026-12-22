@@ -126,6 +126,7 @@ void load()
     if (!problems.empty()) {
         for (auto& p : problems) log::warn("Settings", "seer.ini: {}. Using the default.", p);
         auto moved = files::move_broken(path);
+        if (moved.empty()) return;
         files::write_atomic(path, render(d));
         log::info("Settings", "Rewrote seer.ini clean. Your old copy is {}", util::narrow(moved.filename().wstring()));
     }
