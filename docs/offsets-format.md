@@ -57,9 +57,9 @@ Patterns use hex bytes with `?` or `??` as wildcards.
 ## How repair works
 
 1. Every anchor runs and votes for an address.
-2. A match is **strong** when two or more anchors agree, or one anchor hits once and `site.verify` passes.
+2. A match is **strong** when two or more anchors agree on it. It is also strong when it is the only candidate and one of these holds: `site.verify` or a `site.kind: "pattern"` search passes, one pattern finds it both as written and loosened, or it is the only match of a loosened pattern and close to `seen`. A pattern listed twice counts as one anchor.
 3. If the result is not where `seen` says, the target is **Healed**.
-4. If nothing matches, the runtime loosens the broken patterns (wildcards over displacements and immediates) and scores the candidates.
+4. Unless an anchor still finds it at `seen`, the runtime also loosens the patterns (wildcards over displacements and immediates) and scores the candidates.
 5. With `repair_policy=auto` (default), one strong candidate is applied live. With `ask`, or when there are several candidates, the target is **Pending** and the Offsets & Log page lets you pick.
 6. When you pick a match and press Save, `seen.approved` records the anchors that found it. That choice wins on later starts while one of those anchors still finds it at `seen.site`. Once none does, the target is **Pending** again, even with `repair_policy=auto`.
 7. After a repair, the runtime writes `mod_offsets(YYYY-MM-DD_HH-MM-SS).json`. Nothing is written to `mod_offsets.json` until you press **Save** in the dashboard.

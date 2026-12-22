@@ -92,6 +92,13 @@ if(NOT CMAKE_CROSSCOMPILING)
   add_test(NAME seer.unreal_sdk COMMAND seer_sdk_test)
 endif()
 
+# Repair decisions on hand-written code. The fixtures use MSVC sections.
+if(MSVC AND NOT CMAKE_CROSSCOMPILING)
+  add_executable(seer_repair_test repair.cpp)
+  target_link_libraries(seer_repair_test PRIVATE loathe_runtime)
+  add_test(NAME seer.repair COMMAND seer_repair_test)
+endif()
+
 # Builds a separate project that includes Seer the documented way.
 if(NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD)
   set(_plat)

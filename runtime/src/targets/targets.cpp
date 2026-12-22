@@ -299,6 +299,27 @@ Target resolve_code(const json& t)
     std::optional<uintptr_t> first_pick;
     std::string first_via;
 
+    // One piece of evidence is one vote. A pattern listed twice, or one that matches
+    // both as written and loosened, counts once.
+    std::map<uintptr_t, std::set<std::string>> votes, exact;
+    std::set<uintptr_t> confirmed;  // the pattern found it as written and loosened
+    auto evidence = [](const json& a) {
+        std::string k = a.value("kind", "");
+        if (k == "aob" || k == "sig")
+            if (auto p = scan::Pattern::parse(a.value("pattern", ""))) return p->str();
+        return a.dump();
+    };
+    auto vote = [&](uintptr_t at, const std::string& src, const std::string& key, bool verified) -> Candidate& {
+        auto& c = cands[at];
+        c.address = at;
+        c.rva = img->rva(at);
+        if (std::find(c.sources.begin(), c.sources.end(), src) == c.sources.end()) c.sources.push_back(src);
+        votes[at].insert(key);
+        c.votes = (int)votes[at].size();
+        c.verified = c.verified || verified;
+        return c;
+    };
+
     auto run_all = [&](bool stop_at_seen) {
         for (size_t i = 0; i < anchors.size(); i++) {
             const json& a = anchors[i];
@@ -314,14 +335,8 @@ Target resolve_code(const json& t)
             for (auto h : hits) {
                 bool verified = false;
                 if (auto f = apply_site(*img, t, h, is_site, verified)) {
-                    auto& c = cands[*f];
-                    c.address = *f;
-                    c.rva = img->rva(*f);
-                    if (std::find(c.sources.begin(), c.sources.end(), src) == c.sources.end()) {
-                        c.sources.push_back(src);
-                        c.votes++;
-                    }
-                    c.verified = c.verified || verified;
+                    vote(*f, src, evidence(a), verified);
+                    exact[*f].insert(evidence(a));
                     finals.push_back(*f);
                 }
             }
@@ -363,13 +378,8 @@ Target resolve_code(const json& t)
                 bool verified = false;
                 bool is_site = k == "aob" && a.value("yields", "site") == "site";
                 if (auto f = apply_site(*img, t, base, is_site, verified)) {
-                    auto& c = cands[*f];
-                    c.address = *f;
-                    c.rva = img->rva(*f);
-                    std::string src = std::format("relaxed {}#{} ({} bytes)", k, i, rp.fixed());
-                    c.sources.push_back(src);
-                    c.votes++;
-                    c.verified = c.verified || verified;
+                    auto& c = vote(*f, std::format("relaxed {}#{} ({} bytes)", k, i, rp.fixed()), evidence(a), verified);
+                    if (exact[*f].count(evidence(a))) confirmed.insert(*f);
                     if (hits.size() == 1) c.note = "only match of the loosened pattern";
                 }
             }
@@ -397,7 +407,7 @@ Target resolve_code(const json& t)
 
     for (auto& [addr, c] : cands) {
         bool near_seen = r.seen && std::llabs((long long)c.rva - (long long)*r.seen) < (long long)(img->module().size / 20);
-        c.strong = c.votes >= 2 || (c.verified && cands.size() == 1) || (cands.size() == 1 && near_seen && !c.note.empty());
+        c.strong = c.votes >= 2 || (cands.size() == 1 && (c.verified || confirmed.count(addr) || (near_seen && !c.note.empty())));
         r.candidates.push_back(c);
     }
     std::sort(r.candidates.begin(), r.candidates.end(), [](auto& a, auto& b) {
