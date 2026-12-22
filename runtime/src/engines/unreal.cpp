@@ -172,11 +172,16 @@ public:
         std::string lay = util::lower(sec.value("layout", ""));
         if (lay.empty()) lay = initial_layout();
         m_l = layout_for(lay);
-        apply_overrides(m_l, sec.value("offsets", json::object()));
+        json offsets = sec.value("offsets", json::object());
+        // ProcessEvent is only used to make calls. It says nothing about the layout, so
+        // setting it must not turn detection off, and a detected layout must not reset it.
+        m_process_event = jnum(offsets, "UObject.ProcessEvent", -1);
+        if (offsets.is_object()) offsets.erase("UObject.ProcessEvent");
+        apply_overrides(m_l, offsets);
+        const bool detect = sec.value("layout", "").empty() && offsets.empty();
         // Respect supplied layouts and bindings. Only try alternatives for
         // automatically selected UE4/5 tables, never for explicit offsets.
-        bool automatic = sec.value("layout", "").empty() && !sec.contains("offsets") &&
-                         !sec.contains("GObjects") && !sec.contains("GNames") && lay != "ue3";
+        bool automatic = detect && !sec.contains("GObjects") && !sec.contains("GNames") && lay != "ue3";
         m_objects = find_global(sec, "GObjects");
         m_names = find_global(sec, "GNames");
         if (automatic && m_objects && !m_names) {
@@ -219,7 +224,7 @@ public:
             m_objects = 0;
         }
         validated_properties = false;
-        adaptive_properties = sec.value("layout", "").empty() && !sec.contains("offsets");
+        adaptive_properties = detect;
         if (ready()) validated_properties = select_properties(adaptive_properties);
         if (ready()) log::info("Unreal", "{} objects, layout {}", count(), m_l.name);
 
@@ -301,7 +306,7 @@ public:
             props.push_back(r);
         }
         json funcs = json::array();
-        for (auto& f : funcs_of(c)) funcs.push_back(member(name_of(f), "function", nullptr, "method", m_l.process_event >= 0));
+        for (auto& f : funcs_of(c)) funcs.push_back(member(name_of(f), "function", nullptr, "method", call_index() >= 0));
         return { { "title", name_of(o) }, { "type", name_of(c) }, { "address", util::hex(o) },
                  { "sections", json::array({ section("Object", info), section("Properties", props), section("Functions", funcs) }) } };
     }
@@ -324,7 +329,8 @@ public:
         auto call = [&] {
             std::unique_lock lock(m_mutex);
             need_ready();
-            if (m_l.process_event < 0) throw std::runtime_error("set unreal.offsets.UObject.ProcessEvent (vtable index) in mod_offsets.json first");
+            const int64_t index = call_index();
+            if (index < 0) throw std::runtime_error("set unreal.offsets.UObject.ProcessEvent (vtable index) in mod_offsets.json first");
             uintptr_t o = obj_from_id(a.value("id", ""));
             if (!registered_object(o)) throw std::runtime_error("this object is gone");
             uintptr_t f = 0;
@@ -335,7 +341,7 @@ public:
             if (size < 0 || size > 4096) throw std::runtime_error("this function's parameters look wrong");
             std::vector<uint8_t> params(size + 16, 0);
             uintptr_t vt = ptr_at(o);
-            uintptr_t pe = ptr_at(vt + m_l.process_event * P);
+            uintptr_t pe = ptr_at(vt + index * P);
             if (!pe) throw std::runtime_error("ProcessEvent not found at that vtable index");
             lock.unlock();
             using Fn = void(__fastcall*)(uintptr_t, uintptr_t, void*);
@@ -728,6 +734,8 @@ public:
 private:
     mutable std::recursive_mutex m_mutex;
     Layout m_l;
+    int64_t m_process_event = -1;  // from mod_offsets.json, or -1
+    int64_t call_index() const { return m_process_event >= 0 ? m_process_event : m_l.process_event; }
     bool validated_properties = false, adaptive_properties = false;
     uint64_t last_validation = 0;
 
