@@ -351,7 +351,7 @@ function StatusCard({ status, hint, onPop, onVisible }: { status: MenuStatus; hi
 
 // The pop-out window (?view=menu): only the preview, live, with no editor.
 export function MenuWindow() {
-  const { t } = useStore();
+  const { t, conn, settings } = useStore();
   const [menu, setMenu] = useState<{ title: string; hotkey: string; accent: string; width: number; tabs: { name: string; items: ResolvedItem[] }[] } | null>(null);
   const load = useCallback(() => t.request<{ menu: typeof menu }>("menu.resolved").then((r) => setMenu(r.menu)).catch(() => {}), [t]);
   useEffect(() => { load(); const id = setInterval(load, 1500); return () => clearInterval(id); }, [load]);
@@ -361,6 +361,7 @@ export function MenuWindow() {
   if (!menu) return <div className="menu-window"><p className="faint">Connecting to the game...</p></div>;
   return (
     <div className="menu-window">
+      {conn !== "open" && <p role="alert">Not connected to the game, so changes are not being sent. If the game is still running, press {settings?.keyDashboard ?? "Ctrl+F8"} in game to open the dashboard again.</p>}
       <MenuPreview {...menu} width={Math.max(260, window.innerWidth - 24)} onAct={async (a) => { await t.request("menu.act", a).catch(() => {}); load(); }} />
       <p className="faint" style={{ fontSize: 12 }}>Changes here go straight to the game. Feature hotkeys work in game while this window is open or closed.</p>
     </div>
