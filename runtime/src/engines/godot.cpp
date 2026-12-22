@@ -2,6 +2,7 @@
 // from outside, so this walks the SceneTree with offsets from the "godot"
 // section of mod_offsets.json. Defaults match official x64 release builds; check
 // them per game with the raw memory view and override what differs.
+#include "engines/collection_path.hpp"
 #include "engines/common.hpp"
 #include "engines/factories.hpp"
 #include "loathe/game.hpp"
@@ -137,7 +138,7 @@ public:
         need_ready();
         std::string f = util::lower(a.value("filter", ""));
         std::map<std::string, std::string> seen;
-        walk(root(), 0, [&](uintptr_t n) {
+        walk_tree(root(), [this](uintptr_t n) { return children(n); }, [&](uintptr_t n) {
             std::string c = class_of(n);
             if (f.empty() || util::lower(c).find(f) != std::string::npos) seen.emplace(c, to_id(n));
         });
@@ -258,13 +259,6 @@ private:
             cur = next;
         }
         return cur;
-    }
-
-    template <class F> void walk(uintptr_t n, int depth, F&& f) const
-    {
-        if (!n || depth > 32) return;
-        f(n);
-        for (uintptr_t c : children(n)) walk(c, depth + 1, f);
     }
 };
 

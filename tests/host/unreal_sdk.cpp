@@ -16,6 +16,17 @@ int main()
     if (!step.parse("Players[key:s2e]") || step.selector != "key:s2e") return 34;
     if (!step.parse("Players[2]") || !step.selector.empty()) return 35;
     if (step.parse("Map[key:]") || step.parse("Set[id:2].Hp") || step.parse("Set[id:2][3]")) return 36;
+    // Every node once, parents first, however deep the tree is or wherever it loops.
+    std::vector<uintptr_t> order;
+    auto kids = [](uintptr_t n) -> std::vector<uintptr_t> {
+        if (n == 1) return {2, 3, 1};
+        if (n == 2) return {4, 0, 3};
+        if (n >= 100 && n < 200000) return {n + 1, 1};
+        if (n == 3) return {100};
+        return {};
+    };
+    loathe::engines::walk_tree(uintptr_t(1), kids, [&](uintptr_t n) { order.push_back(n); });
+    if (order.size() != 4 + 199901 || order[1] != 2 || order[2] != 4 || order[3] != 3 || order.back() != 200000) return 46;
     using loathe::engines::SparseHeader;
     using loathe::engines::sparse_integer;
     SparseHeader header{4096, 3, 4, {5, 0, 0, 0}, 0, 3, 128, 1, 1};

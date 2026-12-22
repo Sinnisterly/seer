@@ -1,8 +1,27 @@
 #pragma once
 #include <charconv>
+#include <cstdint>
 #include <string>
+#include <unordered_set>
+#include <vector>
 
 namespace loathe::engines {
+// Calls f on every node under root, parents first. Iterative and remembers what
+// it has seen, so neither depth nor a loop in the game's memory is a problem.
+template<class Children, class F> void walk_tree(uintptr_t root, Children children, F f)
+{
+    std::unordered_set<uintptr_t> seen;
+    std::vector<uintptr_t> pending{ root };
+    while (!pending.empty()) {
+        const uintptr_t n = pending.back();
+        pending.pop_back();
+        if (!n || !seen.insert(n).second) continue;
+        f(n);
+        const auto next = children(n);
+        pending.insert(pending.end(), next.rbegin(), next.rend());
+    }
+}
+
 struct CollectionStep {
     std::string member;
     int index = -1;
