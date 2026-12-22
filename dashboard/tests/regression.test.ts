@@ -109,3 +109,9 @@ test("memory writes send text for the text types", () => {
   for (const type of ["string", "wstring", "bytes", "ptr"]) assert.equal(parseFor(type, "90 90"), "90 90");
   assert.equal(parseFor("uint8", "90"), 90);
 });
+
+test("only numeric type names are read as numbers", () => {
+  for (const type of ["PaintMode", "PointKind", "NameProperty", "ObjectProperty", "Sprint"]) assert.equal(parseFor(type, "Red"), "Red", type);
+  for (const type of ["int", "Int32", "uint", "UInt16", "long", "ulong", "short", "byte", "SByte", "float", "Single", "Double", "Decimal", "IntPtr", "IntProperty", "UInt32Property", "ByteProperty", "FloatProperty"])
+    assert.equal(parseFor(type, "7"), 7, type);
+});

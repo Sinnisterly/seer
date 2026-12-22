@@ -22,6 +22,7 @@ function ValueCell({ m, onSave }: { m: Member; onSave: (v: Json) => Promise<void
   const [focused, setFocused] = useState(false);
   const [flash, setFlash] = useState(false);
   const prev = useRef(m.value);
+  const toast = useToast();
   useEffect(() => {
     if (!focused) setText(show(m.value));
     if (JSON.stringify(prev.current) !== JSON.stringify(m.value)) {
@@ -47,7 +48,10 @@ function ValueCell({ m, onSave }: { m: Member; onSave: (v: Json) => Promise<void
         if (e.key === "Escape") { setText(show(m.value)); (e.target as HTMLInputElement).blur(); }
         if (e.key !== "Enter") return;
         // The box can hold a rounded or older copy. Writing it back unedited would change the value.
-        if (text !== show(m.value)) await onSave(parseFor(m.type, text));
+        if (text !== show(m.value)) {
+          try { await onSave(parseFor(m.type, text)); }
+          catch (err) { toast("error", "Could not change it", err instanceof Error ? err.message : String(err)); }
+        }
         (e.target as HTMLInputElement).blur();
       }}
     />
