@@ -22,6 +22,10 @@ There is one file for every engine: Unity (Mono and IL2CPP), Unreal, Godot (GDSc
 
 Keep the loader's files in place. Use an unused DLL name supported by the universal build and back up any files you replace. In separate Valheim tests, BepInEx used `winhttp.dll` alongside Seer's `version.dll`, and MelonLoader used `version.dll` alongside Seer's `winmm.dll`. The game must load both names. Verify both startup logs before testing plugins.
 
+### GDScript games
+
+Godot loads `winmm.dll` or `dinput8.dll`, so rename the file to one of those. Godot 4.1 and later need no setup. For Godot 4.0 and 3.x, see [the offsets format](offsets-format.md#godot): Seer then only reads values at the offsets you enter.
+
 ### Godot C# games (example: Slay the Spire 2)
 
 1. Place the universal DLL next to the game executable under an unused supported name.
@@ -108,6 +112,8 @@ On 64-bit UE4, Seer can read an integer map value with `Scores[key:7]` or check 
 
 Unreal discovery starts at the local player list and checks the first controller, its pawn, and related gameplay objects. It only suggests live nested fields when the full path resolves to the same object and field. Other class suggestions can still appear by name.
 
+In a GDScript game (Godot 4.1 or later), a feature names the node, its script and a property path such as `stats:health` or `party:#0:hp`. `#0` is a list index or a whole number key. If the node has moved, Seer uses the first node with the same script. Dictionary keys that contain a colon can be read but not edited.
+
 ## Dumper
 
 Writes to the `dump` folder next to the DLL. **Open the dump folder** opens it.
@@ -119,6 +125,7 @@ Writes to the `dump` folder next to the DLL. **Open the dump folder** opens it.
 | .NET and Godot C# | `dotnet/dump.cs`, `dotnet/assemblies.txt` |
 | IL2CPP metadata | Seer checks the version and section boundaries before copying a standard file unchanged. It supports legacy offset/size pairs and offset/size/count records, including version 39. See `il2cpp/metadata.txt` for the selected layout and `README.txt` for errors. The runtime listing is independent of this copy. |
 | Unreal | `unreal/objects.txt`, `enums.txt`, `sdk/SDK.hpp`, package headers, and `unresolved.txt` |
+| Godot (GDScript) | `godot/scripts.gd` (variables, constants and methods of the loaded scripts), `scene_tree.txt`, `classes.txt` |
 | Native (any game) | `native/modules.txt`, `exports/`, `rtti_classes.txt`, `classes.hpp`, `strings.txt`, `offsets_scaffold.json` |
 
 `README.txt` in the folder explains each file.

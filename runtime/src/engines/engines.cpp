@@ -65,10 +65,10 @@ void start()
     if (kind == "unreal" || kind == "ue3" || kind == "ue4" || kind == "ue5") found.push_back(make_unreal());
     bool godot = kind == "godot" || kind == "godot3" || kind == "godot4";
     // A Godot C# game gets its scene tree from GodotSharp, which beats reading memory
-    // with offsets, so the memory based Godot engine is only for GDScript games.
+    // with offsets, so these are only for GDScript games.
     bool dotnet = kind == "dotnet" || (kind != "unity-mono" && kind != "unity-il2cpp" && kind != "unity" && has_dotnet());
     if (dotnet) found.push_back(make_dotnet(godot ? "Godot (C#)" : ".NET (C#)"));
-    else if (godot) found.push_back(make_godot());
+    else if (godot) found.push_back(make_godot_script(make_godot()));
     found.push_back(make_native());
 
     std::lock_guard lock(g_mutex);

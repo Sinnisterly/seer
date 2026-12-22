@@ -73,6 +73,8 @@ export interface Member {
   params?: string[] | number;
   static?: boolean;
   property?: boolean;
+  key?: string;                 // what to send as the member when it is not the shown name
+  ref?: Record<string, Json>;   // a ready feature target, when the engine makes one
 }
 
 export interface Inspection { instance?: string | null; title: string; type: string; address?: string; sections: { name: string; members: Member[] }[] }

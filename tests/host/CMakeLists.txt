@@ -100,3 +100,10 @@ if(NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD)
       -DFETCHCONTENT_SOURCE_DIR_MINHOOK=${minhook_SOURCE_DIR} -DFETCHCONTENT_SOURCE_DIR_IMGUI=${imgui_SOURCE_DIR})
   set_tests_properties(seer.consumer PROPERTIES TIMEOUT 600)
 endif()
+
+# The universal DLL plus link.cpp, for tests that run a real engine (tests/godot, tests/unreal).
+if(LOATHE_ANY_GAME AND LOATHE_WITH_MANAGED)
+  loathe_add_mod(seer_linked PROXY any MANAGED ANY_GAME SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/link.cpp
+    OUTPUT_DIR ${CMAKE_BINARY_DIR}/out/linked)
+  set_target_properties(seer_linked PROPERTIES EXCLUDE_FROM_ALL TRUE)
+endif()

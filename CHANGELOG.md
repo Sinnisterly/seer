@@ -4,6 +4,10 @@
 
 Fixes from a full code and security review.
 
+New:
+
+- GDScript games: in Godot 4.1 and later the Explorer, search, Discover, features, method calls and the dumper work without any offsets, on 64-bit and 32-bit.
+
 Things that work differently now:
 
 - `targets::get()` returns `std::optional<Target>` instead of a pointer. C++ mods that wrote `auto* t = targets::get(...)` need `auto t`. The C API is unchanged.

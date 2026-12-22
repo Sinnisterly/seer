@@ -1,0 +1,13 @@
+; A tiny GDScript game for tests/godot/run.mjs. It holds the kinds of state real games use.
+config_version=5
+
+[application]
+config/name="Seer Godot Test"
+run/main_scene="res://main.tscn"
+
+[autoload]
+GameState="*res://game_state.gd"
+
+[display]
+window/size/viewport_width=640
+window/size/viewport_height=360

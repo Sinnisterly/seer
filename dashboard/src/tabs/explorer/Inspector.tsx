@@ -93,7 +93,7 @@ export function Inspector({
 
   async function save(m: Member, value: Json) {
     try {
-      await t.request("explorer.set", { engine, id, member: m.name, value });
+      await t.request("explorer.set", { engine, id, member: m.key || m.name, value });
       toast("success", `${m.name} = ${show(value)}`);
     } catch (e) {
       toast("error", `Could not set ${m.name}`, e instanceof Error ? e.message : String(e));

@@ -13,6 +13,7 @@ A modding SDK that builds into one proxy DLL (`version.dll` by default). The uni
 - **Unity Mono support.** A C# bridge plus Harmony, embedded in the DLL.
 - **Unity IL2CPP support.** Scene objects, components, properties, structs, enums and calls with arguments, read through the game's own `il2cpp_` functions. Calls run on the game's main thread.
 - **.NET and Godot C# support.** The same C# bridge, loaded into the game's .NET runtime.
+- **GDScript support.** In Godot 4.1 and later, Seer reads and edits script variables, runs methods and makes features through Godot's own extension interface, with no offsets to find. Older Godot versions need a SceneTree address by hand.
 - **32-bit games.** A `win32-universal` build for old 32-bit games.
 
 By loathe. GPL-3.0.

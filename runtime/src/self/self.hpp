@@ -59,4 +59,8 @@ json menu_set(const json& layout, bool send);
 json search_generic(Engine& e, const json& args);
 json discover_generic(Engine& e, const json& args);
 
+// One class member for Discover to judge by its name. extra is merged into the row it makes.
+struct Candidate { std::string owner, class_id; json member; bool method = false; json extra; };
+json discover_rank(const std::vector<Candidate>& list, int scanned);
+
 }

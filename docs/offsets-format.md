@@ -109,6 +109,8 @@ When two methods share a name and a parameter count, add `"signature": ["Single"
 
 ## godot
 
+Only for Godot 4.0 and 3.x, or for a feature with an `offset`. Seer talks to Godot 4.1 and later directly.
+
 ```jsonc
 "godot": {
   "version": 4,

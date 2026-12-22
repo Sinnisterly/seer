@@ -127,12 +127,7 @@ json search_generic(Engine& e, const json& a)
 
 json discover_generic(Engine& e, const json&)
 {
-    struct Item
-    {
-        json row;
-        int score;
-    };
-    std::map<std::string, std::vector<Item>> found;
+    std::vector<Candidate> list;
     std::set<std::string> seen;
     int scanned = 0;
     for (auto* f : { "Player", "Character", "Pawn", "Hero", "Health", "Stats", "Attribute", "Inventory", "Wallet", "Currency",
@@ -143,33 +138,45 @@ json discover_generic(Engine& e, const json&)
             json info;
             try { info = e.class_info({ { "id", id } }); } catch (...) { continue; }
             scanned++;
-            std::string lc = util::lower(cname);
-            int owner_bonus = lc.find("player") != std::string::npos ? 30 : lc.find("character") != std::string::npos || lc.find("pawn") != std::string::npos ? 15 : 0;
-            auto consider = [&](const json& m, bool is_method) {
-                std::string name = m.value("name", "");
-                auto ws = words_of(name);
-                for (auto& cat : cats()) {
-                    if (is_method && !cat.actions) continue;
-                    if (!is_method && !numeric(m.value("type", ""))) continue;
-                    bool hit = false;
-                    for (auto& w : ws)
-                        for (auto& k : cat.words)
-                            if (w == k) hit = true;
-                    if (!hit) continue;
-                    int score = 50 + owner_bonus - (int)ws.size() * 3;
-                    for (auto& w : ws)
-                        if (w == "max" || w == "base" || w == "current") score += 5;
-                    found[cat.id].push_back({ { { "category", cat.id }, { "label", cname + "." + name }, { "owner", cname }, { "member", name },
-                                                { "kind", is_method ? "method" : "field" }, { "type", m.value("type", "") },
-                                                { "action", is_method }, { "score", score }, { "classId", id },
-                                                { "offset", m.value("offset", "") }, { "live", false } },
-                                              score });
-                }
-            };
             if (info.contains("fields"))
-                for (auto& m : info["fields"]) consider(m, false);
+                for (auto& m : info["fields"]) list.push_back({ cname, id, m });
             if (info.contains("methods"))
-                for (auto& m : info["methods"]) consider(m, true);
+                for (auto& m : info["methods"]) list.push_back({ cname, id, m, true });
+        }
+    }
+    return discover_rank(list, scanned);
+}
+
+json discover_rank(const std::vector<Candidate>& list, int scanned)
+{
+    struct Item
+    {
+        json row;
+        int score;
+    };
+    std::map<std::string, std::vector<Item>> found;
+    for (auto& [cname, id, m, is_method, extra] : list) {
+        std::string lc = util::lower(cname);
+        int owner_bonus = lc.find("player") != std::string::npos ? 30 : lc.find("character") != std::string::npos || lc.find("pawn") != std::string::npos ? 15 : 0;
+        std::string name = m.value("name", "");
+        auto ws = words_of(name);
+        for (auto& cat : cats()) {
+            if (is_method && !cat.actions) continue;
+            if (!is_method && !numeric(m.value("type", ""))) continue;
+            bool hit = false;
+            for (auto& w : ws)
+                for (auto& k : cat.words)
+                    if (w == k) hit = true;
+            if (!hit) continue;
+            int score = 50 + owner_bonus - (int)ws.size() * 3;
+            for (auto& w : ws)
+                if (w == "max" || w == "base" || w == "current") score += 5;
+            found[cat.id].push_back({ { { "category", cat.id }, { "label", cname + "." + name }, { "owner", cname }, { "member", name },
+                                        { "kind", is_method ? "method" : "field" }, { "type", m.value("type", "") },
+                                        { "action", is_method }, { "score", score }, { "classId", id },
+                                        { "offset", m.value("offset", "") }, { "live", false } },
+                                      score });
+            if (extra.is_object()) found[cat.id].back().row.update(extra);
         }
     }
     json out = json::array();

@@ -19,7 +19,7 @@ const engineTip: Record<EngineId, string> = {
   unity: "Scenes, GameObjects and components through Mono or IL2CPP",
   dotnet: "The game's C# code through .NET. In Godot C# games: the scene tree with each node's script fields",
   unreal: "UObjects from GObjects, with properties and functions",
-  godot: "The SceneTree from the root node down",
+  godot: "The scene tree, with each node's script variables, properties and methods",
   native: "Modules, targets, structs and raw memory",
 };
 

@@ -54,6 +54,11 @@ export function pickMember(engine: EngineId, insp: Inspection, m: Member): Picke
     return { engine, label: `${insp.type}.${m.name}`, ref: { engine: "unreal", ...entry }, valueType: valueTypeOf(engine, m.type), value: m.value, pin: { section: "unreal.bindings", name: `${insp.type}.${m.name}`, entry } };
   }
   if (engine === "godot") {
+    if (m.ref) {
+      const isMethod = m.kind === "method";
+      return { engine, label: `${insp.title}.${m.name}`, ref: m.ref, valueType: isMethod ? "float" : valueTypeOf(engine, m.type), value: m.value, isMethod,
+        boolArg: isMethod && Array.isArray(m.params) && m.params.length === 1 && m.params[0].startsWith("bool") };
+    }
     const path = insp.sections.flatMap((s) => s.members).find((x) => x.name === "path")?.value;
     if (!m.offset || typeof path !== "string") return null;
     return { engine, label: `${path} @ ${m.offset}`, ref: { engine: "godot", path, offset: m.offset, type: m.type === "raw" ? "float" : m.type }, valueType: m.type === "raw" ? "float" : valueTypeOf(engine, m.type), value: m.value };
