@@ -159,9 +159,11 @@ export function Scanner() {
           )}
           <div className="field">
             <span>&nbsp;</span>
-            <button className="btn primary" type="submit" disabled={!canGo}>
-              <Icon name="search" size={14} /> {started ? "Search again" : "Search"}
-            </button>
+            <Tip content={started ? "Keep only the values that match" : "Look through the game's memory for this value"}>
+              <button className="btn primary" type="submit" disabled={!canGo}>
+                <Icon name="search" size={14} /> {started ? "Search again" : "Search"}
+              </button>
+            </Tip>
             <small>&nbsp;</small>
           </div>
         </form>

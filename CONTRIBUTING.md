@@ -37,7 +37,7 @@ npm run build && npm run mock     # Node mock server
 - Everything that touches game memory goes through `mem::` guarded calls.
 - Every feature or target that fails turns itself off with a reason. Nothing else should stop working.
 - Comments and user-facing text: plain American English, short, no em-dashes.
-- Every dashboard control gets a tooltip.
+- A dashboard control gets a tooltip unless its label or the text next to it already says what it does.
 
 ## Adding a proxy DLL
 

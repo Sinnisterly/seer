@@ -149,7 +149,7 @@ export function Home({ go, featCount, problems }: { go: Go; featCount: number; p
               <div className="row banner-inline">
                 <Icon name="alert" size={15} />
                 <span className="grow">{problems} saved {problems === 1 ? "offset needs" : "offsets need"} a look after a game update.</span>
-                <button className="btn sm" onClick={() => go("health")}>Check</button>
+                <Tip content="Open Offsets & Log to see what moved"><button className="btn sm" onClick={() => go("health")}>Check</button></Tip>
               </div>
             )}
             {!anyFound && !problems && <div className="faint">No saved offsets yet. That is normal for a new game.</div>}

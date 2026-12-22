@@ -6,7 +6,7 @@ Start the game with `version.dll` next to the exe. Press **Ctrl+F8** to open the
 
 The server stops on its own when the game closes or crashes, or after 10 minutes with nothing happening. Ctrl+F8 starts it again.
 
-Shortcuts: **Alt+1** to **Alt+9** switch pages. Every button has a tooltip on hover, and dotted words like *offset* explain themselves.
+Shortcuts: **Alt+1** to **Alt+9** switch pages. Hover a button whose label is not the whole story to see a tooltip, and dotted words like *offset* explain themselves.
 
 In game, the top left shows "Ctrl+F8 opens the web dashboard - Ready". It says *Not ready* while the game is still loading and *Error* with a reason if the server could not start. **Ctrl+F7** hides it, or turn it off in Settings.
 

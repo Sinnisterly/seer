@@ -6,6 +6,7 @@ import { useEvent, useStore } from "../lib/store";
 import { Icon } from "../ui/Icon";
 import { CopyButton } from "../ui/controls";
 import { Term } from "../ui/Term";
+import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -63,7 +64,7 @@ export function Dumper() {
           <h1>Dumper</h1>
           <p>Saves what the game knows about itself into text files, so you can search them or open them in other tools. Nothing in the game changes.</p>
         </div>
-        <button className="btn" onClick={open}><Icon name="download" size={14} /> Open the dump folder</button>
+        <Tip content="Show the files in Windows Explorer"><button className="btn" onClick={open}><Icon name="download" size={14} /> Open the dump folder</button></Tip>
       </div>
 
       <section className="card">
@@ -82,9 +83,11 @@ export function Dumper() {
             ))}
           </div>
           <div className="row" style={{ marginTop: 12 }}>
-            <button className="btn primary" disabled={busy || chosen.length === 0} onClick={run}>
-              <Icon name="play" size={14} /> {busy ? "Dumping..." : "Dump now"}
-            </button>
+            <Tip content="Write the checked parts to the dump folder. The game keeps running.">
+              <button className="btn primary" disabled={busy || chosen.length === 0} onClick={run}>
+                <Icon name="play" size={14} /> {busy ? "Dumping..." : "Dump now"}
+              </button>
+            </Tip>
             <span className="faint">Large games can take a minute. You can keep playing.</span>
           </div>
           {busy && (

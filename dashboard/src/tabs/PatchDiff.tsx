@@ -146,7 +146,7 @@ export function PatchDiff() {
           {(["moved", "renamed", "broken", "added", "removed"] as Change[]).map((c) => (
             <Tip key={c} content={changeTip[c]}><span className={`badge diff-${c === "renamed" ? "moved" : c}`} tabIndex={0}>{count(c)} {changeText[c].toLowerCase()}</span></Tip>
           ))}
-          <Seg label="Rows" value={onlyChanges ? "changes" : "all"} onChange={(v) => setOnlyChanges(v === "changes")} options={[{ value: "changes", label: "Changes" }, { value: "all", label: "All" }]} />
+          <Seg label="Rows" value={onlyChanges ? "changes" : "all"} onChange={(v) => setOnlyChanges(v === "changes")} options={[{ value: "changes", label: "Changes", tip: "Hide rows that are the same in both files" }, { value: "all", label: "All", tip: "Every row, unchanged ones too" }]} />
         </div>
         {shown.length === 0 ? (
           <Empty icon="check" title={all.length ? "No differences" : "Nothing to compare"}>{all.length ? "Both sides hold the same offsets." : "Pick two sources above."}</Empty>

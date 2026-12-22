@@ -72,7 +72,7 @@ function TargetsCard() {
       <div className="card">
         <div className="card-head">
           <h2 className="grow">Targets</h2>
-          <Seg label="Show" value={filter} onChange={setFilter} options={[{ value: "all", label: "All" }, { value: "problems", label: "Problems", tip: "Hide targets that are OK" }]} />
+          <Seg label="Show" value={filter} onChange={setFilter} options={[{ value: "all", label: "All", tip: "Every target" }, { value: "problems", label: "Problems", tip: "Hide targets that are OK" }]} />
           <Tip content="Run every anchor again and report what moved">
             <button className="btn sm" onClick={() => rescan()}><Icon name="scan" size={13} /> Rescan all</button>
           </Tip>
@@ -271,9 +271,9 @@ function LogCard() {
           <span className="sr-only">Search the log</span>
           <input className="input sm" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
-        <Seg label="Level" value={level} onChange={setLevel} options={[{ value: "all", label: "All" }, { value: "info", label: "Info+" }, { value: "warn", label: "Warn+" }, { value: "error", label: "Errors" }]} />
+        <Seg label="Level" value={level} onChange={setLevel} options={[{ value: "all", label: "All", tip: "Every line, debug details included" }, { value: "info", label: "Info+", tip: "Hide debug lines" }, { value: "warn", label: "Warn+", tip: "Warnings and errors" }, { value: "error", label: "Errors", tip: "Errors only" }]} />
         <Tip content={follow ? "Stop scrolling to new lines" : "Scroll to new lines as they come in"}>
-          <label className="row" style={{ gap: 6, fontSize: 12.5, color: "var(--muted)" }}>Follow <Switch checked={follow} onChange={setFollow} label="Follow new lines" /></label>
+          <Tip content="Keep scrolling to the newest line"><label className="row" style={{ gap: 6, fontSize: 12.5, color: "var(--muted)" }}>Follow <Switch checked={follow} onChange={setFollow} label="Follow new lines" /></label></Tip>
         </Tip>
         <CopyButton text={shown.map((l) => `${l.time} ${l.level.toUpperCase()} [${l.tag}] ${l.text}`).join("\n")} label="Copy shown lines" />
       </div>
