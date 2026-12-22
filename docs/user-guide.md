@@ -10,6 +10,12 @@ Shortcuts: **Alt+1** to **Alt+9** switch pages. Hover a button whose label is no
 
 In game, the top left shows "Ctrl+F8 opens the web dashboard - Ready". It says *Not ready* while the game is still loading and *Error* with a reason if the server could not start. **Ctrl+F7** hides it, or turn it off in Settings.
 
+## Uninstalling
+
+Close the game. In the game's folder, delete the DLL you added, under whatever name you gave it. Then delete the files Seer wrote: `seer.ini`, `seer.log`, `seer.prev.log`, `mod_offsets.json`, any `mod_offsets(date_time).json`, `mod_features.json`, `mod_menu.json`, the `dump` folder, and any `.bak` or `.broken.*` copies of these. An exported menu DLL also writes `seer_player.json`. If you replaced a file that was already there, put your backup back.
+
+If the game's folder was not writable, those files are in `%AppData%\Seer\` instead. .NET and Godot C# games also leave a copy of the C# bridge in `%TEMP%\Seer\`.
+
 ## Which file to use
 
 There is one file for every engine: Unity (Mono and IL2CPP), Unreal, Godot (GDScript and C#), .NET and custom engines. Seer works out the engine itself.
@@ -88,6 +94,8 @@ When the menu is how you want it, press **Export**. Seer builds a `version.dll` 
 - The menu shows "Made with Seer" at the bottom.
 - If a game update moves something, the DLL tries the same repairs Seer does. Features that still cannot be found turn off with a reason in `seer.log`.
 - An exported DLL cannot export again. Make changes in Seer and export a new one.
+
+Seer is [GPL-3.0](../LICENSE). If you share an exported DLL, offer its source under the GPL too and include [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES.md).
 
 ### Target a nested managed object
 

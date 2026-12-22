@@ -1,9 +1,10 @@
 cmake_minimum_required(VERSION 3.25)
-project(Seer VERSION 0.4.0 LANGUAGES C CXX)
+project(Seer VERSION 0.5.0 LANGUAGES C CXX)
 
 # The SDK can be built on its own (examples, tests) or pulled into a mod menu
 # repo with FetchContent / add_subdirectory. Mods then call loathe_add_mod().
-set(LOATHE_SDK_VERSION ${PROJECT_VERSION} CACHE INTERNAL "")
+# project() only takes numbers, so the pre-release suffix is added here.
+set(LOATHE_SDK_VERSION ${PROJECT_VERSION}-beta.1 CACHE INTERNAL "")
 set(LOATHE_SDK_VERSION_MAJOR ${PROJECT_VERSION_MAJOR} CACHE INTERNAL "")
 set(LOATHE_SDK_VERSION_MINOR ${PROJECT_VERSION_MINOR} CACHE INTERNAL "")
 set(LOATHE_SDK_VERSION_PATCH ${PROJECT_VERSION_PATCH} CACHE INTERNAL "")

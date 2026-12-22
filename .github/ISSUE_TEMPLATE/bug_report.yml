@@ -1,0 +1,45 @@
+name: Bug report
+description: Something in Seer does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove dashboard links and keys from everything you post, including logs and screenshots. A dashboard link contains a session key. Stop the game before you copy the log.
+  - type: input
+    attributes:
+      label: Seer version
+      description: The first lines of seer.log show it.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Game
+      description: Name and version
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Engine
+      description: As shown on the Start here page, for example Unity (IL2CPP) or Unreal Engine 5. Write "unknown" if you cannot tell.
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: 32-bit or 64-bit
+      options: ["64-bit", "32-bit", "not sure"]
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Steps
+      description: What you did, what you expected and what happened
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: seer.log
+      description: Paste or attach it, after removing dashboard links and keys. It is next to the DLL. If there is no log, say so.
+      render: text
+    validations:
+      required: true

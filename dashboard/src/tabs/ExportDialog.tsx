@@ -111,6 +111,7 @@ export function ExportDialog({ open, dirty, onSave, onClose }: { open: boolean; 
             <li>The menu and its status text say <em>{info.credit}</em>.</li>
             <li>Keep the file name <span className="mono">{info.file}</span>: the game loads it by that name.</li>
           </ul>
+          <p className="muted">Seer is <a href="https://github.com/Sinnisterly/Seer/blob/main/LICENSE" target="_blank" rel="noreferrer">GPL-3.0</a>. If you share the exported DLL, offer its source under the GPL too and include the third-party notices.</p>
           <div className="banner-inline risk" role="note">
             <Icon name="alert" size={15} />
             <span>Features that use a class and member keep working after game updates. Ones that use a memory address may stop working until you export again. Changing game values can crash the game or break a save, so tell players to keep backups, and only share mods where the game allows them.</span>

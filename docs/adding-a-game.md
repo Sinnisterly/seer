@@ -20,7 +20,18 @@ games/my-game/
 }
 ```
 
-`engine` is `native`, `unity`, `unreal` or `godot`. Exe names are not case sensitive. If the running exe is not listed for any game in the DLL, it only forwards exports and does nothing else.
+`engine` is one of these:
+
+- `native`
+- `unity`, `unity-mono`, `unity-il2cpp`
+- `unreal`, `ue3`, `ue4`, `ue5`. Use `ue3` for Unreal Engine 3, because `unreal` assumes UE4 or 5.
+- `godot`, `godot3`, `godot4`
+- `dotnet`
+- `detect`, to let Seer work it out from the game's files
+
+Unity Mono, .NET and Godot C# games also need the C# bridge. Build with `-DLOATHE_WITH_MANAGED=ON`, and in your own project pass `MANAGED` to `loathe_add_mod()`.
+
+Exe names are not case sensitive. If the running exe is not listed for any game in the DLL, it only forwards exports and does nothing else.
 
 ## Build it
 
