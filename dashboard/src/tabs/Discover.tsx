@@ -184,10 +184,12 @@ export function Discover({ openInExplorer, go }: { openInExplorer: (engine: Engi
                   <ul className="disc-list">
                     {shown.map((it, i) => (
                       <li key={`${it.owner}.${it.member}.${i}`} className="disc-row">
-                        <div className="grow" style={{ minWidth: 0 }}>
-                          <div className="disc-label ellipsis">{it.label}{i === 0 && <span className="badge ok best">Best match</span>}</div>
-                          <div className="disc-where mono ellipsis">{it.owner}.{it.member} <span className="faint">{it.action ? (it.argType === "bool" ? "on or off" : "action") : it.type}</span></div>
-                        </div>
+                        <Tip content={<>{it.label}<br /><span className="mono">{it.owner}.{it.member}{!it.action && ` (${it.type})`}</span></>}>
+                          <div className="grow" style={{ minWidth: 0 }} tabIndex={0}>
+                            <div className="disc-label ellipsis">{it.label}{i === 0 && <span className="badge ok best">Best match</span>}</div>
+                            <div className="disc-where mono ellipsis">{it.owner}.{it.member} <span className="faint">{it.action ? (it.argType === "bool" ? "on or off" : "action") : it.type}</span></div>
+                          </div>
+                        </Tip>
                         <Value engine={engine} it={it} live={live[keyOf(it)]} />
                         {it.action && it.ref && <Action engine={engine} it={it} />}
                         {it.ref && <IconBtn icon="features" tip={it.argType === "bool" ? "Save as an on/off feature" : "Save as a feature"} onClick={() => setFeature(pickedOf(engine, it))} />}

@@ -183,10 +183,12 @@ function WatchesCard() {
         <div className="col" style={{ padding: 6, gap: 2 }}>
           {data.map((w) => (
             <div key={w.id} className="row" style={{ padding: "6px 8px", borderRadius: 8 }}>
-              <div className="grow" style={{ minWidth: 0 }}>
-                <div className="ellipsis" style={{ fontWeight: 600, fontSize: 13 }}>{w.label}</div>
-                <div className="faint mono ellipsis" style={{ fontSize: 11 }}>{w.expr || refText(w.engineRef)}</div>
-              </div>
+              <Tip content={<>{w.label}<br /><span className="mono">{w.expr || refText(w.engineRef)}</span></>}>
+                <div className="grow" style={{ minWidth: 0 }} tabIndex={0}>
+                  <div className="ellipsis" style={{ fontWeight: 600, fontSize: 13 }}>{w.label}</div>
+                  <div className="faint mono ellipsis" style={{ fontSize: 11 }}>{w.expr || refText(w.engineRef)}</div>
+                </div>
+              </Tip>
               <Sparkline values={hist.current.get(w.id) ?? []} width={96} height={26} />
               <span className="mono" style={{ minWidth: 64, textAlign: "right", fontSize: 13 }}>{w.value === null ? <span className="faint">-</span> : typeof w.value === "number" ? Math.round(w.value * 100) / 100 : String(w.value)}</span>
               <IconBtn icon="x" tip="Stop watching" onClick={async () => { await t.request("watches.remove", { id: w.id }).catch(() => {}); reload(); }} />
@@ -215,10 +217,12 @@ function HooksCard() {
         <div className="col" style={{ padding: 6, gap: 2 }}>
           {data.hooks.map((h) => (
             <div key={h.name} className="row" style={{ padding: "6px 8px" }}>
-              <div className="grow" style={{ minWidth: 0 }}>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>{h.name}</div>
-                <div className={`${h.error ? "" : "faint"} ellipsis`} style={{ fontSize: 11.5, color: h.error ? "var(--broken)" : undefined }}>{h.error || h.target}</div>
-              </div>
+              <Tip content={h.error || h.target}>
+                <div className="grow" style={{ minWidth: 0 }} tabIndex={0}>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>{h.name}</div>
+                  <div className={`${h.error ? "" : "faint"} ellipsis`} style={{ fontSize: 11.5, color: h.error ? "var(--broken)" : undefined }}>{h.error || h.target}</div>
+                </div>
+              </Tip>
               <Tip content={h.error ? "Can not be switched while its target is broken" : h.enabled ? "Turn this hook off" : "Turn this hook on"}>
                 <span>
                   <Switch checked={h.enabled} disabled={!!h.error} label={`Hook ${h.name}`} onChange={async (on) => {
@@ -281,7 +285,7 @@ function LogCard() {
               <div key={l.seq} className="log-line" style={{ top: it.start }}>
                 <span className="t">{l.time}</span>
                 <span className={`lv-${l.level}`}>{l.level.toUpperCase()}</span>
-                <span className="tag">[{l.tag}]</span>
+                <span className="tag" title={l.tag}>[{l.tag}]</span>
                 <span className="msg" title={l.text}>{l.text}</span>
               </div>
             );

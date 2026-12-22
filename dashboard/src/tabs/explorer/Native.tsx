@@ -100,7 +100,7 @@ function MemoryTool({ expr, setExpr, onFeature, onPin, onWatch }: ToolProps) {
             <div className="card-head"><h3 className="grow">At <span className="mono">{selAddr}</span></h3><CopyButton text={selExpr} label="Copy expression" /></div>
             <div className="mem-vals">
               {vals && Object.entries(vals).filter(([k, v]) => v !== null && v !== "" && !((k === "string" || k === "wstring") && /[\u0000-\u001f\ufffd]/.test(String(v)))).map(([k, v]) => (
-                <Tip key={k} content={`Use as ${k} in the write box`}>
+                <Tip key={k} content={<><span className="mono">{String(v)}</span><br />Use as {k} in the write box</>}>
                   <button className="mem-val" onClick={() => { setWType(k === "string" || k === "wstring" ? wType : k); setWVal(String(v)); }}>
                     <span className="m-type">{k}</span>
                     <span className="mono ellipsis">{String(v)}</span>

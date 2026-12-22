@@ -114,14 +114,16 @@ function SearchDialog({ engine, open, onClose, onOpen }: { engine: EngineId; ope
                 <ul>
                   {rows.slice(0, all[g] ? 200 : 8).map((r, i) => (
                     <li key={`${r.id}:${r.member ?? ""}:${i}`}>
-                      <button className="search-hit" onClick={() => pick(r)}>
-                        <span className="search-kind">{r.kind}</span>
-                        <span className="grow">
-                          <strong>{r.title}</strong>
-                          {r.subtitle && <small className="mono">{r.subtitle}</small>}
-                        </span>
-                        <Icon name="chevron" size={14} />
-                      </button>
+                      <Tip content={<>{r.title}{r.subtitle && <><br /><span className="mono">{r.subtitle}</span></>}</>}>
+                        <button className="search-hit" onClick={() => pick(r)}>
+                          <span className="search-kind">{r.kind}</span>
+                          <span className="grow">
+                            <strong>{r.title}</strong>
+                            {r.subtitle && <small className="mono">{r.subtitle}</small>}
+                          </span>
+                          <Icon name="chevron" size={14} />
+                        </button>
+                      </Tip>
                     </li>
                   ))}
                 </ul>

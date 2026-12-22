@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EngineId, TreeNode } from "../../protocol";
 import { useStore } from "../../lib/store";
 import { Icon } from "../../ui/Icon";
+import { Tip } from "../../ui/Tooltip";
 import { Empty } from "../../ui/controls";
 
 const cssId = (s: string) => s.replace(/[^A-Za-z0-9_-]/g, "_");
@@ -151,7 +152,7 @@ export function Tree({ engine, selected, onSelect, reloadKey }: { engine: Engine
                     <span style={{ width: 18, flex: "none" }} />
                   )}
                   <Icon name={kindIcon[n.kind.split(":")[0]] ?? "cube"} size={13} />
-                  <span className="tree-name">{n.name}</span>
+                  <Tip content={n.name}><span className="tree-name">{n.name}</span></Tip>
                   <span className="tree-kind">{n.note || (n.children > 0 ? n.children : "")}</span>
                 </div>
               );

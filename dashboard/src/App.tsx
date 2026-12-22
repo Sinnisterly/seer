@@ -222,10 +222,12 @@ export function App() {
         </div>
       </nav>
       <header className="topbar">
-        <div className="grow" style={{ minWidth: 0 }}>
-          <div className="game-title ellipsis">{game}</div>
-          <div className="game-meta ellipsis mono">{hello.exe} / {hello.build} / {hello.arch} / pid {hello.pid}</div>
-        </div>
+        <Tip side="bottom" content={<>{game}<br /><span className="mono">{hello.exe} / {hello.build} / {hello.arch} / pid {hello.pid}</span></>}>
+          <div className="grow" style={{ minWidth: 0 }} tabIndex={0}>
+            <div className="game-title ellipsis">{game}</div>
+            <div className="game-meta ellipsis mono">{hello.exe} / {hello.build} / {hello.arch} / pid {hello.pid}</div>
+          </div>
+        </Tip>
         <select className="select sm mobile-nav" value={tab} onChange={(e) => go(e.target.value as Tab)} aria-label="Section">
           {[...new Set(tabs.map((x) => x.group))].map((g) => (
             <optgroup key={g} label={g}>{tabs.filter((x) => x.group === g).map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</optgroup>

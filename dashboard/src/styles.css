@@ -160,7 +160,7 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .banner.error svg { color: var(--broken); }
 
 /* ---------- tooltip ---------- */
-.tip { position: fixed; margin: 0; inset: auto; max-width: 280px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line-2); background: light-dark(#111823, #e9eef4); color: light-dark(#f4f6f9, #0d1218); font-size: 12px; line-height: 1.4; box-shadow: var(--shadow-pop); pointer-events: auto; opacity: 0; transform: translateY(3px); transition: opacity 0.12s var(--ease), transform 0.12s var(--ease), display 0.12s allow-discrete, overlay 0.12s allow-discrete; }
+.tip { position: fixed; margin: 0; inset: auto; max-width: 280px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line-2); background: light-dark(#111823, #e9eef4); color: light-dark(#f4f6f9, #0d1218); font-size: 12px; line-height: 1.4; box-shadow: var(--shadow-pop); pointer-events: auto; overflow-wrap: anywhere; opacity: 0; transform: translateY(3px); transition: opacity 0.12s var(--ease), transform 0.12s var(--ease), display 0.12s allow-discrete, overlay 0.12s allow-discrete; }
 .tip:popover-open { opacity: 1; transform: none; }
 @starting-style { .tip:popover-open { opacity: 0; transform: translateY(3px); } }
 .tip kbd { font-family: var(--mono); font-size: 11px; opacity: 0.8; }
