@@ -19,7 +19,7 @@ const kindTip: Record<string, string> = {
   toggle: "On sets it, off sets it back",
   freeze: "Holds the value while on",
   set: "Writes the value once",
-  scale: "Multiplies the starting value",
+  scale: "Multiplies a stat such as speed or damage. Not for health or money",
   clamp: "Keeps the value between min and max",
   patch: "Swaps code bytes while on",
   call: "Calls a function once",

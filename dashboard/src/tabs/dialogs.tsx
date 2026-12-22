@@ -12,7 +12,7 @@ const kinds: { value: FeatureKind; label: string; help: string; method?: boolean
   { value: "toggle", label: "On / off", help: "A switch. On writes the on value, off writes the off value. Good for god mode and other true or false settings." },
   { value: "freeze", label: "Freeze", help: "Keeps the value at what you set, every 50 ms, while the feature is on." },
   { value: "set", label: "Set once", help: "Writes the value one time when you press its button or hotkey." },
-  { value: "scale", label: "Scale", help: "Multiplies the value it had when you turned the feature on." },
+  { value: "scale", label: "Scale", help: "Multiplies a stat such as speed or damage. Not for health or money, which go up and down." },
   { value: "clamp", label: "Clamp", help: "Keeps the value between a minimum and a maximum." },
   { value: "patch", label: "Byte patch", help: "Replaces bytes in game code (for example NOP or RET) and puts them back when off." },
   { value: "call", label: "Call", help: "Calls the method or function once, from its button or hotkey.", method: true },
