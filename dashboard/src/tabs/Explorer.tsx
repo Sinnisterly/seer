@@ -140,7 +140,8 @@ function SearchDialog({ engine, open, onClose, onOpen }: { engine: EngineId; ope
 
 export type Jump = { engine: EngineId; id: string; name: string; member?: string; n: number };
 
-export function Explorer({ initial, searchSignal = 0 }: { initial?: Jump | null; searchSignal?: number }) {
+// initial and searchSignal are one-time requests: onUsed clears them so coming back does not repeat them.
+export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump | null; searchSignal?: number; onUsed: (which: "jump" | "search") => void }) {
   const { t, hello } = useStore();
   const toast = useToast();
   const engines = (hello?.engines ?? []).map((e) => e.id);
@@ -151,7 +152,7 @@ export function Explorer({ initial, searchSignal = 0 }: { initial?: Jump | null;
   const [classes, setClasses] = useState(false);
   const [search, setSearch] = useState(false);
   const [highlight, setHighlight] = useState<string | undefined>();
-  useEffect(() => { if (searchSignal) setSearch(true); }, [searchSignal]);
+  useEffect(() => { if (searchSignal) { setSearch(true); onUsed("search"); } }, [searchSignal, onUsed]);
   const [feature, setFeature] = useState<Picked | null>(null);
   const [pin, setPin] = useState<Picked | null>(null);
   const [tool, setTool] = useState<Tool>("memory");
@@ -192,7 +193,8 @@ export function Explorer({ initial, searchSignal = 0 }: { initial?: Jump | null;
     if (!initial) return;
     setEngine(initial.engine);
     goTo(initial.engine, initial.id, initial.name, initial.member);
-  }, [initial, goTo]);
+    onUsed("jump");
+  }, [initial, goTo, onUsed]);
 
   // / opens the search here. Ctrl+K works on every page (App.tsx).
   useEffect(() => {

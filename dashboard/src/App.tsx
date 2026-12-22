@@ -115,6 +115,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [jump, setJump] = useState<Jump | null>(null);
   const [searchSignal, setSearchSignal] = useState(0);
+  const used = useCallback((which: "jump" | "search") => { if (which === "jump") setJump(null); else setSearchSignal(0); }, []);
   const openInExplorer = useCallback((engine: EngineId, id: string, name: string, member?: string) => {
     setJump({ engine, id, name, member, n: Date.now() });
     setTab("explorer");
@@ -183,7 +184,7 @@ export function App() {
       {tab === "home" && <Home go={(id) => go(id as Tab)} featCount={featCount} problems={problems} />}
       {tab === "discover" && <Discover openInExplorer={openInExplorer} go={(id) => go(id as Tab)} />}
       {tab === "scanner" && <Scanner />}
-      {tab === "explorer" && <Explorer initial={jump} searchSignal={searchSignal} />}
+      {tab === "explorer" && <Explorer initial={jump} searchSignal={searchSignal} onUsed={used} />}
       {tab === "features" && <Features goExplorer={() => go("discover")} />}
       {tab === "menu" && <MenuBuilder goFeatures={() => go("discover")} />}
       {tab === "health" && <Health onSave={save} unsaved={unsaved} />}
