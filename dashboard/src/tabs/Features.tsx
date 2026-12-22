@@ -8,7 +8,8 @@ import { Icon } from "../ui/Icon";
 import { Empty, HotkeyInput, IconBtn, Slider, Switch } from "../ui/controls";
 import { CustomTargetDialog, FeatureDialog } from "./dialogs";
 import type { Picked } from "../lib/refs";
-import { parseNumber, showValue, stepValue, typedValue } from "../lib/num";
+import { showValue, stepValue, typedValue } from "../lib/num";
+import { rangePatch, rangeText } from "../lib/range";
 import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
 
@@ -107,7 +108,7 @@ function EditDialog({ def, onClose }: { def: FeatureDef | null; onClose: () => v
   const [range, setRange] = useState({ min: "", max: "", step: "" });
   useEffect(() => {
     setForm(def);
-    setRange({ min: String(def?.min ?? 0), max: String(def?.max ?? 100), step: String(def?.step ?? 1) });
+    setRange(rangeText(def));
   }, [def]);
   if (!form) return null;
   const set = (patch: Partial<FeatureDef>) => setForm({ ...form, ...patch });
@@ -124,7 +125,7 @@ function EditDialog({ def, onClose }: { def: FeatureDef | null; onClose: () => v
             try {
               const { id, target, ...patch } = form;
               void target;
-              if (hasValue) Object.assign(patch, { min: parseNumber(range.min), max: parseNumber(range.max), step: parseNumber(range.step) });
+              if (hasValue) Object.assign(patch, rangePatch(def!, range));
               // Only what changed: a large value arrives as text and must not be saved back that way.
               const changed = Object.fromEntries(Object.entries(patch).filter(([k, v]) => v !== def?.[k as keyof FeatureDef]));
               await t.request("features.update", { id, patch: changed });

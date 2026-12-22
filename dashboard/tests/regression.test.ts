@@ -141,3 +141,16 @@ test("picked GDScript and Unreal members keep what the game needs to find them",
   const mute = pickMember("unreal", page, { name: "SetMuted", type: "void", kind: "method", value: null, params: ["bool bMuted"] });
   assert.deepEqual([mute?.ref, mute?.boolArg], [{ engine: "unreal", class: "Pawn", function: "SetMuted" }, true]);
 });
+
+import { rangePatch, rangeText } from "../src/lib/range";
+
+test("editing a clamp feature moves the bounds the game uses", () => {
+  const def = { name: "c", kind: "clamp" as const, value: 80, min: 0, max: 100, step: 1, clamp_min: 10, clamp_max: 90, target: {} };
+  const shown = rangeText(def);
+  assert.deepEqual(shown, { min: "10", max: "90", step: "1" });
+  assert.deepEqual(rangePatch(def, shown), {});
+  assert.deepEqual(rangePatch(def, { ...shown, max: "500" }), { max: 500, clamp_max: 500 });
+  assert.deepEqual(rangePatch(def, { ...shown, max: "50" }), { max: 50, clamp_max: 50, value: 50 });
+  assert.throws(() => rangePatch(def, { ...shown, min: "95" }), /above/);
+  assert.throws(() => rangePatch(def, { ...shown, min: "" }), /not a number/);
+});
