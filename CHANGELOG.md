@@ -1,5 +1,55 @@
 # Changelog
 
+## Unreleased
+
+Fixes from a full code and security review.
+
+Things that work differently now:
+
+- `targets::get()` returns `std::optional<Target>` instead of a pointer. C++ mods that wrote `auto* t = targets::get(...)` need `auto t`. The C API is unchanged.
+- Seer's DLL stays loaded until the game exits, so a `FreeLibrary` call can no longer unmap code that is still running.
+- An approved match is remembered across restarts. Seer asks again only when that match is gone.
+- Unreal functions run on the game's main thread. If the game does not answer within 8 seconds, the call reports an error.
+- If a feature's own method turns that feature off, the switch happens after the method returns. Editing or removing it from there reports "This feature is busy, try again."
+
+Crashes and hangs:
+
+- The game's main thread can use the feature and target API while features or a rescan are running. This used to stall or hang the game.
+- A slow or stuck dashboard tab no longer blocks the game.
+- Deeply nested address expressions, garbled module exports and an oversized Unreal object table no longer crash the game.
+- The ImGui overlay survives a game replacing its swap chain or Direct3D 9 device.
+
+Features and saved files:
+
+- Freezing or setting a 64-bit whole number keeps every digit.
+- Overlapping byte patches can be turned off in any order.
+- A saved patch that is still waiting for its target stays on and is applied when the target is ready.
+- One bad entry in a settings file no longer discards the others, and a broken file never replaces a good backup or an earlier broken copy.
+- Changing a hotkey in an exported menu saves the new key. It used to save the old one.
+
+Engines:
+
+- IL2CPP: dictionary and hash set lookups work in real games, objects are found again after the game replaces them, and skipped methods return a proper zero. Static reference fields can be written, and an object of the wrong type is refused.
+- Unreal: functions are called only on objects that are still alive.
+- Godot: the scene tree is read once per node at any depth, and the in-game menu keeps decimals.
+- .NET bridge: changes to structs are written back to their owner, overloads are picked by parameter types, and vectors and colors are written the same way in every system language.
+
+Dashboard:
+
+- Hover a shortened name, or focus it with the keyboard, to see all of it.
+- 64-bit whole numbers are shown and sent exactly, and decimals show as numbers in the Explorer.
+- Blank or invalid input is refused. It used to write zero to the game.
+- Feature ranges accept decimals and negative numbers.
+- Unsaved menu edits survive switching sections, and typing in the struct view survives a refresh.
+- Memory scans find 64-bit whole numbers exactly, including values that cross the edge of a read block.
+
+Security:
+
+- The dashboard page only runs its own scripts.
+- Connections that have not signed in get one deadline to do so, and the oldest is dropped when all slots are full.
+- Requests nested more than 256 levels deep are refused.
+- The whole .NET bridge file is checked before it is loaded.
+
 ## 0.4.0 (2026-12-19)
 
 - **One DLL for every engine.** The universal `version.dll` now also works renamed to `winmm.dll`, `dinput8.dll`, `dxgi.dll` or `d3d9.dll`. It forwards to the real System32 DLL of whatever name it has. Use the name the game loads (Godot games load `winmm.dll` and `dinput8.dll`, not `version.dll`).
