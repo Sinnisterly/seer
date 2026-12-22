@@ -6,6 +6,8 @@ Start the game with `version.dll` next to the exe. Press **Ctrl+F8** to open the
 
 The server stops on its own when the game closes or crashes, or after 10 minutes with nothing happening. Ctrl+F8 starts it again.
 
+If the connection drops, the dashboard says so and sends nothing until it reconnects.
+
 Shortcuts: **Alt+1** to **Alt+9** switch pages. Hover a button whose label is not the whole story to see a tooltip, and dotted words like *offset* explain themselves.
 
 In game, the top left shows "Ctrl+F8 opens the web dashboard - Ready". It says *Not ready* while the game is still loading and *Error* with a reason if the server could not start. **Ctrl+F7** hides it, or turn it off in Settings.
@@ -35,7 +37,7 @@ Godot loads `winmm.dll` or `dinput8.dll`, so rename the file to one of those. Go
 ### Godot C# games (example: Slay the Spire 2)
 
 1. Place the universal DLL next to the game executable under an unused supported name.
-2. Start the game normally and leave **Draw with** on **Auto** to use Godot UI.
+2. Start the game normally and leave **Draw with** on **Pick for me** to use Godot UI.
 3. Press Ctrl+F8. The Explorer's C# tab shows the scene tree.
 
 ### IL2CPP games
@@ -81,6 +83,7 @@ Lay out an in-game menu: tabs, single features, *All features* (grouped, new one
 - Once it is in the game, the button reads **Update in game**: press it after changing the look or **Draw with**, and the game switches over. **Remove from game** takes the menu out and keeps it saved.
 - The status card says how the game will draw it: ImGui on DirectX 9, 11, 12 or OpenGL, Unity IMGUI in Unity Mono games, or inside your own mod's menu if it claimed the layout.
 - Vulkan games get the same menu as DirectX games. If Seer can not draw in one, it switches to the **Windows overlay**, which needs windowed or borderless mode. You can also pick that yourself. When Godot C# or Unity Mono reports exclusive Vulkan fullscreen, Seer switches to its in-engine UI. Other engines may require borderless mode, the browser pop-out, or hotkeys.
+- The browser asks before you close or reload the tab with unsaved menu changes.
 
 ![Menu Builder](screenshots/24-menu-builder.png)
 
@@ -160,7 +163,7 @@ In Unity games the tree starts with **Objects in the scene** (GameObjects and th
 
 - **Search** (the search bar, the Search button at the top, Ctrl+K or /) finds fields, methods, classes and objects by name across the whole game. Values come first, then methods. Clicking a field or method opens the live object (the local player when there is one) and highlights that row.
 - **Tree** on the left. Click a node to open it and show its children. Type to filter, arrow keys to move.
-- **Inspector** on the right. Edit a value and press Enter. Turn on **Live** to refresh every second.
+- **Inspector** on the right. Edit a value and press Enter. **Live** is on by default and refreshes every second. Turn it off to freeze the view.
 - Row actions:
   - **Watch** adds it to Offsets & Log with a sparkline.
   - **Pin** adds it to `mod_offsets.json` (after Save).
@@ -206,7 +209,7 @@ Everything you saved from the Explorer, Discover or Find a value. **Add custom**
 
 - Turn features on or off.
 - Change values with the slider, the - and + buttons, or by typing the number.
-- Set hotkeys, edit, or delete.
+- Set hotkeys, edit, or delete. A hotkey can be a letter, a number, F1 to F24, a numpad number, Space, Enter, Insert, Home, End, Page Up, Page Down or an arrow key, with Ctrl, Shift or Alt. Tab moves to the next control and is not captured.
 
 > Changing values the game does not expect can crash it or break a save. Try new features on a spare save, and keep a backup of your saves.
 
