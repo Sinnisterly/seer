@@ -273,6 +273,7 @@ class Regression
         var routes = discovered.ConvertAll(h => (string)((System.Collections.Generic.Dictionary<string,object>)h["ref"])["instance"]);
         if (!discovered.Exists(h => (string)h["member"] == "_gold")) throw new Exception("Discovery lost the gold");
         if (!discovered.Exists(h => (string)h["member"] == "_currentHp")) throw new Exception("Discovery missed the creature's health");
+        if (discovered.Exists(h => (string)h["member"] == "_concurrencyLimit")) throw new Exception("Discovery took concurrency for a currency");
         if (routes.Exists(x => x.Contains("Units["))) throw new Exception("Discovery walked a whole list of units");
         var hero = new DotnetGame.Player();
         foreach (var field in new[] { "Heroes", "Party", "Teams" })
@@ -350,6 +351,7 @@ class TestRun { public System.Collections.Generic.List<TestSeat> _players = new(
 class TestSeat
 {
     public int _gold = 99;
+    public int _concurrencyLimit = 4;
     public TestBody Creature { get; } = new();
     public System.Collections.Generic.List<TestBody> Units = new() { new TestBody(), new TestBody() };
 }

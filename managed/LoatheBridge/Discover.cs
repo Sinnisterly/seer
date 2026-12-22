@@ -231,7 +231,7 @@ namespace Loathe.Bridge
         static Cat Match(string name)
         {
             var words = Words(name);
-            string joined = string.Join("", words.ToArray());
+            string joined = string.Join("", words.ToArray()).Replace("concurrency", "");  // not a currency
             foreach (var c in Cats)
                 foreach (var w in c.Words)
                     if (words.Contains(w) || w.Length >= 7 && joined.Contains(w)) return c;
