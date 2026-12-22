@@ -15,7 +15,7 @@ In game, the top left shows "Ctrl+F8 opens the web dashboard - Ready". It says *
 There is one file for every engine: Unity (Mono and IL2CPP), Unreal, Godot (GDScript and C#), .NET and custom engines. Seer works out the engine itself.
 
 - **64-bit games** (almost all games since 2015): `version.dll`.
-- **32-bit games** (older games, many Unreal Engine 3 titles): the file in the `32-bit` folder. Windows can not load a 64-bit DLL into a 32-bit game. A wrong one stops the game from starting (error 0xc000007b), so try the other one if that happens.
+- **32-bit games** (older games, many Unreal Engine 3 titles): the `version.dll` from the `win32-universal` build. Windows can not load a 64-bit DLL into a 32-bit game. A wrong one stops the game from starting (error 0xc000007b), so try the other one if that happens.
 - **The name matters.** The game has to load the file by that name. Most games load `version.dll`. If Seer never shows up (no `seer.log`), rename the file to one the game does load: `winmm.dll` or `dinput8.dll` (Godot games, including Slay the Spire 2), `dxgi.dll` or `d3d9.dll`. It works the same under any of these names.
 
 ### Using an existing mod loader
@@ -229,6 +229,10 @@ repair_policy=auto ; auto or ask
 [keys]
 open_dashboard=Ctrl+F8
 repair_dump=Ctrl+F9
+toggle_hint=Ctrl+F7
+
+[overlay]
+hint=on            ; status text in the top left of the game
 
 [log]
 level=info         ; debug, info, warn or error

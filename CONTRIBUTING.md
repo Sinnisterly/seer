@@ -2,8 +2,8 @@
 
 ## Setup
 
-- CMake 3.24+, Ninja, MinGW-w64 (x64 and i686) or Visual Studio 2022
-- Node 20+ for the dashboard
+- CMake 3.25+, and either Ninja with MinGW-w64 (x64 and i686) or Visual Studio 2022 or later
+- Node 20.19 or 22.12+ for the dashboard
 - Optional: `mcs` or `dotnet` for the C# bridge, Wine for the smoke test, Python 3 with `pefile`
 
 ## Build and check

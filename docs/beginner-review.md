@@ -13,7 +13,7 @@ A walk through the dashboard as someone who has never modded a game, done after 
 | 5 | No search across the game. | Explorer **Search** (Ctrl+K) over objects, classes, fields and methods, with fields first since that is what features are made from. |
 | 6 | Words like offset, RVA, heap, static, anchor, hook were never explained. | Dotted words show a one-line explanation on hover or focus. |
 | 7 | Tab names described the tool, not the task ("Signature Health and Watches"). | Pages are grouped as Start, Find, Build and Advanced. "Health" became "Offsets & Log". |
-| 8 | Features were made but there was no way to see them in game without writing code. | **Menu Builder** with a working preview and Send to game. Clear message when the game cannot draw it (Vulkan, DirectX 12) and a pop-out window instead. |
+| 8 | Features were made but there was no way to see them in game without writing code. | **Menu Builder** with a working preview and Send to game. Clear message when the game cannot draw it and a pop-out window instead. |
 | 9 | In game there was no sign the mod loaded or how to open the dashboard. | Top-left text: "Ctrl+F8 opens the web dashboard - Ready". Ctrl+F7 or Settings hides it. |
 | 10 | A new game needed a code change to be recognized. | The universal build detects engine, version and graphics API by itself. |
 | 11 | Getting class lists into other tools (dnSpy, IDA, Ghidra) meant other dumpers. | **Dumper** page writes engine dumps, IL2CPP metadata and a native scan to `dump/`. |
