@@ -809,8 +809,8 @@ public:
         return on_main([&]() -> json {
             void* k = find_class(ref);
             if (!k) throw std::runtime_error("class " + ref.value("class", "") + " not found");
-            void* m = method_for(ref, (int)list.size());
-            if (!m) throw std::runtime_error("method " + ref.value("method", "") + " not found");
+            void* m = method_for(ref, (int)list.size(), r.contains("binding"));
+            if (!m) throw std::runtime_error(no_method(ref));
             // Saved without arguments but the method takes one bool: a toggle passes it.
             while (list.size() < m_api.method_get_param_count(m)) list.push_back(true);
             uintptr_t o = is_static(m) ? 0 : instance_for(ref, k);
@@ -824,13 +824,17 @@ public:
         Operation lock(*this);
         if (!attach()) return false;
         json ref = expand(r);
-        void* m = method_for(ref, -1);
-        if (!m) return false;
+        void* m = method_for(ref, -1, r.contains("binding"));
+        if (!m) {
+            if (on) throw std::runtime_error(no_method(ref));
+            return false;
+        }
         uintptr_t code = ptr_at((uintptr_t)m);  // MethodInfo::methodPointer
         if (!code) return false;
         auto& patch = m_skips[code];
         if (!on) return !patch.applied() || patch.restore();
         if (patch.applied() || patch.address()) return patch.apply();  // built before: reuse its stub
+        check_own_code(ref.value("method", ""), m, code);
         std::vector<uint8_t> body;
         if (!guarded([&] { body = skipped_return(m_api.method_get_return_type(m)); }).ok || body.empty()) return false;
         // Without an unwind entry, the next method bounds how much may be overwritten.
@@ -864,18 +868,41 @@ public:
         return skip_code(SkipReturn::Integer);
     }
 
-    // The closest method above code, from a list of every method built on first use.
-    uintptr_t next_method(uintptr_t code)
+    // Every method with its code, sorted by code. Built on first use.
+    const std::vector<std::pair<uintptr_t, void*>>& all_code()
     {
         if (m_code.empty()) {
             for (void* img : m_images)
                 for (void* k : classes_of(img))
                     for (void* m : methods_of(k))
-                        if (uintptr_t at = ptr_at((uintptr_t)m)) m_code.push_back(at);
+                        if (uintptr_t at = ptr_at((uintptr_t)m)) m_code.emplace_back(at, m);
             std::sort(m_code.begin(), m_code.end());
+            m_code.erase(std::unique(m_code.begin(), m_code.end()), m_code.end());
         }
-        auto it = std::upper_bound(m_code.begin(), m_code.end(), code);
-        return it == m_code.end() ? 0 : *it;
+        return m_code;
+    }
+
+    // The linker folds identical bodies and generic instances share theirs, so patching
+    // the code of one method can patch others. Throws unless m is its only owner.
+    void check_own_code(const std::string& name, void* m, uintptr_t code)
+    {
+        const auto& all = all_code();
+        auto first = std::lower_bound(all.begin(), all.end(), std::make_pair(code, (void*)nullptr));
+        size_t owners = 0;
+        bool listed = false;
+        for (auto it = first; it != all.end() && it->first == code; ++it) ++owners, listed |= it->second == m;
+        if (owners > 1)
+            throw std::runtime_error(std::format("{} shares its code with {} other method(s), so skipping it would skip those too", name, owners - (listed ? 1 : 0)));
+        // Image lists hold definitions only, so an unlisted method comes from a generic instance.
+        if (!listed) throw std::runtime_error(name + " belongs to a generic class, whose code other types share, so it can not be skipped");
+    }
+
+    // The closest method above code.
+    uintptr_t next_method(uintptr_t code)
+    {
+        const auto& all = all_code();
+        auto it = std::upper_bound(all.begin(), all.end(), code, [](uintptr_t at, const auto& entry) { return at < entry.first; });
+        return it == all.end() ? 0 : it->first;
     }
 
 private:
@@ -886,7 +913,7 @@ private:
     main_thread::Mutex m_mutex;  // held across on_main
     std::vector<void*> m_images;
     std::unordered_map<uintptr_t, mem::Patch> m_skips;
-    std::vector<uintptr_t> m_code;
+    std::vector<std::pair<uintptr_t, void*>> m_code;
     // field is the static the object came from, or null for one from Unity's object list.
     struct Cached { uintptr_t obj; void* field; };
     std::unordered_map<void*, Cached> m_inst_cache;
@@ -1464,6 +1491,7 @@ private:
 
     bool write_field(const Field& f, uintptr_t o, const json& v)
     {
+        if (f.flags & FIELD_LITERAL) return false;  // a constant has no storage of its own
         std::vector<uint8_t> buf;
         void* ref = nullptr;
         convert(f.type, v, buf, ref);
@@ -1938,7 +1966,28 @@ private:
         return nullptr;
     }
 
-    void* method_for(const json& ref, int argc)
+    // A hand made feature records params 0 without asking the game. When the name has one method, that is it.
+    void* only_method(void* k, const std::string& name)
+    {
+        for (void* c = k; c; c = m_api.class_get_parent(c)) {
+            std::vector<void*> hits;
+            for (void* m : methods_of(c))
+                if (safe(m_api.method_get_name(m)) == name && !(m_api.method_is_generic && m_api.method_is_generic(m))) hits.push_back(m);
+            if (!hits.empty()) return hits.size() == 1 ? hits[0] : nullptr;
+        }
+        return nullptr;
+    }
+
+    static std::string no_method(const json& ref)
+    {
+        std::string out = "method " + ref.value("method", "");
+        if (ref.contains("signature")) out += " with the saved signature";
+        else if (ref.contains("params")) out += " with " + std::to_string(ref.value("params", 0)) + " argument(s)";
+        return out + " not found. If the game changed it, pick it again in the Explorer";
+    }
+
+    // bound: the ref came from mod_offsets.json, which is taken at its word.
+    void* method_for(const json& ref, int argc, bool bound)
     {
         void* k = find_class(ref);
         if (!k) return nullptr;
@@ -1947,6 +1996,7 @@ private:
         if (ref.contains("signature")) return find_method(k, name, -1, ref["signature"]);
         if (ref.contains("params")) {
             if (void* m = find_method(k, name, ref.value("params", 0))) return m;
+            return !bound && ref.value("params", 0) == 0 ? only_method(k, name) : nullptr;
         }
         if (argc >= 0)
             if (void* m = find_method(k, name, argc)) return m;
@@ -2419,7 +2469,7 @@ private:
             t.status = targets::Status::Ok;
             t.via = "il2cpp metadata";
         } else if (std::string guess = closest(want, names); !guess.empty()) {
-            t.status = targets::policy() == targets::Policy::Auto ? targets::Status::Healed : targets::Status::Pending;
+            t.status = targets::Status::Pending;  // a similar name is one clue, so the user decides
             t.reason = "renamed: " + want + " -> " + guess;
             t.via = "closest name";
             entry[kind] = guess;

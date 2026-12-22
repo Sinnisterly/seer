@@ -76,6 +76,9 @@ if(WIN32 AND NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD AND LOATHE_ANY_G
       add_test(NAME seer.dashboard_restart COMMAND "${SEER_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/dashboard.mjs"
         "$<TARGET_FILE:loathe_test_fake_unity>" "$<TARGET_FILE:loathe_test_fake_ga>" "$<TARGET_FILE:seer>")
       set_tests_properties(seer.dashboard_restart PROPERTIES TIMEOUT 420 RUN_SERIAL TRUE)
+      add_test(NAME seer.bindings COMMAND "${SEER_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/bindings.mjs"
+        "$<TARGET_FILE:loathe_test_fake_unity>" "$<TARGET_FILE:loathe_test_fake_ga>" "$<TARGET_FILE:seer>")
+      set_tests_properties(seer.bindings PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
     endif()
   endif()
 endif()
@@ -112,6 +115,15 @@ if(MSVC AND NOT CMAKE_CROSSCOMPILING)
   add_executable(seer_overflow_test overflow.cpp)
   target_link_libraries(seer_overflow_test PRIVATE loathe_runtime)
   add_test(NAME seer.overflow COMMAND seer_overflow_test)
+endif()
+
+add_executable(seer_discover_test discover.cpp ${PROJECT_SOURCE_DIR}/runtime/src/self/discover.cpp ${PROJECT_SOURCE_DIR}/runtime/src/core/util.cpp)
+target_include_directories(seer_discover_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src ${PROJECT_SOURCE_DIR}/runtime/include)
+target_link_libraries(seer_discover_test PRIVATE nlohmann_json::nlohmann_json)
+target_compile_features(seer_discover_test PRIVATE cxx_std_20)
+target_compile_definitions(seer_discover_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+if(NOT CMAKE_CROSSCOMPILING)
+  add_test(NAME seer.discover COMMAND seer_discover_test)
 endif()
 
 # Builds a separate project that includes Seer the documented way.

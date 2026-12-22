@@ -348,11 +348,22 @@ namespace Loathe.Bridge
             foreach (var n in names)
             {
                 if (!seen.Add(n)) continue;
+                // A one letter (obfuscated) name or an opposite is not worth offering.
+                if ((n.Length < 2 && want.Length > 1) || Opposite(want.ToLowerInvariant(), n.ToLowerInvariant())) continue;
                 int d = Score(want, n);
                 if (d < bestD) { bestD = d; best = n; tie = false; }
                 else if (d == bestD) tie = true;
             }
             return best != null && !tie && bestD <= Math.Max(2, want.Length / 3) ? best : null;
+        }
+
+        // Pairs that read as alike but do the opposite job.
+        static bool Opposite(string a, string b)
+        {
+            Func<string, string, bool> swapped = (x, y) =>
+                (x.StartsWith("get", StringComparison.Ordinal) && y.StartsWith("set", StringComparison.Ordinal)) ||
+                (x.Contains("max") && !x.Contains("min") && y.Contains("min") && !y.Contains("max"));
+            return swapped(a, b) || swapped(b, a);
         }
 
         // Edit distance, but a long shared prefix ("currentHealth" and "currentHp") counts as close.

@@ -336,6 +336,15 @@ namespace Loathe.Bridge
                 n.Contains("combat") || n.Contains("stats") || n.Contains("inventory");
         }
 
+        // The object a player's health sits on, as in Player.Creature. Whole words, so "community"
+        // is not a unit, and only one object: a list of every entity would use up the walk.
+        static bool Body(FieldInfo f, string name)
+        {
+            if (typeof(System.Collections.IEnumerable).IsAssignableFrom(f.FieldType)) return false;
+            var words = Words(name);
+            return words.Contains("creature") || words.Contains("actor") || words.Contains("unit") || words.Contains("entity");
+        }
+
         internal static void Nested(IEnumerable<FieldInfo> roots, List<Dictionary<string, object>> hits)
         {
             var pending = new Queue<Tuple<object,string,int>>();
@@ -388,7 +397,7 @@ namespace Loathe.Bridge
                     {
                         if (!Numeric(f.FieldType))
                         {
-                            if (!f.FieldType.IsValueType && (StateName(name) || Refs.Keyed(f.FieldType)))
+                            if (!f.FieldType.IsValueType && (StateName(name) || Body(f, name) || Refs.Keyed(f.FieldType)))
                                 pending.Enqueue(Tuple.Create(f.GetValue(o), node.Item2 + "." + name, node.Item3 + 1));
                             continue;
                         }

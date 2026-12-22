@@ -60,7 +60,7 @@ namespace Loathe.Bridge
                 case "invoke": return Explorer.Invoke(a);
                 case "classes": return Explorer.Classes(a);
                 case "class": return Explorer.ClassInfo(a);
-                case "bindings": return Bindings.Check(J.Sub(a, "bindings"), J.Bool(a, "auto", true));
+                case "bindings": return Bindings.Check(J.Sub(a, "bindings"));
                 case "layouts": return Bindings.Layouts(J.Sub(a, "bindings"));
                 case "ref.owner": return Refs.Owner(J.Sub(a, "ref"));
                 case "ref.read": return Refs.Read(J.Sub(a, "ref"));

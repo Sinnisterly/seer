@@ -66,6 +66,8 @@ Patterns use hex bytes with `?` or `??` as wildcards.
 
 Statuses: `ok`, `healed`, `pending`, `broken`. A broken target returns `0` from `targets::address()`. Features and hooks that use it turn off with a reason instead of crashing.
 
+The repair policy covers `targets` and `rvas`, which are matched on the game's code. A renamed `unity`, `dotnet` or `unreal` member has only its similar name to go by, so it is **Pending** under both policies until you pick it. Nothing is read, written, called or skipped through it before then, and features that use it say that it needs your approval. Press **Save** after picking to keep it.
+
 ## rvas
 
 ```jsonc
@@ -93,7 +95,7 @@ Types: `int8`..`int64`, `uint8`..`uint64`, `float`, `double`, `bool`, `ptr`, `st
 "Player.TakeDamage": { "class": "PlayerHealth", "method": "TakeDamage", "params": 1 }
 ```
 
-Found by name at runtime. If a member was renamed, the runtime suggests close matches of the same type.
+Found by name at runtime. If a member was renamed, the runtime suggests a close match, limited to the same type when the entry has `type`. You approve it in Offsets & Log.
 
 When two methods share a name and a parameter count, add `"signature": ["Single"]` (the parameter types in order) to pick one. Pinning a method from the Explorer adds it for you.
 

@@ -668,6 +668,10 @@ bool approve(const std::string& name, uint32_t rva, int index)
         t.via = "approved by you";
         if (named) {
             t.extra["entry"] = c.entry;
+            // Into the loaded file too, so a rescan finds it and Save keeps it.
+            json* at = &g_doc[t.section];
+            if (at->contains("bindings") && (*at)["bindings"].contains(name)) at = &(*at)["bindings"];
+            (*at)[name] = c.entry;
             t.reason = c.note.empty() ? "you picked this match" : c.note;
             log::info("Targets", "{}: you approved {}", name, c.note.empty() ? "the match" : c.note);
         } else {

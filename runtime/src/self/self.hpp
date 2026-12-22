@@ -61,7 +61,17 @@ json search_generic(Engine& e, const json& args);
 json discover_generic(Engine& e, const json& args);
 
 // One class member for Discover to judge by its name. extra is merged into the row it makes.
-struct Candidate { std::string owner, class_id; json member; bool method = false; json extra; };
+struct Candidate
+{
+    std::string owner, class_id;
+    json member;
+    bool method = false;
+    json extra;
+    int bonus = 0;      // added to the score
+    bool cheat = false; // a cheat manager command, listed whatever its name is
+};
+// "m_maxHealth" to {"max", "health"}
+std::vector<std::string> words_of(const std::string& name);
 json discover_rank(const std::vector<Candidate>& list, int scanned);
 
 }

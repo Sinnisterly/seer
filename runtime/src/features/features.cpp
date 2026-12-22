@@ -207,6 +207,13 @@ bool check(State& s)
     if (auto* e = engine_of(ref)) {
         ok = e->ready();
         if (!ok) why = std::format("{} is not ready", ref.value("engine", "engine"));
+        else if (ref.contains("binding") && ref["binding"].is_string()) {
+            auto t = targets::get(ref["binding"].get<std::string>());
+            if (t && t->status == targets::Status::Pending) {
+                ok = false;
+                why = std::format("{} needs your approval in Offsets & Log ({})", t->name, t->reason);
+            }
+        }
     } else if (!ref.contains("engine") && ref.empty()) {
         why = "no target";
     } else if (kind_of(s) == "patch" || kind_of(s) == "call") {
@@ -245,8 +252,12 @@ bool do_patch(State& s, bool on, std::string& why)
     const json& ref = ref_of(s);
     if (auto* e = engine_of(ref)) {
         // Managed "patch" skips the method (Harmony prefix returning false).
-        if (e->skip_method(ref, on)) return true;
-        why = "the engine could not patch this method";
+        try {
+            if (e->skip_method(ref, on)) return true;
+            why = "the engine could not patch this method";
+        } catch (const std::exception& ex) {
+            why = ex.what();
+        }
         return false;
     }
     if (on) {

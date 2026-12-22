@@ -94,6 +94,18 @@ bool put(Var& v, const std::string& k, const Var& value)
     return v.set_named(k, value);
 }
 
+// Writing a key a dictionary does not have adds one, and Object.set does nothing for a
+// property that does not exist. Both would look like a successful write.
+bool missing(const Var& v, const std::string& k)
+{
+    int t = v.type();
+    if (t == godot::Dictionary) return !v.call("has", { dict_key(v, k) }).truth();
+    if (t != godot::Object || !v) return false;
+    for (auto& p : props_from(v.call("get_property_list")))
+        if (p.name == k) return false;
+    return true;
+}
+
 Var walk_path(Var v, const std::vector<std::string>& path)
 {
     for (auto& k : path) v = step(v, k);
@@ -109,6 +121,7 @@ void write_path(Var& v, const std::vector<std::string>& path, size_t i, const js
         write_path(child, path, i + 1, value);
         if (!by_value(child.type())) return;
     } else {
+        if (child.nil() && missing(v, path[i])) throw std::runtime_error("There is no " + path[i] + " here now, so nothing was written.");
         if (!child.nil() && !editable(child.type())) throw std::runtime_error(std::string("A ") + godot::type_name(child.type()) + " value can not be edited here.");
         child = godot::from_json(value, child);
     }
@@ -308,7 +321,10 @@ public:
                     std::string name = m["name"];
                     const auto& params = m["params"];
                     bool flag = params.size() == 1 && params[0].get<std::string>().rfind("bool", 0) == 0;
-                    if (name[0] == '_' || name[0] == '@' || (!params.empty() && !flag)) continue;
+                    // Getters report a state and on_ methods answer signals. Calling them does nothing useful.
+                    bool callback = false;
+                    for (auto* prefix : { "get_", "is_", "has_", "can_", "on_" }) callback = callback || name.rfind(prefix, 0) == 0;
+                    if (name[0] == '_' || name[0] == '@' || callback || (!params.empty() && !flag)) continue;
                     json r = ref;
                     r["method"] = name;
                     r["params"] = params.size();

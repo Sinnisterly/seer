@@ -1,5 +1,5 @@
 // The "unity" section of mod_offsets.json: checks that every bound class and
-// member still exists, heals simple renames, and gives user features a way to
+// member still exists, suggests simple renames, and gives user features a way to
 // read, write, call or skip a bound member.
 using System;
 using System.Collections.Generic;
@@ -80,7 +80,7 @@ namespace Loathe.Bridge
             return null;
         }
 
-        public static object Check(Dictionary<string, object> bindings, bool auto)
+        public static object Check(Dictionary<string, object> bindings)
         {
             var results = new List<object>();
             foreach (var kv in bindings)
@@ -115,7 +115,7 @@ namespace Loathe.Bridge
                         r["reason"] = "No compatible signature for " + want;
                         continue;
                     }
-                    r["status"] = auto ? "healed" : "pending";
+                    r["status"] = "pending";  // a similar name is one clue, so the user decides
                     r["reason"] = "renamed: " + want + " -> " + guess;
                     r["via"] = "closest name";
                     r["candidates"] = new List<object> { J.Obj("note", r["reason"]) };

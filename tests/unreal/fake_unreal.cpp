@@ -298,6 +298,7 @@ static void world()
     bits(prop(actor, "BoolProperty", "bCanBeDamaged", b, 1), 8);
     prop(actor, "FloatProperty", "CustomTimeDilation", b + 4, 4);
     prop(actor, "NameProperty", "NetDriverName", b + 8, F.name_bytes);
+    prop(actor, "FloatProperty", "InitialLifeSpan", b + 0x20, 4), prop(actor, "FloatProperty", "LifeSpan", b + 0x24, 4);
     U weapon = make_class("Weapon", "Actor", g_game);
     prop(weapon, "IntProperty", "Ammo", b + 0x18, 4);
     refers(prop(weapon, "EnumProperty", "Kind", b + 0x1C, 1), 0), at<U>(prop(weapon, "ByteProperty", "Slot", b + 0x1D, 1), F.own) = 0;
@@ -321,6 +322,7 @@ static void world()
     U unlocked = prop(pawn, "SetProperty", "Unlocked", b + 0x100, 80);
     at<U>(unlocked, F.own) = new_property("IntProperty", "Unlocked", unlocked, 0, 4);
 
+    prop(pawn, "IntProperty", "MP", b + 0x150, 4);
     g_set_health = function(pawn, "SetHealth", 0x04020400);
     prop(g_set_health, "FloatProperty", "NewHealth", 0, 4, Parm);
     bits(prop(g_set_health, "BoolProperty", "bAnnounce", 4, 1, Parm), 1);
@@ -342,11 +344,42 @@ static void world()
     U players = prop(gi, "ArrayProperty", "LocalPlayers", b + 8, 16);
     at<U>(players, F.inner) = new_property("ObjectProperty", "LocalPlayers", players, 0, 8);
     refers(at<U>(players, F.inner), lp);
+    prop(gi, "IntProperty", "Money", b + 0x20, 4);
     U gvc = make_class("GameViewportClient", "Object", g_engine);
     refers(prop(gvc, "ObjectProperty", "GameInstance", b + 8, 8), gi);
     make_class("Level", "Object", g_engine), make_class("Crate", "Actor", g_game);
+    make_class("BlueprintGeneratedClass", "Class", g_engine);
+    prop(make_class("MoveComp", "Object", g_engine), "FloatProperty", "MaxSpeed", b, 4);
+    function(make_class("Turret", "Actor", g_game), "Fire", 0x04020400);
 
-    object("Pawn", "Default__Pawn", g_engine), object("MathLibrary", "Default__MathLibrary", g_game);
+    // What Discover has to find, and what it has to leave out.
+    for (int i = 0; i < 12; i++) make_class(("Player" + std::string(1, char('A' + i)) + "Thing").c_str(), "Actor", g_engine);
+    U hero_class = make_class("HeroCharacter", "Pawn", g_game);
+    prop(hero_class, "IntProperty", "HP", b + 0x158, 4), prop(hero_class, "IntProperty", "MaxHP", b + 0x15C, 4);
+    U god = function(hero_class, "SetGodMode", 0x04020400);
+    bits(prop(god, "BoolProperty", "bOn", 0, 1, Parm), 1);
+    prop(function(hero_class, "GiveGodItem", 0x04020400), "IntProperty", "Count", 0, 4, Parm);
+    function(hero_class, "ExecuteUbergraph_GodHero", 0x04020400), function(hero_class, "ReceiveDebugTick", 0x04020400);
+    U blueprint_class = C["BP_Hero_C"] = alloc(0x300);
+    add(blueprint_class, C["BlueprintGeneratedClass"], "BP_Hero_C", package("/Game/BP_Hero"));
+    at<U>(blueprint_class, F.super) = hero_class, at<int>(blueprint_class, F.size) = at<int>(hero_class, F.size);
+    prop(blueprint_class, "IntProperty", "Coins", b + 0x160, 4);
+    U user_widget = make_class("UserWidget", "Object", package("/Script/UMG"));
+    prop(make_class("HeroHealthBar", "UserWidget", g_game), "IntProperty", "MaxHP", at<int>(user_widget, F.size), 4);
+    U anim = make_class("AnimInstance", "Object", g_engine);
+    prop(make_class("HeroAnimator", "AnimInstance", g_game), "FloatProperty", "JumpExp", at<int>(anim, F.size), 4);
+    U cheats = make_class("CheatManager", "Object", g_engine);
+    function(cheats, "God", 0x04020400);
+    U hero_cheats = make_class("HeroCheatManager", "CheatManager", g_game);
+    function(hero_cheats, "ForceGetItem", 0x04020400);
+    prop(function(hero_cheats, "AddMoney", 0x04020400), "IntProperty", "Amount", 0, 4, Parm);
+
+    U default_pawn = object("Pawn", "Default__Pawn", g_engine);
+    object("MathLibrary", "Default__MathLibrary", g_game), object("Turret", "Default__Turret", g_game);
+    // Templates come before the live component: a default subobject and a Blueprint component template.
+    at<float>(object("MoveComp", "CharMoveComp", default_pawn), b) = 100;
+    U blueprint = C["BP_Hero_C"];
+    at<float>(object("MoveComp", "Move_GEN_VARIABLE", blueprint), b) = 200;
     U level = object("Level", "PersistentLevel", g_game);
     for (int i = 0; i < 70000; i++) object("Crate", "Crate", level, i);  // more than one chunk of objects
     U rifle = object("Weapon", "Rifle", level, 3), pistol = object("Weapon", "Pistol", level);
@@ -360,6 +393,10 @@ static void world()
     for (int i = 0; i < 3; i++)
         if (F.doubles) at<double>(p, b + 0x58 + i * 8) = 100.25 * (i + 1);
         else at<float>(p, b + 0x58 + i * 4) = 100.25f * (i + 1);
+    at<float>(object("MoveComp", "CharMoveComp", p), b) = 600;
+    U champion = object("BP_Hero_C", "Champion", level);
+    at<int>(champion, b + 0x158) = 40, at<int>(champion, b + 0x15C) = 90, at<int>(champion, b + 0x160) = 250;
+    object("HeroCheatManager", "Cheats", level);
     U data = alloc(64);
     at<int>(data, 0) = 11, at<int>(data, 4) = 22, at<int>(data, 8) = 33;
     at<U>(p, b + 0x70) = data, at<int>(p, b + 0x78) = 3, at<int>(p, b + 0x7C) = 8;
@@ -431,7 +468,7 @@ int main(int argc, char** argv)
     DWORD handle = 0;
     GetFileVersionInfoSizeW(L"kernel32.dll", &handle);  // imports version.dll, so Seer loads
     world();
-    publish();
+    if (v != "never") publish();  // "never": the object table stays empty
 
     WNDCLASSW wc{};
     wc.lpfnWndProc = DefWindowProcW, wc.hInstance = GetModuleHandleW(nullptr), wc.lpszClassName = L"UnrealWindow";

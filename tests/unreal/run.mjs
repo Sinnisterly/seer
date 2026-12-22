@@ -1,17 +1,18 @@
 // Checks the Unreal engine against a fake game with the memory layout of each engine version.
 // node tests/unreal/run.mjs path/to/FakeUE-Win64-Shipping.exe path/to/linked/version.dll [case...]
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { play } from "../live.mjs";
 
 const [exe, dll, ...only] = process.argv.slice(2);
-const cases = only.length ? only : ["4.18", "4.20", "4.24", "4.27", "5.2", "5.3", "5.6", "5.7", "5.8", "outline", "case", "studio"];
+const cases = only.length ? only : ["4.18", "4.20", "4.24", "4.27", "5.2", "5.3", "5.6", "5.7", "5.8", "outline", "case", "studio", "never"];
 
 async function check(version) {
   const dir = mkdtempSync(join(tmpdir(), "seer-ue-"));
   copyFileSync(exe, join(dir, basename(exe)));
+  if (version === "5.3") writeFileSync(join(dir, "mod_offsets.json"), JSON.stringify({ unreal: { bindings: { "Player.Health": { class: "Pawn", property: "Helth" } } } }));
   const g = await play(join(dir, basename(exe)), dll, [version]);
   const done = [];
   const test = async (name, f) => {
@@ -21,10 +22,22 @@ async function check(version) {
   const read = (cls, property, more = {}) => g.ask("ref.read", { ref: { engine, class: cls, property, ...more } });
   const value = async (...a) => { const r = await read(...a); return r && typeof r === "object" && "value" in r ? r.value : r; };
   try {
+    if (version === "never") {
+      // A table that stays missing is still reported, with the file that helps to repair it.
+      await g.until("The report", () => /GObjects is broken/.test(g.log()) && /Wrote mod_offsets/.test(g.log()), 45);
+      return `${version}: a missing object table is reported`;
+    }
     await g.until("Measuring the layout", () => /Measured the/.test(g.log()), 25);
     let hero, page;
     const row = (name, p = page) => p.sections.flatMap((s) => s.members).find((m) => m.name === name);
     const find = async (name) => (await g.ask("explorer.search", { engine, query: name })).objects?.find((o) => o.name === name);
+    if (version === "5.3") await test("a renamed binding waits for approval", async () => {
+      const target = async () => (await g.ask("targets.list")).targets.find((t) => t.name === "Player.Health");
+      await g.until("The binding", async () => (await target())?.status === "pending", 25);
+      await g.ask("targets.approve", { name: "Player.Health", index: 0, rva: "" });
+      await g.ask("targets.rescan", { name: "" });
+      assert.equal((await target()).status, "ok");
+    });
     await test("classes", async () => {
       const list = await g.ask("explorer.classes", { engine, filter: "Pawn" });
       assert.deepEqual(list.classes.map((c) => c.name), ["Pawn"]);
@@ -76,6 +89,12 @@ async function check(version) {
       assert.equal(await value("Weapon", "Ammo", { object: "Rifle" }), 30);
       assert.equal(await value("Weapon", "Ammo", { object: "Pistol" }), 12);
     });
+    await test("templates are never the live object", async () => {
+      assert.equal(await value("MoveComp", "MaxSpeed"), 600);
+    });
+    await test("instance functions never run on a class default object", async () => {
+      await assert.rejects(g.ask("ref.call", { ref: { engine, class: "Turret", function: "Fire" }, args: [] }), /no live Turret/);
+    });
     await test("calls", async () => {
       const call = async (member, args) => (await g.ask("explorer.invoke", { engine, id: hero.id, member, args })).result;
       assert.equal(await call("SetHealth", [42.5, true, "heal"]), 60);
@@ -91,6 +110,25 @@ async function check(version) {
       const found = await g.ask("discover", { engine });
       const local = found.categories.find((c) => c.id === "localPlayer");
       assert.ok(local?.items.some((i) => i.member.endsWith("PlayerController.Pawn.Health")), JSON.stringify(local));
+      for (const end of ["Pawn.MP", "Pawn.Stats.Stamina", "GameInstance.Money"])
+        assert.ok(local.items.some((i) => i.member.endsWith(end)), `${end} in ${local.items.map((i) => i.member)}`);
+      const rows = found.categories.filter((c) => c !== local).flatMap((c) => c.items);
+      const names = rows.map((i) => `${i.owner}.${i.member}`);
+      const item = (name) => rows.find((i) => `${i.owner}.${i.member}` === name);
+      for (const name of ["HeroCharacter.HP", "HeroCharacter.MaxHP", "BP_Hero_C.Coins", "HeroCharacter.SetGodMode", "HeroCheatManager.ForceGetItem", "Pawn.Health"])
+        assert.ok(item(name), `${name} in ${names}`);
+      for (const bad of [/LifeSpan/, /HeroHealthBar/, /HeroAnimator/, /GiveGodItem/, /AddMoney/, /ExecuteUbergraph/, /Receive/])
+        assert.doesNotMatch(names.join(" "), bad);
+      assert.equal(new Set(names).size, names.length, `each member once: ${names}`);
+      assert.equal(found.categories.find((c) => c.id === "health").items[0].member, "Health", "the engine's own health comes first");
+      const hp = item("HeroCharacter.HP");
+      assert.deepEqual([hp.live, hp.value, hp.ref.class], [true, 40, "BP_Hero_C"]);
+      assert.equal(item("HeroCharacter.SetGodMode").argType, "bool");
+      await g.ask("ref.write", { ref: { engine, ...hp.ref }, value: 77 });
+      assert.equal(await value("BP_Hero_C", "HP"), 77);
+      await g.ask("ref.call", { ref: { engine, ...item("HeroCheatManager.ForceGetItem").ref }, args: [] });
+      const classes = await g.ask("explorer.classes", { engine, filter: "BP_Hero" });
+      assert.deepEqual(classes.classes.map((c) => c.name), ["BP_Hero_C"]);
     });
     await test("dump", async () => {
       const r = await g.ask("dump.run", { parts: ["engine"] });
@@ -100,6 +138,10 @@ async function check(version) {
       for (const line of ["TArray<std::int32_t>", "TMap<std::int32_t, std::int32_t>", "TSet<std::int32_t>", "TArray<ObjectRef<AWeapon>>", "FPlayerStats"]) assert.ok(sdk.includes(line), `${line}\n${sdk.slice(0, 1500)}`);
       assert.match(at("enums.txt"), /EWeapon::Rifle = 1\r?\n\s+EWeapon::Rocket = 10/);
       assert.match(at("unresolved.txt"), /No unresolved/);
+    });
+    await test("a table that is only late is not an error", async () => {
+      // A pending binding also writes a dump, so 5.3 only checks for errors.
+      assert.doesNotMatch(g.log(), version === "5.3" ? /is broken/ : /is broken|Wrote mod_offsets/);
     });
     assert.ok(g.alive(), "the game is still running");
     return `${version}: ${done.length} checks passed. ${g.log().match(/Measured the.*/)[0].trim()}`;

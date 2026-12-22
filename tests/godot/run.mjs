@@ -63,6 +63,10 @@ try {
   const odd = row(await godot("explorer.inspect", { id: save.link }), "a:b");
   assert.equal(odd.editable, false, "a key that is not a path can only be shown");
   assert.match(String(row(await godot("explorer.inspect", { id: state.id }), "save").value), /999/);
+  await assert.rejects(set(save.link, "removed", 1), /no removed here/);
+  await assert.rejects(set(player.id, "removed", 1), /no removed here/);
+  assert.equal(row(await godot("explorer.inspect", { id: save.link }), "removed"), undefined, "a missing key must not be created");
+  assert.equal(await set(state.id, "nothing", 5), 5, "a variable that is empty can still be set");
   done("values inside resources, dictionaries and lists");
 
   const call = async (member, ...a) => (await godot("explorer.invoke", { id: player.id, member, args: a })).result;
@@ -81,6 +85,7 @@ try {
   assert.deepEqual([item("stats:health").live, item("gold").value, item("speed").value], [true, 50, 300.5]);
   assert.ok(item("save:party:#0:hp"), "Discover looks inside dictionaries and lists");
   assert.deepEqual([item("set_god_mode").action, item("set_god_mode").argType], [true, "bool"]);
+  assert.deepEqual(found.filter((i) => /^(get|is|has|can|on)_/.test(i.member)), [], "getters and signal callbacks are not buttons");
   done("search and Discover");
 
   await set(player.id, "invincible", false);
