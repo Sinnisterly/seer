@@ -4,57 +4,71 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call: # release.yml runs the same build and tests
 
 permissions:
   contents: read
 
+env:
+  # Seer is mostly one large project, which MSBuild compiles one file at a time. This uses every core.
+  CL: /MP
+
 jobs:
   windows:
-    # windows-2022 ships Visual Studio 2022, CMake 3.31, Node 22 and the .NET 8 SDK.
+    # windows-2022 ships Visual Studio 2022, CMake 3.31, Node 22, Python 3 and the .NET 8 SDK.
     runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The 64-bit tests use their own build tree with the example game, so it stays out of the shipped DLL.
+          - arch: win64
+            tests: build/test-win64
+          - arch: win32
+            tests: build/win32-universal-msvc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Dashboard tests
+        if: matrix.arch == 'win64'
         run: |
           npm ci --prefix dashboard
           if ($LASTEXITCODE) { exit 1 }
           npm test --prefix dashboard
 
       - name: Managed tests
+        if: matrix.arch == 'win64'
         run: dotnet run --project tests/managed/Regression.csproj -c Release
 
-      - name: Build 64-bit
+      - name: Build
         run: |
-          cmake --preset win64-universal-msvc
+          cmake --preset ${{ matrix.arch }}-universal-msvc
           if ($LASTEXITCODE) { exit 1 }
-          cmake --build --preset win64-universal-msvc
+          cmake --build --preset ${{ matrix.arch }}-universal-msvc
 
-      - name: Test 64-bit
-        run: ctest --test-dir build/win64-universal-msvc -C Release --output-on-failure
-
-      - name: Build 32-bit
+      - name: Build with the example game for the tests
+        if: matrix.arch == 'win64'
         run: |
-          cmake --preset win32-universal-msvc
+          cmake --preset win64-universal-msvc -B ${{ matrix.tests }} -DLOATHE_GAMES=example-native
           if ($LASTEXITCODE) { exit 1 }
-          cmake --build --preset win32-universal-msvc
+          cmake --build ${{ matrix.tests }} --config Release
+
+      - name: Test
+        run: ctest --test-dir ${{ matrix.tests }} -C Release --output-on-failure
+
+      - name: Check the DLL
+        run: |
+          python -m pip install pefile==2024.8.26
+          if ($LASTEXITCODE) { exit 1 }
+          python tools/verify_pe.py build/${{ matrix.arch }}-universal-msvc/out/Release/version.dll
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory dist
+          Copy-Item build/${{ matrix.arch }}-universal-msvc/out/Release/version.dll, LICENSE, THIRD_PARTY_NOTICES.md dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: seer-win64
-          path: |
-            build/win64-universal-msvc/out/Release/version.dll
-            LICENSE
-            THIRD_PARTY_NOTICES.md
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: seer-win32
-          path: |
-            build/win32-universal-msvc/out/Release/version.dll
-            LICENSE
-            THIRD_PARTY_NOTICES.md
+          name: seer-${{ matrix.arch }}
+          path: dist/
           if-no-files-found: error
