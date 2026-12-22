@@ -322,6 +322,7 @@ static void world()
     U unlocked = prop(pawn, "SetProperty", "Unlocked", b + 0x100, 80);
     at<U>(unlocked, F.own) = new_property("IntProperty", "Unlocked", unlocked, 0, 4);
 
+    prop(pawn, "IntProperty", "MP", b + 0x150, 4);
     g_set_health = function(pawn, "SetHealth", 0x04020400);
     prop(g_set_health, "FloatProperty", "NewHealth", 0, 4, Parm);
     bits(prop(g_set_health, "BoolProperty", "bAnnounce", 4, 1, Parm), 1);
@@ -343,6 +344,7 @@ static void world()
     U players = prop(gi, "ArrayProperty", "LocalPlayers", b + 8, 16);
     at<U>(players, F.inner) = new_property("ObjectProperty", "LocalPlayers", players, 0, 8);
     refers(at<U>(players, F.inner), lp);
+    prop(gi, "IntProperty", "Money", b + 0x20, 4);
     U gvc = make_class("GameViewportClient", "Object", g_engine);
     refers(prop(gvc, "ObjectProperty", "GameInstance", b + 8, 8), gi);
     make_class("Level", "Object", g_engine), make_class("Crate", "Actor", g_game);

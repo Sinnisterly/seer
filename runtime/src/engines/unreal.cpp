@@ -631,7 +631,9 @@ public:
                                  {"classId",obj_id(cls)},{"live",true},{"ref",ref}});
             }
             // Search reflected player-owned fields too. Use the same resolver as saved features.
+            // UE4 games often keep money and the party on the game instance.
             std::vector<std::pair<std::string, int>> pending{{prefix.substr(0, prefix.size() - 1), 0}};
+            if (viewport) pending.emplace_back("GameInstance", 0);
             std::unordered_set<uintptr_t> visited;
             std::unordered_set<std::string> paths;
             for (const auto& row : items) paths.insert(row.value("member", ""));
@@ -642,25 +644,26 @@ public:
                 if (!parent || !edge || edge->type != "ObjectProperty" || edge->size != P) continue;
                 auto target = ptr_at(parent + edge->offset);
                 if (!registered_object(target) || !visited.insert(target).second) continue;
+                // Plain values, and the values in stat structs.
+                std::vector<std::pair<std::string, Prop>> members;
                 for (const auto& child : props_of(class_of(target))) {
-                    if (--budget <= 0 || items.size() >= 48) break;
-                    auto lower = util::lower(child.name);
-                    auto matches = [&](std::initializer_list<const char*> words) {
-                        for (auto w : words) if (lower.find(w) != std::string::npos) return true;
-                        return false;
-                    };
-                    auto path = branch + "." + child.name;
-                    if (child.type == "ObjectProperty" && level < 4 && pending.size() < 32 &&
-                        matches({"pawn","playerstate","character","movement","stats","attribute","inventory","weapon","health","combat","ability"})) {
-                        pending.emplace_back(path, level + 1);
-                        continue;
-                    }
-                    if (!editable(child) || !matches({"health","stamina","mana","energy","speed","jump","ammo","damage",
-                        "gold","coins","armor","shield","score","fov","currenthp","maxhp"}) || !paths.insert(path).second) continue;
+                    if (--budget <= 0) break;
+                    const bool holds_state = matches(child.name, {"pawn","playerstate","character","movement","stat","attribute",
+                        "inventory","weapon","health","combat","ability","param","status","wallet"});
+                    if (child.type == "ObjectProperty" && level < 4 && pending.size() < 32 && holds_state)
+                        pending.emplace_back(branch + "." + child.name, level + 1);
+                    else if (child.type == "StructProperty" && holds_state)
+                        for (const auto& member : props_of(ptr_at(child.addr + m_l.obj_class), true))
+                            members.emplace_back(branch + "." + child.name + "." + member.name, member);
+                    else members.emplace_back(branch + "." + child.name, child);
+                }
+                for (const auto& [path, member] : members) {
+                    if (items.size() >= 48) break;
+                    if (!is_stat(member.name) || !paths.insert(path).second) continue;
                     json ref = {{"class",name},{"property",path}};
                     auto [owner, field] = resolve_ref(ref);
-                    if (owner != target || !field || field->addr != child.addr || !read_prop(owner, *field).is_number()) continue;
-                    items.push_back({{"category","localPlayer"},{"owner",name},{"member",path},{"label",child.name},
+                    if (owner != target || !field || field->addr != member.addr || !editable(*field) || !read_prop(owner, *field).is_number()) continue;
+                    items.push_back({{"category","localPlayer"},{"owner",name},{"member",path},{"label",member.name},
                                      {"kind","field"},{"type",field->type},{"action",false},{"score",90},
                                      {"classId",obj_id(cls)},{"live",true},{"ref",ref}});
                 }
@@ -807,6 +810,21 @@ public:
                 row["live"] = true;
             }
         return result;
+    }
+
+    static bool matches(const std::string& name, std::initializer_list<const char*> words)
+    {
+        const auto lower = util::lower(name);
+        return std::any_of(words.begin(), words.end(), [&](const char* w) { return lower.find(w) != std::string::npos; });
+    }
+
+    // Whole words, so a field called HP or MP counts and "Ship" does not.
+    static bool is_stat(const std::string& name)
+    {
+        static const std::unordered_set<std::string> stats{ "health", "hp", "currenthp", "maxhp", "stamina", "mana", "mp", "energy",
+            "speed", "jump", "ammo", "damage", "gold", "money", "coin", "coins", "armor", "shield", "score", "fov", "exp", "xp" };
+        const auto words = self::words_of(name);
+        return std::any_of(words.begin(), words.end(), [](auto& w) { return stats.contains(w); });
     }
 
     // Blueprint and engine plumbing. Calling these from outside does nothing useful or breaks state.

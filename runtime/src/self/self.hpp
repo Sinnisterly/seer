@@ -70,6 +70,8 @@ struct Candidate
     int bonus = 0;      // added to the score
     bool cheat = false; // a cheat manager command, listed whatever its name is
 };
+// "m_maxHealth" to {"max", "health"}
+std::vector<std::string> words_of(const std::string& name);
 json discover_rank(const std::vector<Candidate>& list, int scanned);
 
 }

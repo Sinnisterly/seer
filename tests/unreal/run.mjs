@@ -97,6 +97,8 @@ async function check(version) {
       const found = await g.ask("discover", { engine });
       const local = found.categories.find((c) => c.id === "localPlayer");
       assert.ok(local?.items.some((i) => i.member.endsWith("PlayerController.Pawn.Health")), JSON.stringify(local));
+      for (const end of ["Pawn.MP", "Pawn.Stats.Stamina", "GameInstance.Money"])
+        assert.ok(local.items.some((i) => i.member.endsWith(end)), `${end} in ${local.items.map((i) => i.member)}`);
       const rows = found.categories.filter((c) => c !== local).flatMap((c) => c.items);
       const names = rows.map((i) => `${i.owner}.${i.member}`);
       const item = (name) => rows.find((i) => `${i.owner}.${i.member}` === name);

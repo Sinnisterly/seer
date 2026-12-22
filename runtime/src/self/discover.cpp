@@ -11,6 +11,31 @@
 
 namespace loathe::self {
 
+// "m_maxHealth" -> {"max","health"}
+std::vector<std::string> words_of(const std::string& name)
+{
+    std::vector<std::string> out;
+    std::string cur;
+    auto flush = [&] {
+        if (!cur.empty()) out.push_back(util::lower(cur));
+        cur.clear();
+    };
+    std::string n = name;
+    if (n.rfind("m_", 0) == 0) n = n.substr(2);
+    for (size_t i = 0; i < n.size(); i++) {
+        char c = n[i];
+        if (!isalnum((unsigned char)c)) { flush(); continue; }
+        if (isupper((unsigned char)c) && !cur.empty() && (islower((unsigned char)cur.back()) || (i + 1 < n.size() && islower((unsigned char)n[i + 1]))))
+            flush();
+        cur += c;
+    }
+    flush();
+    // "NoClip" is one thing, not a clip of ammo.
+    for (size_t i = 0; i + 1 < out.size(); i++)
+        if (out[i] == "no" && out[i + 1] == "clip") out[i] = "noclip", out.erase(out.begin() + i + 1);
+    return out;
+}
+
 namespace {
 struct Cat
 {
@@ -42,31 +67,6 @@ const std::vector<Cat>& cats()
         { "gravity", "Gravity", "Lower it to float", { "gravity" } },
     };
     return c;
-}
-
-// "m_maxHealth" -> {"max","health"}
-std::vector<std::string> words_of(const std::string& name)
-{
-    std::vector<std::string> out;
-    std::string cur;
-    auto flush = [&] {
-        if (!cur.empty()) out.push_back(util::lower(cur));
-        cur.clear();
-    };
-    std::string n = name;
-    if (n.rfind("m_", 0) == 0) n = n.substr(2);
-    for (size_t i = 0; i < n.size(); i++) {
-        char c = n[i];
-        if (!isalnum((unsigned char)c)) { flush(); continue; }
-        if (isupper((unsigned char)c) && !cur.empty() && (islower((unsigned char)cur.back()) || (i + 1 < n.size() && islower((unsigned char)n[i + 1]))))
-            flush();
-        cur += c;
-    }
-    flush();
-    // "NoClip" is one thing, not a clip of ammo.
-    for (size_t i = 0; i + 1 < out.size(); i++)
-        if (out[i] == "no" && out[i + 1] == "clip") out[i] = "noclip", out.erase(out.begin() + i + 1);
-    return out;
 }
 
 bool has_word(const std::vector<std::string>& ws, std::initializer_list<const char*> any)
