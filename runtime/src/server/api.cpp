@@ -473,6 +473,7 @@ std::map<std::string, Handler>& table()
             uintptr_t at = addr_arg(a);
             auto t = symbols::type_from(a.value("type", "bytes"));
             if (!t) throw Fail("unknown type");
+            if (!a.contains("value")) throw Fail("missing \"value\"");
             if (!symbols::write_value(at, *t, a["value"])) throw Fail("write failed (bad address or value)");
             log::info("Explorer", "Wrote {} at {}", a["value"].dump(), util::hex(at));
             return json{ { "ok", true } };
@@ -527,6 +528,7 @@ std::map<std::string, Handler>& table()
             }();
             if (!m) throw Fail("address is not inside a module");
             auto img = Image::open(*m);
+            if (!img) throw Fail("that module could not be read");
             json out = json::array();
             for (auto& i : img->decode_range(at, at + 512, a.value("count", 24)))
                 out.push_back({ { "address", util::hex(i.addr) }, { "text", i.text }, { "len", i.len } });
@@ -595,7 +597,7 @@ std::map<std::string, Handler>& table()
         };
         h["features.value"] = [](const json& a) { if (!a.contains("value") || !a["value"].is_number()) throw Fail("A numeric value is required."); if (!detail::set_feature_value(arg_str(a, "id"), a.at("value"))) throw Fail("Could not set or save the value. Refresh the list and check the log."); return json{ { "ok", true } }; };
         h["features.hotkey"] = [](const json& a) {
-            if (!features::set_hotkey(arg_str(a, "id"), a.value("hotkey", ""))) throw Fail("Could not set or save the hotkey. Check the key and folder permissions.");
+            if (!features::set_hotkey(arg_str(a, "id"), a.value("hotkey", ""))) throw Fail("Could not set the hotkey. Use a key name like F5 or Ctrl+H, or check that the game folder can be written to.");
             return json{ { "ok", true } };
         };
         h["features.trigger"] = [](const json& a) {

@@ -77,7 +77,7 @@ async function connect(child, previous) {
       const m = JSON.parse(event.data, (_, v, c) => typeof v === "number" && !Number.isSafeInteger(v) && /^-?\d+$/.test(c.source) ? c.source : v);
       if (m.id !== id) return;
       clearTimeout(timer);
-      if (m.ok === expected) resolve(m.result);
+      if (m.ok === expected) resolve(expected ? m.result : m.error);
       else reject(Error(op + " unexpected reply " + m.error));
     };
     socket.send(JSON.stringify({ id: ++id, op, args }));
@@ -135,6 +135,7 @@ for (let run = 0; run < 3; ++run) {
     assert.ok(spot, "The fixture's own value was not found");
     await request("mem.write", {address: spot.address, type: "int64", value: raw("81985529216486897")});
     assert.equal((await request("mem.value", {address: spot.address})).int64, "81985529216486897");
+    assert.match(await request("mem.write", {address: spot.address, type: "int64"}, false), /missing "value"/);
     await request("scan.next", {mode: "increased"});
     assert.ok((await scanned()).some(r => r.address === spot.address && r.value === "81985529216486897"));
     const native = {engine: "native", type: "address", address: spot.address, value_type: "int64"};
