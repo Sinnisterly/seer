@@ -109,6 +109,8 @@ export function MenuPreview({ title, hotkey, accent, width, tabs, onAct, onClose
 }
 
 // Unsaved edits, kept while another section is open. The page unmounts this one.
+// Stays registered while a draft exists, on whatever page the user is.
+const warnUnsaved = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
 const drafts = new WeakMap<object, { layout: MenuLayout; tabs: ETab[]; tab: number }>();
 
 export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
@@ -137,8 +139,8 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
     loadFeats();
   }, [t, loadFeats]);
   useEffect(() => {
-    if (dirty && layout) drafts.set(t, { layout, tabs, tab });
-    else drafts.delete(t);
+    if (dirty && layout) { drafts.set(t, { layout, tabs, tab }); addEventListener("beforeunload", warnUnsaved); }
+    else { drafts.delete(t); removeEventListener("beforeunload", warnUnsaved); }
   }, [t, dirty, layout, tabs, tab]);
   useEvent("features", loadFeats);
   useEvent("menu", loadStatus);
