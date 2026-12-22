@@ -37,7 +37,7 @@ function describe(target: Record<string, unknown>): string {
 
 const fmt = showValue;
 
-function ValueSlider({ f, onCommit }: { f: FeatureView; onCommit: (v: number | bigint) => void }) {
+function ValueSlider({ f, onCommit }: { f: FeatureView; onCommit: (v: number | bigint) => Promise<boolean> }) {
   // v only places the slider, so it may be rounded. The box shows the exact value.
   const current = f.value ?? 0;
   const [v, setV] = useState(Number(current));
@@ -53,7 +53,8 @@ function ValueSlider({ f, onCommit }: { f: FeatureView; onCommit: (v: number | b
     dragging.current = false;
     setV(Number(x));
     setText(fmt(x));
-    if (x !== current) onCommit(x);
+    // A refused value goes back to what the game has.
+    if (x !== current) onCommit(x).then((ok) => { if (!ok) { setV(Number(current)); setText(fmt(current)); } });
   };
   const nudge = (dir: number) => {
     if (typeof current === "string") return commit(stepValue(current, dir * step));
@@ -165,7 +166,7 @@ export function Features({ goExplorer }: { goExplorer: () => void }) {
   useEvent("features", () => reload());
 
   const run = async (op: string, args: Record<string, unknown>, fail: string) => {
-    try { await t.request(op, args); reload(); } catch (e) { toast("error", fail, errText(e)); }
+    try { await t.request(op, args); reload(); return true; } catch (e) { toast("error", fail, errText(e)); return false; }
   };
 
   if (!data) return <div className="page"><div className="feat-list">{Array.from({ length: 4 }, (_, i) => <div key={i} className="card skeleton" style={{ height: 150 }} />)}</div></div>;

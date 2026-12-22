@@ -116,7 +116,7 @@ export function Scanner() {
         </div>
         {started && (
           <Tip content="Forget the results and start over">
-            <button className="btn" disabled={busy} onClick={async () => { await t.request("scan.reset").catch(() => {}); setStatus(null); setRes(null); setValue(""); setMode("exact"); }}>
+            <button className="btn" disabled={busy} onClick={async () => { try { await t.request("scan.reset"); } catch (e) { return toast("error", "Could not start over", errText(e)); } setStatus(null); setRes(null); setValue(""); setMode("exact"); }}>
               <Icon name="refresh" size={14} /> New scan
             </button>
           </Tip>

@@ -238,7 +238,7 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
       </div>
 
       <ExportDialog open={exporting} dirty={dirty} onSave={() => save(false)} onClose={() => setExporting(false)} />
-      {status && <StatusCard status={status} hint={hint} onPop={popOut} onVisible={async (v) => { setStatus(await t.request<MenuStatus>("menu.visible", { visible: v })); }} />}
+      {status && <StatusCard status={status} hint={hint} onPop={popOut} onVisible={async (v) => { try { setStatus(await t.request<MenuStatus>("menu.visible", { visible: v })); } catch (e) { toast("error", "Could not show or hide the menu", errText(e)); } }} />}
 
       <div className="builder">
         <section className="card">

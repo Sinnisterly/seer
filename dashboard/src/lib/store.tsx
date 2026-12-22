@@ -77,9 +77,15 @@ export function StoreProvider({ t, children }: { t: Transport; children: ReactNo
   }, [settings]);
 
   const setSettings = useCallback(async (patch: Partial<Settings>) => {
-    setLocal((s) => (s ? { ...s, ...patch } : s));
-    const s = await t.request<Settings>("settings.set", patch);
-    setLocal(s);
+    let before: Settings | null = null;
+    setLocal((s) => { before = s; return s ? { ...s, ...patch } : s; });
+    try {
+      setLocal(await t.request<Settings>("settings.set", patch));
+    } catch (e) {
+      // Not saved: show the old values again.
+      setLocal((s) => s && before && { ...s, ...Object.fromEntries(Object.keys(patch).map((k) => [k, before![k as keyof Settings]])) });
+      throw e;
+    }
   }, [t]);
 
   return <Ctx.Provider value={{ t, hello, conn, settings, setSettings, refreshHello }}>{children}</Ctx.Provider>;

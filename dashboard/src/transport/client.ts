@@ -44,6 +44,7 @@ export class WsTransport implements Transport {
   private state: ConnState = "connecting";
   private retry = 0;
   private stopped = false;
+  private lost = false;   // the socket dropped and has not come back
   private queue = new Map<number, string>();
 
   constructor(private url: string) {
@@ -62,6 +63,7 @@ export class WsTransport implements Transport {
     this.ws = ws;
     ws.onopen = () => {
       this.retry = 0;
+      this.lost = false;
       this.setState("open");
       for (const m of this.queue.values()) ws.send(m);
       this.queue.clear();
@@ -88,6 +90,7 @@ export class WsTransport implements Transport {
       // Requests that never went out are dropped, not replayed on the next connection:
       // a late write or call could surprise the user.
       this.queue.clear();
+      this.lost = true;
       for (const [, p] of this.pending) {
         clearTimeout(p.timer);
         p.reject(new Error("connection lost"));
@@ -120,6 +123,8 @@ export class WsTransport implements Transport {
 
   request<T>(op: string, args?: unknown): Promise<T> {
     if (this.stopped || this.state === "denied") return Promise.reject(new Error("connection closed"));
+    // After a drop nothing is queued: a write must fail now, not arrive later.
+    if (this.lost) return Promise.reject(new Error("not connected to the game"));
     const id = this.next++;
     const text = encodeWire({ id, op, args: args ?? {} });
     return new Promise<T>((resolve, reject) => {

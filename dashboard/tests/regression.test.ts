@@ -186,3 +186,32 @@ test("export refuses a response that is not a DLL", async () => {
     Reflect.deleteProperty(globalThis, "location");
   }
 });
+
+test("requests after a dropped socket fail at once and are never sent later", async () => {
+  const sent: string[] = [];
+  let socket!: { readyState: number; onopen(): void; onclose(e: { code: number }): void };
+  class Socket {
+    static OPEN = 1;
+    readyState = 0;
+    onopen!: () => void;
+    onclose!: (e: { code: number }) => void;
+    constructor() { socket = this; }
+    send(message: string) { sent.push(JSON.parse(message).op); }
+    close() {}
+  }
+  const previous = { WebSocket: globalThis.WebSocket, fetch: globalThis.fetch };
+  Object.assign(globalThis, { WebSocket: Socket, window: { setTimeout: () => 1 }, fetch: () => new Promise(() => {}) });
+  try {
+    const client = new WsTransport("ws://localhost");
+    socket.onopen();
+    socket.onclose({ code: 1006 });
+    await assert.rejects(client.request("write"), /not connected/);
+    socket.readyState = 1;
+    socket.onopen();
+    assert.deepEqual(sent, []);
+    client.close();
+  } finally {
+    Object.assign(globalThis, previous);
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});

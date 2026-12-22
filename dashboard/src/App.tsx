@@ -253,6 +253,12 @@ export function App() {
         </Tip>
       </header>
       <main className="main">
+        {conn !== "open" && (
+          <div className="banner error" role="alert">
+            <Icon name="off" size={16} />
+            <span className="grow">Not connected to the game, so changes are not being sent. This page keeps trying. If the game is still running, press <Kbd>{settings?.keyDashboard ?? "Ctrl+F8"}</Kbd> in game to open the dashboard again.</span>
+          </div>
+        )}
         {unsaved && (
           <div className="banner" role="status">
             <Icon name="alert" size={16} />
