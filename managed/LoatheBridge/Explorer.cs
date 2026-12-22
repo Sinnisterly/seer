@@ -519,20 +519,16 @@ namespace Loathe.Bridge
             var slots = new List<Slot>();
             object o = st != null ? null : Resolve(id, slots);
             var type = st ?? o.GetType();
-            for (var t = type; t != null; t = t.BaseType)
+            var mi = Bindings.Member(type, "method", name, args.Count, Bindings.Signature(a)) as MethodInfo;
+            if (mi != null)
             {
-                foreach (var m in t.GetMethods(Unity.All))
-                {
-                    if (m.Name != name || m.IsGenericMethod) continue;
-                    var ps = m.GetParameters();
-                    if (ps.Length != args.Count) continue;
-                    var call = new object[ps.Length];
-                    for (int i = 0; i < ps.Length; i++) call[i] = Unity.Convert(args[i], ps[i].ParameterType);
-                    var r = Refs.Invoke(m, m.IsStatic ? null : o, call, slots);
-                    var res = J.Obj("result", Describe(r));
-                    if (r != null && !Unity.Simple(r.GetType())) res["link"] = Id(r);
-                    return res;
-                }
+                var ps = mi.GetParameters();
+                var call = new object[ps.Length];
+                for (int i = 0; i < ps.Length; i++) call[i] = Unity.Convert(args[i], ps[i].ParameterType);
+                var r = Refs.Invoke(mi, mi.IsStatic ? null : o, call, slots);
+                var res = J.Obj("result", Describe(r));
+                if (r != null && !Unity.Simple(r.GetType())) res["link"] = Id(r);
+                return res;
             }
             throw new ArgumentException("no method " + name + " with " + args.Count + " parameters");
         }

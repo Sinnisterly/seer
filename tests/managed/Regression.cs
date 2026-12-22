@@ -137,12 +137,30 @@ class Regression
     }
 
     public static ulong Big;
+    public static string Hit(int amount) => "int";
+    public static string Hit(float amount) => "float";
+
+    static void Overloads()
+    {
+        foreach (var type in new[] { "Single", "Int32" })
+        {
+            var want = type == "Int32" ? "int" : "float";
+            var signature = new System.Collections.Generic.List<object> { type + " renamed" };
+            var r = (System.Collections.Generic.Dictionary<string, object>)Explorer.Invoke(J.Obj("id", "t:" + typeof(Regression).AssemblyQualifiedName,
+                "member", "Hit", "args", new System.Collections.Generic.List<object> { 2L }, "signature", signature));
+            if ((string)r["result"] != want) throw new Exception("Explorer called the wrong overload for " + type);
+            var called = Refs.Call(J.Obj("ns", "", "class", "Regression", "method", "Hit", "params", 1L, "signature", signature, "instance", "static"),
+                new System.Collections.Generic.List<object> { 2L });
+            if ((string)called != want) throw new Exception("A saved method called the wrong overload for " + type);
+        }
+    }
 
     static void Main()
     {
         Entry.Handle("{\"op\":\"set\",\"args\":{\"id\":\"t:" + typeof(Regression).AssemblyQualifiedName + "\",\"member\":\"Big\",\"value\":18446744073709551615}}");
         if (Big != ulong.MaxValue) throw new Exception("A large unsigned value arrived as " + Big);
         Structs();
+        Overloads();
         GodotMenuSteps();
         Check("\"field\":\"Health\",\"type\":\"Int32\"", "ok");
         Check("\"field\":\"Health\",\"type\":\"String\"", "broken");

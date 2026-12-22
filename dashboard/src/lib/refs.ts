@@ -35,7 +35,10 @@ export function pickMember(engine: EngineId, insp: Inspection, m: Member): Picke
     const entry: Record<string, Json> = { ns, class: cls, [kind]: m.name };
     if (insp.instance && !m.static && insp.type !== "class") entry.instance = insp.instance;
     if (kind !== "method") entry.type = m.type;
-    if (kind === "method") entry.params = Array.isArray(m.params) ? m.params.length : 0;
+    if (kind === "method") {
+      entry.params = Array.isArray(m.params) ? m.params.length : 0;
+      if (Array.isArray(m.params)) entry.signature = m.params;  // tells overloads apart
+    }
     return {
       engine, label: `${cls}.${m.name}`, ref: { engine, ...entry, instance: m.static || insp.type === "class" ? "static" : insp.instance || "first" },
       valueType: valueTypeOf(engine, m.type), value: m.value, isMethod: kind === "method",

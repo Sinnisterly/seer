@@ -102,7 +102,8 @@ export function Inspector({
 
   async function invoke(m: Member, args: Json[]) {
     try {
-      const r = await t.request<{ result: Json }>("explorer.invoke", { engine, id, member: m.name, args });
+      const signature = Array.isArray(m.params) ? m.params : undefined;
+      const r = await t.request<{ result: Json }>("explorer.invoke", { engine, id, member: m.name, args, signature });
       toast("success", `${m.name} returned`, show(r?.result ?? null));
       setCall(null);
     } catch (e) {
@@ -159,7 +160,7 @@ export function Inspector({
                   {s.members.map((m) => {
                     const picked = pickMember(engine, data, m);
                     return (
-                      <tr key={m.kind + m.name} data-member={m.name} className={highlight === m.name ? "hl" : undefined}>
+                      <tr key={m.kind + m.name + String(m.params ?? "")} data-member={m.name} className={highlight === m.name ? "hl" : undefined}>
                         <td className="m-name">
                           {m.kind === "method" ? <Icon name="play" size={11} className="faint" /> : m.kind === "link" ? <Icon name="link" size={11} className="faint" /> : null} {m.name}
                           {m.static && <span className="badge" style={{ marginLeft: 6, height: 17, fontSize: 10 }}>static</span>}

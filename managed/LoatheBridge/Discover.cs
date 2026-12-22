@@ -468,7 +468,13 @@ namespace Loathe.Bridge
                         { "assembly", t.Assembly.GetName().Name }, { "ns", t.Namespace ?? "" }, { "class", t.Name }, { kind, m.Name },
                     };
                     if (vt != null) r["type"] = vt.Name;
-                    if (mi != null) r["params"] = (long)mi.GetParameters().Length;
+                    if (mi != null)
+                    {
+                        r["params"] = (long)mi.GetParameters().Length;
+                        var signature = new List<object>();
+                        foreach (var p2 in mi.GetParameters()) signature.Add(Unity.Friendly(p2.ParameterType));
+                        r["signature"] = signature;
+                    }
                     if (!isStatic) r["instance"] = inst;
                     else r["instance"] = "static";
                     hits.Add(J.Obj("category", cat.Id, "label", Plain(m.Name), "owner", t.Name, "member", m.Name, "kind", kind,

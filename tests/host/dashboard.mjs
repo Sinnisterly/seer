@@ -140,6 +140,13 @@ for (let run = 0; run < 3; ++run) {
     const native = {engine: "native", type: "address", address: spot.address, value_type: "int64"};
     assert.equal((await request("ref.write", {ref: native, value: raw("-9223372036854775807")})).value, "-9223372036854775807");
     await request("scan.reset");
+    // The signature picks between overloads that take as many arguments.
+    const cls = (await request("explorer.classes", {engine: "unity", filter: "Player"})).classes.find(c => c.name === "Player");
+    const hero = (await request("explorer.invoke", {engine: "unity", id: cls.id, member: "__instances"})).result[0];
+    const health = async () => (await request("ref.read", {ref: {engine: "unity", ns: "Game", class: "Player", instance: "first", field: "health"}})).value;
+    const before = await health();
+    await request("explorer.invoke", {engine: "unity", id: hero.id, member: "Heal", args: [1.5], signature: ["Single amount"]});
+    assert.equal(await health(), before + 1.5);
     const list = async () => (await request("features.list")).defs;
     const target = {engine:"unity", ns:"Game", class:"Player", instance:"first", field:"gold"};
     if (!run) {

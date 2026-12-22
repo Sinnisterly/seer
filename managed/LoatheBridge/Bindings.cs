@@ -47,7 +47,27 @@ namespace Loathe.Bridge
             return list;
         }
 
-        public static MemberInfo Member(Type t, string kind, string name, int pars = -1)
+        // signature lists parameter types, each optionally followed by a name, and picks between overloads.
+        static bool Takes(MethodInfo m, int pars, List<object> signature)
+        {
+            var ps = m.GetParameters();
+            if (signature == null) return pars < 0 || ps.Length == pars;
+            if (ps.Length != signature.Count) return false;
+            for (int i = 0; i < ps.Length; i++)
+            {
+                string type = Unity.Friendly(ps[i].ParameterType), want = signature[i] as string ?? "";
+                if (want != type && !want.StartsWith(type + " ", StringComparison.Ordinal)) return false;
+            }
+            return true;
+        }
+
+        public static List<object> Signature(Dictionary<string, object> d)
+        {
+            object v;
+            return d.TryGetValue("signature", out v) ? v as List<object> : null;
+        }
+
+        public static MemberInfo Member(Type t, string kind, string name, int pars = -1, List<object> signature = null)
         {
             for (var b = t; b != null; b = b.BaseType)
             {
@@ -55,7 +75,7 @@ namespace Loathe.Bridge
                 else if (kind == "property") { var p = b.GetProperty(name, Unity.All); if (p != null) return p; }
                 else
                     foreach (var m in b.GetMethods(Unity.All))
-                        if (m.Name == name && !m.IsGenericMethod && (pars < 0 || m.GetParameters().Length == pars)) return m;
+                        if (m.Name == name && !m.IsGenericMethod && Takes(m, pars, signature)) return m;
             }
             return null;
         }
@@ -72,7 +92,7 @@ namespace Loathe.Bridge
                 var t = FindType(e);
                 if (t == null) { r["reason"] = "class " + J.Str(e, "class") + " not found"; continue; }
                 string kind = Kind(e), want = J.Str(e, kind);
-                var m = Member(t, kind, want, (int)J.Num(e, "params", -1));
+                var m = Member(t, kind, want, (int)J.Num(e, "params", -1), Signature(e));
                 string expected = J.Str(e, "type");
                 if (m != null && expected.Length != 0 && TypeName(m) != expected)
                 {
@@ -89,7 +109,7 @@ namespace Loathe.Bridge
                 {
                     string guess = Unity.Closest(want, Names(t, kind, J.Str(e, "type")));
                     if (guess == null) { r["reason"] = want + " not found on " + t.FullName; continue; }
-                    m = Member(t, kind, guess, (int)J.Num(e, "params", -1));
+                    m = Member(t, kind, guess, (int)J.Num(e, "params", -1), Signature(e));
                     if (m == null || guess == want || (expected.Length != 0 && TypeName(m) != expected))
                     {
                         r["reason"] = "No compatible signature for " + want;
@@ -366,7 +386,7 @@ namespace Loathe.Bridge
             bool accessor = J.Has(r, "getter");
             string kind = accessor ? "method" : Bindings.Kind(r);
             var m = Bindings.Member(t, kind, J.Str(r, accessor ? "getter" : kind),
-                accessor ? 0 : (int)J.Num(r, "params", -1));
+                accessor ? 0 : (int)J.Num(r, "params", -1), accessor ? null : Bindings.Signature(r));
             if (m == null) return "";
             if (Static(m)) return "static";
             var slots = new List<Slot>();
@@ -411,7 +431,7 @@ namespace Loathe.Bridge
             inst = null;
             var t = Bindings.FindType(r);
             if (t == null) return false;
-            m = Bindings.Member(t, Bindings.Kind(r), J.Str(r, Bindings.Kind(r)), (int)J.Num(r, "params", -1));
+            m = Bindings.Member(t, Bindings.Kind(r), J.Str(r, Bindings.Kind(r)), (int)J.Num(r, "params", -1), Bindings.Signature(r));
             if (m == null) return false;
             if (Static(m)) return true;
             inst = Instance(t, r, slots);
@@ -482,7 +502,7 @@ namespace Loathe.Bridge
             var t = Bindings.FindType(r);
             if (t == null) throw new ArgumentException("class " + J.Str(r, "class") + " was not found");
             int n = args != null ? args.Count : 0;
-            var mi = Bindings.Member(t, "method", J.Str(r, "method"), (int)J.Num(r, "params", n)) as MethodInfo;
+            var mi = Bindings.Member(t, "method", J.Str(r, "method"), (int)J.Num(r, "params", n), Bindings.Signature(r)) as MethodInfo;
             if (mi == null) throw new ArgumentException(J.Str(r, "method") + " was not found on " + t.Name);
             var ps = mi.GetParameters();
             if (ps.Length != n) throw new ArgumentException(mi.Name + " needs " + ps.Length + " value" + (ps.Length == 1 ? "" : "s"));
@@ -543,7 +563,7 @@ namespace Loathe.Bridge
         public static bool Set(Dictionary<string, object> r, bool on)
         {
             var t = Bindings.FindType(r);
-            var m = t != null ? Bindings.Member(t, "method", J.Str(r, "method"), (int)J.Num(r, "params", -1)) as MethodBase : null;
+            var m = t != null ? Bindings.Member(t, "method", J.Str(r, "method"), (int)J.Num(r, "params", -1), Bindings.Signature(r)) as MethodBase : null;
             if (m == null) return false;
             lock (Active)
             {

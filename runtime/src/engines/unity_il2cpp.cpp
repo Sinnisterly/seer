@@ -403,7 +403,7 @@ public:
                 for (uintptr_t x : instances(k, 200)) list.push_back({ { "id", obj_id(x) }, { "name", obj_title(x) } });
                 return { { "result", list } };
             }
-            void* m = find_method(k, name, (int)args.size());
+            void* m = find_method(k, name, (int)args.size(), a.value("signature", json()));
             if (!m) throw std::runtime_error("no method " + name + " with " + std::to_string(args.size()) + " parameters");
             if (!is_static(m) && !o) throw std::runtime_error("open a live object first, " + name + " needs one");
             void* r = invoke_args(m, is_static(m) ? nullptr : (void*)o, args);
@@ -524,6 +524,9 @@ public:
                     if (pc != 0 && !bool_arg) continue;
                     ref["method"] = mname;
                     ref["params"] = pc;
+                    json signature = json::array();
+                    for (uint32_t i = 0; i < pc && m_api.method_get_param; i++) signature.push_back(friendly(m_api.method_get_param(m, i)));
+                    ref["signature"] = signature;
                     it["argType"] = bool_arg ? "bool" : "";
                     st = is_static(m);
                 } else {
@@ -734,7 +737,7 @@ public:
                 auto p = prop_named(k, ref.value("property", ""));
                 if (p && p->is_static) return "static";
             } else if (ref.contains("method")) {
-                auto m = find_method(k, ref.value("method", ""), ref.value("params", -1));
+                auto m = find_method(k, ref.value("method", ""), ref.value("params", -1), ref.value("signature", json()));
                 if (m && is_static(m)) return "static";
             }
             auto o = instance_for(ref, k);
@@ -888,7 +891,7 @@ private:
     struct Cached { uintptr_t obj; void* field; };
     std::unordered_map<void*, Cached> m_inst_cache;
     std::map<std::string, void*> m_unity;
-    std::map<std::tuple<void*, std::string, int>, void*> m_method_cache;
+    std::map<std::tuple<void*, std::string, int, std::string>, void*> m_method_cache;
     std::vector<void*> m_roots;
     std::chrono::steady_clock::time_point m_roots_at{};
 
@@ -1153,15 +1156,29 @@ private:
     }
 
     // First method with this name and parameter count (-1: any), searching base classes too.
-    void* find_method(void* k, const std::string& name, int argc)
+    // signature lists parameter types, each optionally followed by a name, and picks between overloads.
+    bool takes(void* m, const json& signature)
     {
-        auto key = std::make_tuple(k, name, argc);
+        if (!signature.is_array()) return true;
+        uint32_t n = m_api.method_get_param_count(m);
+        if (n != signature.size() || !m_api.method_get_param) return false;
+        for (uint32_t i = 0; i < n; i++) {
+            const std::string type = friendly(m_api.method_get_param(m, i));
+            const std::string want = signature[i].is_string() ? signature[i].get<std::string>() : "";
+            if (want != type && !want.starts_with(type + " ")) return false;
+        }
+        return true;
+    }
+
+    void* find_method(void* k, const std::string& name, int argc, const json& signature = json())
+    {
+        auto key = std::make_tuple(k, name, argc, signature.dump());
         if (auto it = m_method_cache.find(key); it != m_method_cache.end()) return it->second;
         void* hit = nullptr;
         for (void* c = k; c && !hit; c = m_api.class_get_parent(c))
             for (void* m : methods_of(c))
                 if (safe(m_api.method_get_name(m)) == name && (argc < 0 || (int)m_api.method_get_param_count(m) == argc) &&
-                    !(m_api.method_is_generic && m_api.method_is_generic(m))) {
+                    !(m_api.method_is_generic && m_api.method_is_generic(m)) && takes(m, signature)) {
                     hit = m;
                     break;
                 }
@@ -1926,6 +1943,8 @@ private:
         void* k = find_class(ref);
         if (!k) return nullptr;
         std::string name = ref.value("method", "");
+        // A saved signature names one overload. Calling another would be wrong.
+        if (ref.contains("signature")) return find_method(k, name, -1, ref["signature"]);
         if (ref.contains("params")) {
             if (void* m = find_method(k, name, ref.value("params", 0))) return m;
         }
@@ -2378,7 +2397,7 @@ private:
         auto lookup = [&](const std::string& n) {
             if (kind == "field") hitf = field_named(k, n);
             else if (kind == "property") hitp = prop_named(k, n);
-            else hitm = find_method(k, n, b.contains("params") ? b.value("params", 0) : -1);
+            else hitm = find_method(k, n, b.contains("params") ? b.value("params", 0) : -1, b.value("signature", json()));
         };
         lookup(want);
         const auto expected = b.value("type", "");

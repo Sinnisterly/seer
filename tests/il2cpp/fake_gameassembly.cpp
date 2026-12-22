@@ -419,6 +419,8 @@ void build()
     Method* gs = method(p_player, "get_Speed", g_float, {}, [](void* s, void**) { return box(g_float, (uint8_t*)s + pf_speed->offset, 4); }, false, false, 0x800);
     Method* ss = method(p_player, "set_Speed", g_void, { { g_float, "value" } }, [](void* s, void** a) { at<float>(s, pf_speed->offset) = *(float*)a[0]; return (void*)nullptr; }, false, false, 0x800);
     p_player->props.push_back(new Prop{ "Speed", gs, ss });
+    // Same name and argument count as the real Heal, and listed first.
+    method(p_player, "Heal", g_void, { { g_int, "ticks" } }, [](void*, void**) { return (void*)nullptr; });
     method(p_player, "Heal", g_void, { { g_float, "amount" } }, [](void* s, void** a) { at<float>(s, pf_health->offset) += *(float*)a[0]; return (void*)nullptr; });
     method(p_player, "SetGodMode", g_void, { { g_bool, "on" } }, [](void* s, void** a) { at<uint8_t>(s, pf_god->offset) = *(uint8_t*)a[0]; return (void*)nullptr; });
     method(p_player, "AddGold", g_int, { { g_int, "amount" } }, [I](void* s, void** a) { at<int>(s, pf_gold->offset) += *(int*)a[0]; return I(at<int>(s, pf_gold->offset)); });
