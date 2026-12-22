@@ -644,6 +644,19 @@ await session(async request => {
   assert.ok(rows.some(r => (BigInt(r.address) & 0xffffn) === 0xfffcn), "Missed a value on the read boundary");
 });
 
+const menuFile = join(dir, "mod_menu.json");
+
+await session(async request => {
+  // Long text is cut between characters, so the layout still saves.
+  const long = n => "a".repeat(n - 1) + "\u00e9";
+  const {layout} = await request("menu.set", {layout:{title:long(60), tabs:[{name:long(40), items:[{type:"text", text:long(200)}]}]}});
+  assert.equal(layout.title, "a".repeat(59));
+  assert.equal(layout.tabs[0].name, "a".repeat(39));
+  assert.equal(layout.tabs[0].items[0].text, "a".repeat(199));
+});
+
+rmSync(menuFile, {force: true});
+
 // The game's own thread can use the feature API while the features are working, including
 // from inside a method that a feature is calling.
 writeFileSync(featureFile, JSON.stringify({version:1, features:[

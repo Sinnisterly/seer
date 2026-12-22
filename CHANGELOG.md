@@ -12,6 +12,10 @@ New:
 - Unreal functions can be called with values, and they return their result. Seer finds ProcessEvent itself. Method features for Unreal work, including static functions.
 - Unreal: map and set lookups work in UE5, and `enums.txt` lists the values.
 
+Menu and dashboard fixes:
+
+- A long menu title or name with accented or non-Latin characters no longer stops the layout from saving.
+
 Things that work differently now:
 
 - `targets::get()` returns `std::optional<Target>` instead of a pointer. C++ mods that wrote `auto* t = targets::get(...)` need `auto t`. The C API is unchanged.

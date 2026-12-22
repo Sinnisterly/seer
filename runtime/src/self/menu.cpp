@@ -65,7 +65,7 @@ json clean(const json& in, std::vector<std::string>* problems)
         return d;
     }
     auto str = [&](const char* k, size_t max) {
-        if (in.contains(k) && in[k].is_string()) d[k] = in[k].get<std::string>().substr(0, max);
+        if (in.contains(k) && in[k].is_string()) d[k] = util::cut(in[k].get<std::string>(), max);
     };
     str("title", 60);
     str("hotkey", 32);
@@ -86,7 +86,7 @@ json clean(const json& in, std::vector<std::string>* problems)
         json tabs = json::array();
         for (auto& t : in["tabs"]) {
             if (!t.is_object() || tabs.size() >= 12) continue;
-            json tab = { { "name", t.value("name", "Tab").substr(0, 40) }, { "items", json::array() } };
+            json tab = { { "name", util::cut(t.value("name", "Tab"), 40) }, { "items", json::array() } };
             if (t.contains("items") && t["items"].is_array())
                 for (auto& it : t["items"]) {
                     if (!it.is_object() || tab["items"].size() >= 200) continue;
@@ -94,7 +94,7 @@ json clean(const json& in, std::vector<std::string>* problems)
                     if (type != "feature" && type != "text" && type != "header" && type != "separator" && type != "all-features") continue;
                     json item = { { "type", type } };
                     if (it.contains("id") && it["id"].is_string()) item["id"] = it["id"];
-                    if (it.contains("text") && it["text"].is_string()) item["text"] = it["text"].get<std::string>().substr(0, 200);
+                    if (it.contains("text") && it["text"].is_string()) item["text"] = util::cut(it["text"].get<std::string>(), 200);
                     if (it.contains("style") && it["style"].is_string()) item["style"] = it["style"];
                     tab["items"].push_back(item);
                 }
@@ -377,7 +377,7 @@ void loop()
                 m["enabled"] = l.value("enabled", false);
                 m["visible"] = g_visible.load();
                 json msg = { { "op", "update" }, { "menu", m }, { "hint", menu::hint() } };
-                std::string body = msg.dump();
+                std::string body = msg.dump(-1, ' ', false, json::error_handler_t::replace);
                 if (body != last_sent) {
                     json res = bridge->menu(msg);
                     // Retry pending startup on the next update, even if the layout is unchanged.

@@ -293,7 +293,7 @@ private:
         if (!handle) throw std::runtime_error("the Unity bridge is still starting");
         std::lock_guard lock(m_call_mutex);
         if (!attach()) throw std::runtime_error("could not attach this thread to Mono");
-        std::string req = json{ { "op", op }, { "args", args } }.dump();
+        std::string req = json{ { "op", op }, { "args", args } }.dump(-1, ' ', false, json::error_handler_t::replace);
         void* exc = nullptr;
         void* ret = nullptr;
         auto g = guarded([&] {

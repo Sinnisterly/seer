@@ -228,7 +228,7 @@ private:
         HandleFn handle = m_handle;
         if (!handle) throw std::runtime_error("the .NET bridge is still starting");
         std::lock_guard lock(m_call_mutex);
-        std::string req = json{ { "op", op }, { "args", args } }.dump();
+        std::string req = json{ { "op", op }, { "args", args } }.dump(-1, ' ', false, json::error_handler_t::replace);
         char* reply = nullptr;
         auto g = guarded([&] { reply = handle(req.data(), (int)req.size()); });
         if (!g.ok) throw std::runtime_error("the bridge crashed: " + exception_name(g.code));

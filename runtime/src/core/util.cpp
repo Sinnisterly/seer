@@ -62,6 +62,15 @@ std::string trim(std::string_view s)
     return std::string(s.substr(a, b - a));
 }
 
+std::string cut(std::string_view s, size_t max)
+{
+    if (s.size() > max) {
+        while (max && ((unsigned char)s[max] & 0xC0) == 0x80) max--;
+        s = s.substr(0, max);
+    }
+    return std::string(s);
+}
+
 std::optional<uint64_t> parse_hex(std::string_view s)
 {
     std::string t = trim(s);
