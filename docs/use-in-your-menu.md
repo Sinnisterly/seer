@@ -46,6 +46,16 @@ The first build also installs the dashboard's packages, so Node and an internet 
 
 Pick a proxy the game actually loads. `version` works for most games. Use `dxgi` or `d3d9` for games that load those but not `version.dll`.
 
+## Sharing the DLL
+
+Visual Studio builds use the shared C++ runtime by default, so a PC without the Visual C++ Redistributable cannot load your DLL. Before giving it to others, add this line to your `CMakeLists.txt` above `FetchContent_MakeAvailable` or `add_subdirectory`:
+
+```cmake
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+```
+
+It builds the runtime into the DLL. Any prebuilt library you link must use the same static runtime, or the link fails. MinGW builds from `loathe_add_mod` already need nothing extra.
+
 ## Options
 
 | CMake option | Default | |
