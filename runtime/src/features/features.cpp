@@ -47,6 +47,7 @@ struct State
     bool has_base = false;
     double base = 0, last_written = 0;
     bool toggled = false;        // a toggle's on value has been written (or its method called)
+    bool waiting = false;        // a patch that is on but cannot go in yet
     uint64_t retry_at = 0;       // next try for a toggle that is waiting for the game
     bool told_waiting = false;   // logged once that a saved toggle is waiting
     hotkey::Key key;
@@ -320,7 +321,8 @@ bool apply_enabled(State& s, bool on)
         skip_restore = !on && (owner != OwnerState::current || (k == "toggle" && !s.toggled));
     }
     bool ok = true;
-    if (k == "patch") ok = do_patch(s, on, why);
+    // A waiting patch never went in, so turning it off has nothing to put back.
+    if (k == "patch") ok = (!on && s.waiting) || do_patch(s, on, why);
     else if (k == "toggle" && !skip_restore) ok = do_toggle(s, on, why);
     else if (k == "scale" && !on && !skip_restore && s.has_base) ok = write_num(s, s.base, why);
     if (!ok) {
@@ -328,11 +330,20 @@ bool apply_enabled(State& s, bool on)
         return false;
     }
     s.enabled = on;
+    s.waiting = false;
     s.toggled = on && k == "toggle";
     s.owner_check_at = 0;
     if (!on) s.owner.clear();
     s.has_base = false;
     log::info("Features", "{} {}", s.def.value("name", "?"), on ? "on" : "off");
+    return true;
+}
+
+// Puts a feature back the way it was: a waiting patch goes back to waiting.
+bool resume(State& s, bool waiting)
+{
+    if (!waiting) return apply_enabled(s, true);
+    s.enabled = s.waiting = true;
     return true;
 }
 
@@ -343,6 +354,22 @@ void tick(State& s)
     // Saved value features can load before their engine finishes starting.
     if (auto* engine = engine_of(ref_of(s)); engine && !engine->ready()) {
         if (s.available) check(s);
+        return;
+    }
+    if (s.waiting) {
+        const uint64_t now = GetTickCount64();
+        if (now < s.retry_at) return;
+        s.retry_at = now + 1000;
+        if (check(s) && do_patch(s, true, why)) {
+            s.waiting = false;
+            log::info("Features", "{} on", s.def.value("name", "?"));
+            changed();
+        } else if (!s.told_waiting) {
+            s.told_waiting = true;
+            if (!why.empty()) s.reason = why;
+            log::info("Features", "{} is waiting for the game: {}", s.def.value("name", "?"), s.reason);
+            changed();
+        }
         return;
     }
     if (k == "toggle" || k == "scale") {
@@ -484,9 +511,9 @@ void add_state(json def, bool enabled)
     g_order.push_back(id);
     auto& st = g_items[id] = std::move(s);
     if (enabled && !is_action(kind_of(st))) {
-        // Patches go in now. Value features start ticking and wait for their pointers.
-        if (kind_of(st) == "patch") apply_enabled(st, true);
-        else st.enabled = true;
+        // Patches go in now if they can. Everything else starts ticking and waits for its pointers.
+        if (kind_of(st) != "patch") st.enabled = true;
+        else if (!apply_enabled(st, true)) st.enabled = st.waiting = true;
     }
 }
 
@@ -579,9 +606,10 @@ bool set_enabled(const std::string& id, bool on)
     auto& s = it->second;
     bool was = s.enabled;
     if (was == on) return true;
+    const bool waited = s.waiting;
     if (!apply_enabled(s, on)) return false;
     if (!save()) {
-        if (!apply_enabled(s, was)) {
+        if (!(was ? resume(s, waited) : apply_enabled(s, false))) {
             log::warn("Features", "Save and rollback failed for {}", id);
             changed();
         }
@@ -763,7 +791,7 @@ json update(const std::string& id, const json& patch)
         if (k != "id" && k != "enabled" && k != "available" && k != "reason") candidate[k] = v;
     std::string why;
     if (!valid(candidate, why)) throw std::runtime_error(why);
-    const bool was = s.enabled;
+    const bool was = s.enabled, waited = s.waiting;
     if (was && !apply_enabled(s, false)) throw std::runtime_error("Could not disable the previous feature.");
     State previous = std::move(s);
     s = State{};
@@ -771,8 +799,10 @@ json update(const std::string& id, const json& patch)
         s.def = std::move(candidate);
         s.key = hotkey::parse(s.def.value("hotkey", ""));
         check(s);
-        if (was && !is_action(kind_of(s)) && !apply_enabled(s, true))
-            throw std::runtime_error("Edited feature could not start.");
+        if (was && !is_action(kind_of(s)) && !apply_enabled(s, true)) {
+            if (!waited || kind_of(s) != "patch") throw std::runtime_error("Edited feature could not start.");
+            s.enabled = s.waiting = true;
+        }
         if (!save()) throw std::runtime_error("Edit canceled. Check folder permissions.");
     } catch (...) {
         if (s.enabled && !apply_enabled(s, false)) {
@@ -780,7 +810,7 @@ json update(const std::string& id, const json& patch)
             throw std::runtime_error("Rollback failed. The edited feature is still active.");
         }
         s = std::move(previous);
-        if (was && !apply_enabled(s, true)) {
+        if (was && !resume(s, waited)) {
             changed();
             throw std::runtime_error("Rollback restored the definition but could not reactivate it.");
         }
@@ -797,11 +827,12 @@ bool remove(const std::string& id)
     if (it == g_items.end()) return false;
     auto order = g_order;
     bool was = it->second.enabled;
+    const bool waited = it->second.waiting;
     if (was && !apply_enabled(it->second, false)) return false;
     g_order.erase(std::remove(g_order.begin(), g_order.end(), id), g_order.end());
     if (!save()) {
         g_order.swap(order);
-        if (was && !apply_enabled(it->second, true)) {
+        if (was && !resume(it->second, waited)) {
             log::warn("Features", "Could not reactivate {} after failed deletion", id);
             changed();
         }

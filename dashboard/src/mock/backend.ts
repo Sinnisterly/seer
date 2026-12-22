@@ -272,7 +272,7 @@ export class MockBackend {
     const f: FeatureState = { def: { ...def, id }, enabled: false, available: true, reason: "" };
     this.check(f);
     this.features.push(f);
-    if (enabled && f.available) f.enabled = true;
+    if (enabled) f.enabled = true;  // saved as on: it waits, like the runtime
     return f;
   }
 

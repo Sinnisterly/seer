@@ -205,8 +205,8 @@ export function Features({ goExplorer }: { goExplorer: () => void }) {
                           <button className="btn sm primary" disabled={!f.available} onClick={() => run("features.trigger", { id: f.id }, `Could not run ${f.name}`)}><Icon name="play" size={11} /> Run</button>
                         </Tip>
                       ) : (
-                        <Tip content={f.available ? (f.enabled ? "Turn off" : "Turn on") : f.reason}>
-                          <span><Switch checked={f.enabled} disabled={!f.available} label={`${f.name} on`} onChange={(on) => run("features.toggle", { id: f.id, on }, `Could not switch ${f.name}`)} /></span>
+                        <Tip content={f.available ? (f.enabled ? "Turn off" : "Turn on") : f.enabled ? `${f.reason}. You can still turn it off.` : f.reason}>
+                          <span><Switch checked={f.enabled} disabled={!f.available && !f.enabled} label={`${f.name} on`} onChange={(on) => run("features.toggle", { id: f.id, on }, `Could not switch ${f.name}`)} /></span>
                         </Tip>
                       )}
                     </div>

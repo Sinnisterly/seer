@@ -418,3 +418,30 @@ await session(async request => {
   assert.equal(readFileSync(featureFile + ".bak", "utf8"), backup);
   assert.ok(readdirSync(dir).some(n => n.startsWith("mod_features.broken.") && readFileSync(join(dir, n), "utf8") === listOnly));
 });
+
+// A patch saved as on stays on while its target is missing, and goes in once it appears.
+const patch = (name, target) => ({name, kind:"patch", bytes:"90", target:{type:"target", name:target}, enabled:true});
+writeFileSync(featureFile, JSON.stringify({version:1, features:[
+  patch("Waits", "Late"), patch("Given up", "Never"), {name:"Good", kind:"freeze", target:gold, value:64}]}));
+const savedOn = name => JSON.parse(readFileSync(featureFile)).features.find(f => f.name === name).enabled;
+await session(async request => {
+  const defs = async name => (await request("features.list")).defs.find(f => f.name === name);
+  const waits = await defs("Waits");
+  assert.equal(waits.enabled, true);
+  assert.equal(waits.available, false);
+  await request("features.value", {id:(await defs("Good")).id, value:65});
+  assert.equal(savedOn("Waits"), true, "Saving another feature dropped a waiting patch");
+  await request("features.update", {id:waits.id, patch:{name:"Waits"}});
+  assert.equal((await defs("Waits")).enabled, true);
+  await request("features.toggle", {id:(await defs("Given up")).id, on:false});
+  assert.equal(savedOn("Given up"), false);
+
+  const at = "GameAssembly.dll+0x40";
+  const byte = async () => (await request("mem.read", {expr:at, size:1})).bytes.slice(0, 2);
+  const original = await byte();
+  await request("offsets.pin", {section:"rvas", name:"Late", entry:{module:"GameAssembly.dll", rva:"0x40"}});
+  for (let i = 0; i < 40 && await byte() !== "90"; i++) await sleep(100);
+  assert.equal(await byte(), "90");
+  await request("features.toggle", {id:waits.id, on:false});
+  assert.equal(await byte(), original);
+});
