@@ -4,8 +4,8 @@
 // Who draws it:
 //   - Your own menu, if you call claim(). Draw resolved() in a tab (see imgui_self_found.hpp).
 //   - Otherwise the runtime picks: Unity IMGUI in Unity Mono games, Godot UI in Godot
-//     C# games, its own ImGui window in DirectX 9, 11, 12 and OpenGL games, or a
-//     separate Windows overlay for Vulkan. The browser pop-out always works.
+//     C# games, its own ImGui window in DirectX 9, 11, 12, OpenGL and Vulkan games, or a
+//     separate Windows overlay when none of those work. The browser pop-out always works.
 //     status() says which and why.
 #include <cstdint>
 #include <string>
