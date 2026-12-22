@@ -251,7 +251,6 @@ bool vk_draw(VkQueue queue, VkSwapchainKHR sc, uint32_t index, const VkPresentIn
     if (vk.WaitForFences(gvk.dev, 1, &m.fence, VK_TRUE, 1000000000ull) != VK_SUCCESS) return false;
 
     ImGui_ImplVulkan_NewFrame();
-    ImGui_ImplWin32_NewFrame();
     begin_frame();
     auto* data = ImGui::GetDrawData();
     // An sRGB image brightens what is written to it, so darken the colors first.

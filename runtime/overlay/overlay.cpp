@@ -104,6 +104,9 @@ IDirect3DDevice9* g_dev9 = nullptr;
 bool g_inited = false;
 // Drawing and letting go of a swap chain can come from different game threads.
 std::recursive_mutex g_draw_mutex;
+// ImGui's input, written by the window procedure and read by the frame. Never held
+// while drawing, which can send messages to the window thread.
+std::recursive_timed_mutex g_input_mutex;
 
 // What to draw, refreshed from the menu module a few times a second (not every frame).
 struct Frame
@@ -309,8 +312,10 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l)
             else detail::unity_window_destroyed();
         }
     }
-    if (g_inited && g_frame.visible) {
-        ImGui_ImplWin32_WndProcHandler(h, msg, w, l);
+    if (g_inited && !g_broken && g_frame.visible) {
+        // Timed, so a crash that left the lock held can never hang the window.
+        if (std::unique_lock input(g_input_mutex, std::chrono::milliseconds(100)); input)
+            ImGui_ImplWin32_WndProcHandler(h, msg, w, l);
         auto& io = ImGui::GetIO();
         bool mouse = (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || msg == WM_INPUT;
         bool keys = (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || msg == WM_CHAR;
@@ -371,9 +376,13 @@ HWND window_of(IDXGISwapChain* sc)
 void begin_frame()
 {
     auto& io = ImGui::GetIO();
-    io.MouseDrawCursor = g_frame.visible;
     if (g_frame.visible) ClipCursor(nullptr);
-    ImGui::NewFrame();
+    {
+        std::lock_guard input(g_input_mutex);
+        ImGui_ImplWin32_NewFrame();
+        io.MouseDrawCursor = g_frame.visible;
+        ImGui::NewFrame();
+    }
     draw_hint();
     draw_menu();
     ImGui::Render();
@@ -532,7 +541,6 @@ void draw_dx12(IDXGISwapChain* sc)
     }
     if (FAILED(g12.alloc[i]->Reset()) || FAILED(g12.list->Reset(g12.alloc[i], nullptr))) return;
     ImGui_ImplDX12_NewFrame();
-    ImGui_ImplWin32_NewFrame();
     begin_frame();
     barrier12(g12.back[i], D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
     D3D12_CPU_DESCRIPTOR_HANDLE h = g12.rtv_heap->GetCPUDescriptorHandleForHeapStart();
@@ -684,7 +692,6 @@ void on_present(IDXGISwapChain* sc, void* caller)
         if (!g_rtv) make_rtv(sc);
         if (!g_rtv) return;
         ImGui_ImplDX11_NewFrame();
-        ImGui_ImplWin32_NewFrame();
         begin_frame();
         g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
@@ -919,7 +926,6 @@ HRESULT STDMETHODCALLTYPE end_scene(IDirect3DDevice9* d)
         }
         if (d != g_dev9 || !anything_to_draw() || !on_back_buffer(d)) return;
         ImGui_ImplDX9_NewFrame();
-        ImGui_ImplWin32_NewFrame();
         begin_frame();
         ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
     });
@@ -977,7 +983,6 @@ BOOL WINAPI swap_buffers(HDC dc)
             }
             if (!anything_to_draw()) return;
             ImGui_ImplOpenGL3_NewFrame();
-            ImGui_ImplWin32_NewFrame();
             begin_frame();
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     });
