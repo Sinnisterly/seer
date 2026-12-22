@@ -878,6 +878,10 @@ private:
         validated_properties = select_properties(adaptive_properties);
     }
     uintptr_t m_objects = 0, m_names = 0;
+    // The tables appear a while after the game starts. The runtime looks again after 10 and 30
+    // seconds, so only what is still missing on the second look counts as broken.
+    const ULONGLONG m_created = GetTickCount64();
+    bool still_starting() const { return GetTickCount64() - m_created < 25000; }
     std::unordered_map<int32_t, std::string> m_name_cache;
     std::unordered_map<uintptr_t, std::vector<uintptr_t>> m_children;
     std::chrono::steady_clock::time_point m_index_time{};
@@ -919,6 +923,9 @@ private:
             t.rva = exe && found > exe->base && found - exe->base < exe->size ? static_cast<uint32_t>(found - exe->base) : 0;
             t.module = exe ? exe->name : "";
             t.via = "data scan";
+        } else if (still_starting()) {
+            log::info("Unreal", "{} is not there yet. Seer looks again shortly.", what);
+            return 0;
         } else {
             t.status = targets::Status::Broken;
             t.reason = "not found by anchors or by the data scan";
@@ -1644,6 +1651,7 @@ private:
         t.section = "unreal";
         std::string cname = b.value("class", ""), pname = b.value("property", "");
         uintptr_t c = ready() ? find_class(cname) : 0;
+        if (!ready() && still_starting()) return;
         if (!c) {
             t.reason = ready() ? "class " + cname + " not found" : "GObjects or GNames missing";
             targets::report(t);

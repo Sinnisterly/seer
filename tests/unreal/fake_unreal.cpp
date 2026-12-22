@@ -468,7 +468,7 @@ int main(int argc, char** argv)
     DWORD handle = 0;
     GetFileVersionInfoSizeW(L"kernel32.dll", &handle);  // imports version.dll, so Seer loads
     world();
-    publish();
+    if (v != "never") publish();  // "never": the object table stays empty
 
     WNDCLASSW wc{};
     wc.lpfnWndProc = DefWindowProcW, wc.hInstance = GetModuleHandleW(nullptr), wc.lpszClassName = L"UnrealWindow";

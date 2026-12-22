@@ -101,6 +101,7 @@ DWORD WINAPI worker(LPVOID)
                     next_check = GetTickCount64() + 20000;
                     log::info("Runtime", "Checking Unreal after startup (attempt {} of 2)", retries);
                     targets::rescan("GObjects");
+                    if (retries == 2 && !unreal->ready()) targets::dump("broken offsets");
                 }
             }
             worker_tick(open_key, repair_key, k_open, k_repair, flag, env_repair);

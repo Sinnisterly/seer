@@ -7,7 +7,7 @@ import { basename, join } from "node:path";
 import { play } from "../live.mjs";
 
 const [exe, dll, ...only] = process.argv.slice(2);
-const cases = only.length ? only : ["4.18", "4.20", "4.24", "4.27", "5.2", "5.3", "5.6", "5.7", "5.8", "outline", "case", "studio"];
+const cases = only.length ? only : ["4.18", "4.20", "4.24", "4.27", "5.2", "5.3", "5.6", "5.7", "5.8", "outline", "case", "studio", "never"];
 
 async function check(version) {
   const dir = mkdtempSync(join(tmpdir(), "seer-ue-"));
@@ -21,6 +21,11 @@ async function check(version) {
   const read = (cls, property, more = {}) => g.ask("ref.read", { ref: { engine, class: cls, property, ...more } });
   const value = async (...a) => { const r = await read(...a); return r && typeof r === "object" && "value" in r ? r.value : r; };
   try {
+    if (version === "never") {
+      // A table that stays missing is still reported, with the file that helps to repair it.
+      await g.until("The report", () => /GObjects is broken/.test(g.log()) && /Wrote mod_offsets/.test(g.log()), 45);
+      return `${version}: a missing object table is reported`;
+    }
     await g.until("Measuring the layout", () => /Measured the/.test(g.log()), 25);
     let hero, page;
     const row = (name, p = page) => p.sections.flatMap((s) => s.members).find((m) => m.name === name);
@@ -124,6 +129,9 @@ async function check(version) {
       for (const line of ["TArray<std::int32_t>", "TMap<std::int32_t, std::int32_t>", "TSet<std::int32_t>", "TArray<ObjectRef<AWeapon>>", "FPlayerStats"]) assert.ok(sdk.includes(line), `${line}\n${sdk.slice(0, 1500)}`);
       assert.match(at("enums.txt"), /EWeapon::Rifle = 1\r?\n\s+EWeapon::Rocket = 10/);
       assert.match(at("unresolved.txt"), /No unresolved/);
+    });
+    await test("a table that is only late is not an error", async () => {
+      assert.doesNotMatch(g.log(), /is broken|Wrote mod_offsets/);
     });
     assert.ok(g.alive(), "the game is still running");
     return `${version}: ${done.length} checks passed. ${g.log().match(/Measured the.*/)[0].trim()}`;
