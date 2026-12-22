@@ -97,7 +97,8 @@
       "architecture": "x64",
       "cacheVariables": {
         "LOATHE_PROXY": "version",
-        "LOATHE_HOOK_BACKEND": "minhook"
+        "LOATHE_HOOK_BACKEND": "minhook",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>"
       },
       "condition": {
         "type": "equals",

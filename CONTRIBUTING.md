@@ -8,6 +8,45 @@
 
 ## Build and check
 
+### Visual Studio
+
+This builds and tests everything a release ships. Run it in PowerShell from the repository root. `verify_pe.py` needs Python 3 with `pefile`.
+
+```powershell
+npm ci --prefix dashboard
+npm test --prefix dashboard
+npm run typecheck --prefix dashboard
+dotnet run --project tests/managed
+
+$env:CL = "/MP"   # compile on all cores
+
+# 64-bit tests, with the example game so seer.native runs too
+cmake --preset win64-universal-msvc -B build/test-win64 -DLOATHE_GAMES=example-native
+cmake --build build/test-win64 --config Release
+ctest --test-dir build/test-win64 -C Release --output-on-failure
+
+# the 64-bit DLL to ship, without the example game
+cmake --preset win64-universal-msvc
+cmake --build --preset win64-universal-msvc
+
+# 32-bit build and tests
+cmake --preset win32-universal-msvc
+cmake --build --preset win32-universal-msvc
+ctest --test-dir build/win32-universal-msvc -C Release --output-on-failure
+
+py -3 -m pip install pefile==2024.8.26
+py -3 tools/verify_pe.py build/win64-universal-msvc/out/Release/version.dll
+py -3 tools/verify_pe.py build/win32-universal-msvc/out/Release/version.dll
+```
+
+On a 12-thread PC, each of the two CTest runs takes about 7 minutes. `seer.dashboard_restart` is about 5 of them, mostly waiting out idle timeouts, and `seer.consumer` builds a whole second project. Without `$env:CL = "/MP"`, the builds and that test take two to three times as long.
+
+The presets link the C++ runtime into the DLL. A build configured without a preset does not.
+
+### MinGW
+
+The MinGW builds are untested for this beta.
+
 ```sh
 cmake --preset win64-native && cmake --build build/win64-native
 python3 tools/verify_pe.py build/win64-native/out/version.dll
@@ -47,6 +86,16 @@ Add `runtime/proxy/exports/<name>.txt` with one export per line (`tools/gen_expo
 
 One change per PR. Say what you tested and on which game or example. By contributing you agree your code is licensed under GPL-3.0.
 
+## Releases
+
+Releases are built by [.github/workflows/release.yml](.github/workflows/release.yml). The first tag must wait until the repository is public. MinGW builds are untested for this beta.
+
+1. Date the version's section in `CHANGELOG.md`.
+2. Set the version: `project(Seer VERSION ...)` and the suffix in `LOATHE_SDK_VERSION` in `CMakeLists.txt`, and `version` in `dashboard/package.json` and its lock file.
+3. Merge to `main`, wait for the build to pass, then tag that commit `v<version>` and push the tag.
+4. Check the draft release: two zips and `SHA256SUMS.txt`. Run `gh attestation verify` on a zip and on its DLL, and try the DLL in a game.
+5. Publish the draft.
+
 ## Regression tests
 
 From the repository root, run the dashboard tests with Node and the bridge tests with the .NET 8 SDK or later.
@@ -57,7 +106,7 @@ npm test --prefix dashboard
 dotnet run --project tests/managed
 ```
 
-For a native Windows x64 Release build with the example game, universal mode and tests enabled, run `ctest --test-dir <build-directory> -C Release --output-on-failure`. Each host runs in a separate folder under the build tree. The native test expects only the intentionally missing Hud.Draw target to fail. The Unity fixture delays initialization and checks that Seer waits for the runtime before reporting readiness.
+The commands for the Windows CTest suite are under [Visual Studio](#visual-studio). Each host runs in a separate folder under the build tree. The native test expects only the intentionally missing Hud.Draw target to fail. The Unity fixture delays initialization and checks that Seer waits for the runtime before reporting readiness.
 
 The Unity fixture cannot establish compatibility with a specific game. During a real-game investigation, record the build, startup stage and faulting thread. Remove dashboard URLs and session keys before sharing logs.
 

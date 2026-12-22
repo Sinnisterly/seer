@@ -25,9 +25,11 @@ By loathe. GPL-3.0.
 
 ### Use the ready-made DLL
 
-1. Download the 64-bit or 32-bit DLL from the [Releases page](https://github.com/Sinnisterly/Seer/releases). Pick the one that matches the game, not your PC.
-2. Put it next to the game's exe, named `version.dll`. Some games need [another name](docs/user-guide.md#which-file-to-use).
+1. Download the 64-bit (`win64`) or 32-bit (`win32`) zip from the [Releases page](https://github.com/Sinnisterly/Seer/releases) and unzip it. Pick the one that matches the game, not your PC.
+2. Put `version.dll` next to the game's exe. Some games need [another name](docs/user-guide.md#which-file-to-use).
 3. Start the game and press **Ctrl+F8** to open the dashboard. Keep the browser link private.
+
+To check a download, run `gh attestation verify <file> -R Sinnisterly/seer` with the [GitHub CLI](https://cli.github.com) on the zip or on the DLL inside it, or compare its SHA-256 (`Get-FileHash <file>`) with the release's `SHA256SUMS.txt`. The first shows that GitHub Actions built the file from this repository's source. The second only shows that your copy matches the release. Neither is a Windows code signature, so SmartScreen and antivirus warnings can still appear.
 
 ### Build it yourself
 
@@ -94,6 +96,7 @@ Any of these can be deleted or hand-edited. A missing file means defaults. A bro
 
 - Do not use Seer in online games or games with anti-cheat. You risk a ban.
 - The DLLs are not signed, so antivirus software may flag or remove them.
+- This beta is built and tested with Visual Studio only. The MinGW builds are untested.
 - A 64-bit DLL does not load in a 32-bit game, or the other way around. The game then fails to start with error 0xc000007b. Use the other DLL.
 - IL2CPP: obfuscated names stay obfuscated. If a game hides the `il2cpp_` functions, the Explorer stays off.
 - GDScript games on Godot older than 4.1: Seer only reads values at offsets you enter, after you find the SceneTree address by hand.
