@@ -583,7 +583,11 @@ std::map<std::string, Handler>& table()
             return json{ { "backend", hooks::backend() }, { "hooks", out } };
         };
         h["hooks.toggle"] = [](const json& a) {
-            if (!hooks::enable(arg_str(a, "name"), a.value("on", true))) throw Fail("could not switch that hook");
+            const std::string name = arg_str(a, "name");
+            const bool on = a.value("on", true);
+            // Turning these off leaves a game with no menu and no way to get it back.
+            if (!on && name.starts_with("overlay.")) throw Fail("Seer's own menu hooks stay on. Turning one off would break the in-game menu.");
+            if (!hooks::enable(name, on)) throw Fail("could not switch that hook");
             return json{ { "ok", true } };
         };
 

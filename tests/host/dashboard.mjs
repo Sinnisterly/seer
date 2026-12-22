@@ -136,6 +136,7 @@ for (let run = 0; run < 3; ++run) {
     await request("mem.write", {address: spot.address, type: "int64", value: raw("81985529216486897")});
     assert.equal((await request("mem.value", {address: spot.address})).int64, "81985529216486897");
     assert.match(await request("mem.write", {address: spot.address, type: "int64"}, false), /missing "value"/);
+    assert.match(await request("hooks.toggle", {name: "overlay.present", on: false}, false), /menu hooks stay on/);
     await request("scan.next", {mode: "increased"});
     assert.ok((await scanned()).some(r => r.address === spot.address && r.value === "81985529216486897"));
     const native = {engine: "native", type: "address", address: spot.address, value_type: "int64"};
