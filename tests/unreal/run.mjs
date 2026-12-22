@@ -79,6 +79,9 @@ async function check(version) {
     await test("templates are never the live object", async () => {
       assert.equal(await value("MoveComp", "MaxSpeed"), 600);
     });
+    await test("instance functions never run on a class default object", async () => {
+      await assert.rejects(g.ask("ref.call", { ref: { engine, class: "Turret", function: "Fire" }, args: [] }), /no live Turret/);
+    });
     await test("calls", async () => {
       const call = async (member, args) => (await g.ask("explorer.invoke", { engine, id: hero.id, member, args })).result;
       assert.equal(await call("SetHealth", [42.5, true, "heal"]), 60);

@@ -256,10 +256,10 @@ public:
     // {"class":"PlayerController","function":"SetPause","object":"optional name"}
     json call_ref(const json& ref, const json& args) override
     {
-        return call([&] { return find_object(ref.value("class", ""), ref.value("object", ""), true); }, ref.value("function", ""), args);
+        return call([&] { return find_object(ref.value("class", ""), ref.value("object", ""), true); }, ref.value("function", ""), args, true);
     }
 
-    json call(const std::function<uintptr_t()>& find, const std::string& name, const json& args)
+    json call(const std::function<uintptr_t()>& find, const std::string& name, const json& args, bool from_ref = false)
     {
         json result = "called";
         auto call = [&] {
@@ -278,6 +278,10 @@ public:
                     if (name_of(fn) == name) f = fn;
             }
             if (!f) throw std::runtime_error("no such function");
+            // A saved feature with no live object falls back to the class default object. Running an
+            // instance function there changes the class's defaults, or crashes with no world.
+            if (from_ref && name_of(o).starts_with("Default__") && !(function_flags(f) & 0x2000))
+                throw std::runtime_error("There is no live " + name_of(class_of(o)) + " right now, so " + name + " can not be called.");
             int32_t size = val_at<int32_t>(f + m_l.props_size, 0);
             if (size < 0 || size > 4096) throw std::runtime_error("this function's parameters look wrong");
             std::vector<uint8_t> params(size + 16, 0);
