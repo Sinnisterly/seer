@@ -127,6 +127,17 @@ for (let run = 0; run < 3; ++run) {
         await request("ref.call", {ref:{engine:"unity", ns:"Game", class:type, method:action}});
         assert.equal((await request("ref.read", {ref})).value, after, type + " was read from a replaced object");
       }
+      // A skipped method returns zero of its own type, and runs again once switched off.
+      for (const [method, real, skipped] of [["Float",7,0], ["Double",14,0], ["Long",30064771079,0], ["Two","7, 2","0, 0"],
+          ["Three","7, 2, 3","0, 0, 0"], ["Five","7, 2, 3, 4, 5","0, 0, 0, 0, 0"], ["Ref",9,0]]) {
+        const ref = {engine:"unity", ns:"Game", class:"Combat", method};
+        const skip = await request("features.add", {feature:{kind:"patch", target:ref, name:"Skip " + method, bytes:"C3"}});
+        for (const [on, expected] of [[true,skipped], [false,real], [true,skipped], [false,real]]) {
+          await request("features.toggle", {id:skip.id, on});
+          assert.equal((await request("ref.call", {ref}).catch(e => { throw Error(method + " " + on + " " + e.message); })).result, expected, method + (on ? " skipped" : " restored"));
+        }
+        await request("features.remove", {id:skip.id});
+      }
       for (const [route, expected] of [["Players[key:7]",83], ["Party[id:19]",49]]) {
         const instance = "static:Game.Roster::" + route;
         const hit = values.find(v => v.ref?.instance === instance && v.member === "health");

@@ -26,6 +26,7 @@ struct Type
 {
     int te = 0;
     Class* klass = nullptr;
+    bool byref = false;
 };
 
 struct Field
@@ -93,6 +94,24 @@ std::vector<void*> g_objects;  // every Unity object, for FindObjectsOfType
 int g_domain = 1;
 
 extern "C" void fake_code() {}
+
+// Real compiled methods, called through methodPointer the way IL2CPP calls them,
+// so that skipping one is checked against the compiler's calling convention.
+struct V2 { float x, y; };
+struct V3 { float x, y, z; };
+struct V5 { float a, b, c, d, e; };
+volatile int g_seed = 7;
+float ret_float(void*) { return (float)g_seed; }
+double ret_double(void*) { return g_seed * 2.0; }
+int64_t ret_long(void*) { return ((int64_t)g_seed << 32) + g_seed; }
+V2 ret_v2(void*) { return { (float)g_seed, 2 }; }
+V3 ret_v3(void*) { return { (float)g_seed, 2, 3 }; }
+V5 ret_v5(void*) { return { (float)g_seed, 2, 3, 4, 5 }; }
+int g_slot = 9;
+int* ret_ref(void*) { return &g_slot; }
+// Leaves a nonzero value in the float return register, so a skip must clear it.
+double poison_value() { return 99.1; }  // nonzero in its low 32 bits too
+double (*volatile g_poison)() = poison_value;
 
 Image* image(const char* name)
 {
@@ -514,6 +533,42 @@ void build()
         at<int>(boss, boss_hp->offset) = 450;
         return (void*)nullptr;
     }, true);
+    static Class* v2;
+    static Class* v3;
+    static Class* v5;
+    static Class* g_long;
+    static Class* g_double;
+    g_long = cls(core, "System", "Int64", g_object, 0x0A);
+    g_double = cls(core, "System", "Double", g_object, 0x0D);
+    g_long->size = g_double->size = H + 8;
+    g_long->valuetype = g_double->valuetype = true;
+    auto vector = [&](const char* name, int fields) {
+        auto* c = cls(game, "Game", name, g_object, 0x11);
+        c->valuetype = true;
+        const char* names[5] = { "a", "b", "c", "d", "e" };
+        for (int i = 0; i < fields; i++) field(c, names[i], g_float, 4);
+        return c;
+    };
+    v2 = vector("Two", 2);
+    v3 = vector("Three", 3);
+    v5 = vector("Five", 5);
+    auto combat = cls(game, "Game", "Combat", g_object);
+    auto compiled = [&](const char* name, Class* ret, void* code, std::function<void*(void*)> call) {
+        Method* m = method(combat, name, ret, {}, {}, true);
+        m->code = code;
+        m->impl = [m, call](void*, void**) { return call(m->code); };
+    };
+#define COMPILED(name, ret, type, fn) compiled(name, ret, (void*)&fn, [](void* code) { g_poison(); type v = ((type(*)(void*))code)(nullptr); return box(ret, &v, sizeof v); })
+    COMPILED("Float", g_float, float, ret_float);
+    COMPILED("Double", g_double, double, ret_double);
+    COMPILED("Long", g_long, int64_t, ret_long);
+    COMPILED("Two", v2, V2, ret_v2);
+    COMPILED("Three", v3, V3, ret_v3);
+    COMPILED("Five", v5, V5, ret_v5);
+#undef COMPILED
+    compiled("Ref", g_int, (void*)&ret_ref, [](void* code) { return box(g_int, ((int* (*)(void*))code)(nullptr), 4); });
+    static Type int_ref{ 0x08, g_int, true };
+    combat->methods.back()->ret = &int_ref;
     g_manager = alloc(p_manager);
     at<int>(g_manager, mf_day->offset) = 3;
     memcpy(gf_manager->sdata, &g_manager, P);
@@ -637,7 +692,7 @@ API void* il2cpp_type_get_object(void* t)
     at<void*>(o, H) = t;
     return o;
 }
-API bool il2cpp_type_is_byref(void*) { return false; }
+API bool il2cpp_type_is_byref(void* t) { return ((Type*)t)->byref; }
 API const char* il2cpp_method_get_name(void* m) { return ((Method*)m)->name; }
 API uint32_t il2cpp_method_get_param_count(void* m) { return (uint32_t)((Method*)m)->params.size(); }
 API void* il2cpp_method_get_param(void* m, uint32_t i) { return i < ((Method*)m)->params.size() ? ((Method*)m)->params[i] : nullptr; }

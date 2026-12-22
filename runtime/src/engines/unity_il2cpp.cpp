@@ -10,6 +10,7 @@
 // through core/main_thread. Plain field reads and writes go straight to memory.
 #include "core/unity_close.hpp"
 #include "core/main_thread.hpp"
+#include "engines/il2cpp_skip.hpp"
 #include "engines/common.hpp"
 #include "engines/factories.hpp"
 #include "self/self.hpp"
@@ -825,12 +826,52 @@ public:
         if (!code) return false;
         auto& patch = m_skips[code];
         if (!on) return !patch.applied() || patch.restore();
-        if (patch.applied()) return true;
-        int rt = 0;
-        guarded([&] { rt = m_api.type_get_type(m_api.method_get_return_type(m)); });
-        std::vector<uint8_t> bytes = rt == T_VOID ? std::vector<uint8_t>{ 0xC3 } : std::vector<uint8_t>{ 0x31, 0xC0, 0xC3 };  // ret / xor eax,eax; ret
+        if (patch.applied() || patch.address()) return patch.apply();  // built before: reuse its stub
+        std::vector<uint8_t> body;
+        if (!guarded([&] { body = skipped_return(m_api.method_get_return_type(m)); }).ok || body.empty()) return false;
+        // Without an unwind entry, the next method bounds how much may be overwritten.
+        const uintptr_t next = body.size() > 1 && !unwind_size(code) ? next_method(code) : 0;
+        auto bytes = skip_patch(code, body, method_room(code, next));
+        if (bytes.empty()) {
+            log::warn("Unity", "{} is too short to patch", ref.value("method", ""));
+            return false;
+        }
         patch = mem::Patch(code, bytes);
         return patch.apply();
+    }
+
+    // Code returning zero of type t. Empty when the type's size is unknown.
+    std::vector<uint8_t> skipped_return(void* t)
+    {
+        if (!t) return {};
+        if (m_api.type_is_byref && m_api.type_is_byref(t)) {
+            // A null ref return would crash the caller, so hand out zeros. Kept for as long as the game runs.
+            auto* zeros = new uint8_t[std::max<size_t>(16, value_size(t))]();
+            return skip_code(SkipReturn::Address, reinterpret_cast<uintptr_t>(zeros));
+        }
+        const int te = m_api.type_get_type(t);
+        if (te == T_VOID) return skip_code(SkipReturn::Nothing);
+        if (te == 0x0C || te == 0x0D) return skip_code(SkipReturn::Floating);
+        if (te == 0x0A || te == 0x0B) return skip_code(SkipReturn::Wide);
+        if (!kPrim.count(te) && value_type(t)) {
+            const size_t size = value_size(t);
+            return size ? skip_code(SkipReturn::Struct, size) : std::vector<uint8_t>{};
+        }
+        return skip_code(SkipReturn::Integer);
+    }
+
+    // The closest method above code, from a list of every method built on first use.
+    uintptr_t next_method(uintptr_t code)
+    {
+        if (m_code.empty()) {
+            for (void* img : m_images)
+                for (void* k : classes_of(img))
+                    for (void* m : methods_of(k))
+                        if (uintptr_t at = ptr_at((uintptr_t)m)) m_code.push_back(at);
+            std::sort(m_code.begin(), m_code.end());
+        }
+        auto it = std::upper_bound(m_code.begin(), m_code.end(), code);
+        return it == m_code.end() ? 0 : *it;
     }
 
 private:
@@ -841,6 +882,7 @@ private:
     std::recursive_mutex m_mutex;
     std::vector<void*> m_images;
     std::unordered_map<uintptr_t, mem::Patch> m_skips;
+    std::vector<uintptr_t> m_code;
     // field is the static the object came from, or null for one from Unity's object list.
     struct Cached { uintptr_t obj; void* field; };
     std::unordered_map<void*, Cached> m_inst_cache;
