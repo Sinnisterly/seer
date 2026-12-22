@@ -1,7 +1,7 @@
 // App shell: side rail, top bar with the game, unsaved-repairs banner, settings.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { EngineId, TargetList } from "./protocol";
-import { applyTheme, useEvent, useStore } from "./lib/store";
+import { applyTheme, useEvent, useLoad, useStore } from "./lib/store";
 import { Credits } from "./tabs/Credits";
 import { Discover } from "./tabs/Discover";
 import { Dumper } from "./tabs/Dumper";
@@ -106,7 +106,7 @@ function Screen({ icon, title, children }: { icon: string; title: string; childr
 }
 
 export function App() {
-  const { t, hello, conn, settings, setSettings, refreshHello } = useStore();
+  const { t, hello, conn, settings, setSettings, refreshAll } = useStore();
   const toast = useToast();
   const [tab, setTab] = useState<Tab>(fromHash);
   const [unsaved, setUnsaved] = useState(false);
@@ -146,7 +146,7 @@ export function App() {
     t.request<TargetList>("targets.list").then((r) => { setUnsaved(r.unsaved); setProblems(r.targets.filter((x) => x.status === "broken" || x.status === "pending").length); }).catch(() => {});
     t.request<{ features: unknown[] }>("features.list").then((r) => setFeatCount(r.features.length)).catch(() => {});
   }, [t]);
-  useEffect(() => { if (conn === "open") loadCounts(); }, [conn, loadCounts]);
+  useLoad(loadCounts, [loadCounts]);
   useEvent<{ unsaved: boolean }>("targets", (d) => { setUnsaved(d.unsaved); loadCounts(); });
   useEvent("features", loadCounts);
 
@@ -249,7 +249,7 @@ export function App() {
           <button className="btn ghost icon" aria-label="Settings" onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17} /></button>
         </Tip>
         <Tip content="Read everything again from the game">
-          <button className="btn ghost icon" aria-label="Refresh" onClick={() => { refreshHello().catch(() => {}); loadCounts(); }}><Icon name="refresh" size={16} /></button>
+          <button className="btn ghost icon" aria-label="Refresh" onClick={refreshAll}><Icon name="refresh" size={16} /></button>
         </Tip>
       </header>
       <main className="main">

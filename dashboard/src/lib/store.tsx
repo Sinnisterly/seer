@@ -10,6 +10,8 @@ interface Store {
   settings: Settings | null;
   setSettings: (patch: Partial<Settings>) => Promise<void>;
   refreshHello: () => Promise<void>;
+  rev: number;               // goes up on Refresh, so loaded pages read again
+  refreshAll: () => void;
 }
 
 const Ctx = createContext<Store | null>(null);
@@ -48,6 +50,7 @@ export function StoreProvider({ t, children }: { t: Transport; children: ReactNo
   const [hello, setHello] = useState<Hello | null>(null);
   const [conn, setConn] = useState<ConnState>("connecting");
   const [settings, setLocal] = useState<Settings | null>(null);
+  const [rev, setRev] = useState(0);
 
   const refreshHello = useCallback(async () => {
     const h = await t.request<Hello>("hello");
@@ -93,7 +96,9 @@ export function StoreProvider({ t, children }: { t: Transport; children: ReactNo
     }
   }, [t]);
 
-  return <Ctx.Provider value={{ t, hello, conn, settings, setSettings, refreshHello }}>{children}</Ctx.Provider>;
+  const refreshAll = useCallback(() => { setRev((r) => r + 1); refreshHello().catch(() => {}); }, [refreshHello]);
+
+  return <Ctx.Provider value={{ t, hello, conn, settings, setSettings, refreshHello, rev, refreshAll }}>{children}</Ctx.Provider>;
 }
 
 // Subscribes to a transport event for the life of the component.
@@ -127,14 +132,14 @@ export function usePoll(fn: (alive: () => boolean) => Promise<void> | void, ms: 
   }, [...deps, enabled, ms]);
 }
 
-// Runs fn when the socket is open: on mount, when deps change and again after a
-// reconnect. Whatever it loads must not replace something the user has not saved.
+// Runs fn when the socket is open: on mount, when deps change, after a
+// reconnect and on Refresh. Whatever it loads must not replace something the user has not saved.
 export function useLoad(fn: () => unknown, deps: unknown[]) {
-  const { conn } = useStore();
+  const { conn, rev } = useStore();
   useEffect(() => {
     if (conn === "open") fn();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conn, ...deps]);
+  }, [conn, rev, ...deps]);
 }
 
 // Runs a request and reloads it when deps change. Errors are kept, not thrown.
