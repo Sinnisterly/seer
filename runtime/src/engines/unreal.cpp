@@ -323,7 +323,7 @@ public:
         std::string f = util::lower(a.value("filter", ""));
         json out = json::array();
         for (uintptr_t o : all_objects()) {
-            if (name_of(class_of(o)) != "Class") continue;
+            if (!is_class(o)) continue;
             std::string n = name_of(o);
             if (!f.empty() && util::lower(n).find(f) == std::string::npos) continue;
             out.push_back({ { "id", obj_id(o) }, { "name", n }, { "ns", name_of(outer_of(o)) }, { "assembly", "" } });
@@ -600,11 +600,13 @@ public:
     // ---- user features ------------------------------------------------------
     // ref: {"engine":"unreal","class":"MyCharacter","property":"Health","object":"optional name"}
 
-    json discover(const json& args) override
+    json discover(const json&) override
     {
-        auto result = self::discover_generic(*this, args);
         std::lock_guard lock(m_mutex);
-        if (!ready() || !validated_properties) return result;
+        if (!ready()) return self::discover_rank({}, 0);
+        retry_properties();
+        auto result = discover_classes();
+        if (!validated_properties) return result;
         json items = json::array();
         std::unordered_set<std::string> roots;
         for (auto o : all_objects()) {
@@ -672,6 +674,146 @@ public:
             result["note"] = "Local player values were checked in the running game. Other suggestions are based on names.";
         }
         return result;
+    }
+
+    // Discover's candidates: what the game's own classes declare, Blueprints included.
+    // One pass over the object table, then one over each game class's members, so the
+    // cost grows with objects plus members. Nothing is called.
+    json discover_classes()
+    {
+        if (partial_lists()) build_index();
+        std::vector<uintptr_t> classes, instance_classes;
+        // The object find_object returns for each class name, so a row's ref leads back to it.
+        std::unordered_map<std::string, uintptr_t> first;
+        std::unordered_set<uintptr_t> counted;
+        for (auto o : all_objects()) {
+            if (is_class(o)) {
+                classes.push_back(o);
+                continue;
+            }
+            const auto cls = class_of(o);
+            if (!cls || counted.contains(cls) || name_of(o).starts_with("Default__") || is_template(o)) continue;
+            counted.insert(cls);
+            if (first.emplace(name_of(cls), o).second) instance_classes.push_back(cls);
+        }
+        // For each class, a live object of it or of a subclass. A player's wins.
+        std::unordered_map<uintptr_t, uintptr_t> live;
+        std::unordered_set<uintptr_t> players;
+        for (auto cls : instance_classes) {
+            const auto name = name_of(cls);
+            const auto lower = util::lower(name);
+            const bool player = lower.find("player") != std::string::npos || lower.find("hero") != std::string::npos;
+            Walk bases;
+            for (auto s = cls; bases.visit(s); s = super_of(s)) {
+                if (player && players.insert(s).second) live[s] = first[name];
+                else live.emplace(s, first[name]);
+            }
+        }
+
+        // Exact names: a game's own package may contain words like Online or Editor.
+        static const std::unordered_set<std::string> engine_packages{
+            "/Script/CoreUObject", "/Script/Engine", "/Script/UMG", "/Script/Slate", "/Script/SlateCore", "/Script/InputCore",
+            "/Script/AIModule", "/Script/NavigationSystem", "/Script/GameplayTags", "/Script/GameplayTasks", "/Script/MovieScene",
+            "/Script/MovieSceneTracks", "/Script/MovieSceneCapture", "/Script/LevelSequence", "/Script/CinematicCamera",
+            "/Script/Niagara", "/Script/Paper2D", "/Script/Landscape", "/Script/Foliage", "/Script/MediaAssets", "/Script/AudioMixer",
+            "/Script/AnimGraphRuntime", "/Script/ClothingSystemRuntime", "/Script/ProceduralMeshComponent", "/Script/CableComponent",
+            "/Script/HeadMountedDisplay", "/Script/MoviePlayer", "/Script/EngineSettings", "/Script/PacketHandler",
+            "/Script/OnlineSubsystem", "/Script/OnlineSubsystemUtils", "/Script/OnlineSubsystemSteam", "/Script/UnrealEd",
+            // UE3
+            "Core", "Engine", "GameFramework", "GFxUI", "IpDrv", "UnrealEd", "WinDrv", "OnlineSubsystemSteamworks" };
+        // The engine members games really keep their state in.
+        static const std::unordered_map<std::string, std::unordered_set<std::string>> engine_members{
+            { "CharacterMovementComponent", { "MaxWalkSpeed", "JumpZVelocity", "GravityScale", "MaxFlySpeed" } },
+            { "Character", { "JumpMaxCount" } },
+            { "Pawn", { "Health", "HealthMax", "GroundSpeed", "AirSpeed", "JumpZ" } },
+            { "WorldInfo", { "TimeDilation" } },
+            { "CheatManager", { "God", "Fly", "Ghost", "Walk", "Slomo" } } };
+        static const std::unordered_set<std::string> not_state{ "UserWidget", "Widget", "AnimInstance", "AnimNotify", "AnimNotifyState",
+            "SoundBase", "BlueprintFunctionLibrary", "DataAsset", "GFxMoviePlayer", "AnimNode", "SoundNode" };
+
+        std::vector<self::Candidate> list;
+        int scanned = 0;
+        for (auto c : classes) {
+            uintptr_t package = c;
+            for (int i = 0; i < 16 && outer_of(package); i++) package = outer_of(package);
+            const auto name = name_of(c);
+            const std::unordered_set<std::string>* only = nullptr;
+            if (engine_packages.contains(name_of(package))) {
+                auto it = engine_members.find(name);
+                if (it == engine_members.end()) continue;
+                only = &it->second;
+            }
+            bool skip = false, cheats = false;
+            Walk bases;
+            for (auto s = c; bases.visit(s); s = super_of(s)) {
+                const auto base = name_of(s);
+                skip = skip || not_state.contains(base);
+                cheats = cheats || base == "CheatManager";
+            }
+            if (skip) continue;
+            scanned++;
+            const auto found = live.find(c);
+            const uintptr_t object = found == live.end() ? 0 : found->second;
+            // A live object ranks higher. Camera, interface and effect classes rank lower.
+            const auto lower = util::lower(name);
+            int bonus = object ? 30 : 0, looks = 0;
+            for (auto* w : { "camera", "anim", "hud", "umg", "widget", "effect", "voice", "sound", "matinee", "debug" })
+                if (lower.find(w) != std::string::npos) looks = -30;
+            json extra = object ? json{ { "instance", obj_id(object) } } : json();
+            const auto id = obj_id(c);
+            for (auto& p : props_of(c, true)) {
+                if (only && !only->contains(p.name)) continue;
+                if (p.type != "BoolProperty" && (prim(p.type).empty() || prim(p.type) == "ptr")) continue;
+                list.push_back({ name, id, { { "name", p.name }, { "type", p.type }, { "offset", util::hex(p.offset) } }, false, extra, bonus + looks });
+            }
+            for (auto f : funcs_of(c, true)) {
+                const auto function = name_of(f);
+                if ((only && !only->contains(function)) || engine_callback(function)) continue;
+                json how = extra;
+                if (validated_properties && m_l.property_flags >= 0) {
+                    // A button can only pass nothing or one bool.
+                    std::vector<std::string> needs;
+                    for (auto& p : params_of(f))
+                        if (!(p.flags & 0x400)) needs.push_back(p.type);
+                    if (needs.size() > 1 || (needs.size() == 1 && needs[0] != "BoolProperty")) continue;
+                    if (!how.is_null()) how["argType"] = needs.empty() ? "" : "bool";
+                }
+                list.push_back({ name, id, { { "name", function } }, true, how, bonus, cheats });
+            }
+        }
+        json result = self::discover_rank(list, scanned);
+        result["note"] = "Found by name in the game's own classes. Rows with a value or a button have a live object right now.";
+
+        // Refs only for the rows that made the list.
+        for (auto& category : result["categories"])
+            for (auto& row : category["items"]) {
+                if (!row.contains("instance")) continue;
+                const uintptr_t object = obj_from_id(row.value("instance", ""));
+                row.erase("instance");
+                const auto cls = name_of(class_of(object)), member = row.value("member", "");
+                const bool method = row.value("action", false);
+                if (method && !row.contains("argType")) continue;
+                m_ref_cache[cls + "|"] = object;
+                json ref = { { "class", cls }, { method ? "function" : "property", member } };
+                if (!method) {
+                    auto [owner, prop] = resolve_ref(ref);
+                    if (owner != object || !prop || !editable(*prop)) continue;
+                    const auto value = read_prop(owner, *prop);
+                    if (!value.is_number() && !value.is_boolean()) continue;
+                    row["value"] = value;
+                }
+                row["ref"] = ref;
+                row["live"] = true;
+            }
+        return result;
+    }
+
+    // Blueprint and engine plumbing. Calling these from outside does nothing useful or breaks state.
+    static bool engine_callback(const std::string& n)
+    {
+        for (auto* prefix : { "ExecuteUbergraph", "K2_", "BndEvt", "InpActEvt_", "InpAxisEvt_", "OnRep_", "Receive", "UserConstructionScript" })
+            if (n.starts_with(prefix)) return true;
+        return n.ends_with("__DelegateSignature");
     }
 
     json ref_owner(const json& ref) override
@@ -1017,7 +1159,7 @@ private:
     uintptr_t find_class(const std::string& name)
     {
         for (uintptr_t o : all_objects())
-            if (name_of(class_of(o)) == "Class" && name_of(o) == name) return o;
+            if (is_class(o) && name_of(o) == name) return o;
         return 0;
     }
 
@@ -1353,17 +1495,17 @@ private:
         return t.empty() ? json("a " + p.type) : read_typed(at, t);
     }
 
-    std::vector<uintptr_t> funcs_of(uintptr_t cls)
+    std::vector<uintptr_t> funcs_of(uintptr_t cls, bool declaration = false)
     {
         std::vector<uintptr_t> out;
         std::unordered_set<std::string> visible;
         Walk bases, members;
-        for (uintptr_t s = cls; bases.visit(s) && out.size() < 2000; s = super_of(s))
+        for (uintptr_t s = cls; bases.visit(s) && out.size() < 2000; s = declaration ? 0 : super_of(s))
             for (uintptr_t f = ptr_at(s + m_l.children); members.visit(f) && out.size() < 2000; f = ptr_at(f + m_l.field_next))
                 if (name_of(class_of(f)) == "Function" && visible.insert(name_of(f)).second) out.push_back(f);
         // As in props_of: the ownership index also covers incomplete linked lists.
         Walk owners;
-        for (uintptr_t s = cls; owners.visit(s) && out.size() < 2000; s = super_of(s))
+        for (uintptr_t s = cls; owners.visit(s) && out.size() < 2000; s = declaration ? 0 : super_of(s))
             if (auto it = m_children.find(s); it != m_children.end())
                 for (uintptr_t f : it->second)
                     if (out.size() < 2000 && outer_of(f) == s && name_of(class_of(f)) == "Function" && visible.insert(name_of(f)).second) out.push_back(f);
@@ -1525,6 +1667,12 @@ private:
         }
         if (t.status == targets::Status::Pending) t.extra.erase("entry");
         targets::report(t);
+    }
+
+    bool is_class(uintptr_t o)
+    {
+        const auto kind = name_of(class_of(o));
+        return kind == "Class" || kind.ends_with("BlueprintGeneratedClass");
     }
 
     // Default subobjects and Blueprint component templates are not the running game's objects,

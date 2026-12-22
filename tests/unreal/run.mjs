@@ -97,6 +97,22 @@ async function check(version) {
       const found = await g.ask("discover", { engine });
       const local = found.categories.find((c) => c.id === "localPlayer");
       assert.ok(local?.items.some((i) => i.member.endsWith("PlayerController.Pawn.Health")), JSON.stringify(local));
+      const rows = found.categories.filter((c) => c !== local).flatMap((c) => c.items);
+      const names = rows.map((i) => `${i.owner}.${i.member}`);
+      const item = (name) => rows.find((i) => `${i.owner}.${i.member}` === name);
+      for (const name of ["HeroCharacter.HP", "HeroCharacter.MaxHP", "BP_Hero_C.Coins", "HeroCharacter.SetGodMode", "HeroCheatManager.ForceGetItem", "Pawn.Health"])
+        assert.ok(item(name), `${name} in ${names}`);
+      for (const bad of [/LifeSpan/, /HeroHealthBar/, /HeroAnimator/, /GiveGodItem/, /AddMoney/, /ExecuteUbergraph/, /Receive/])
+        assert.doesNotMatch(names.join(" "), bad);
+      assert.equal(new Set(names).size, names.length, `each member once: ${names}`);
+      const hp = item("HeroCharacter.HP");
+      assert.deepEqual([hp.live, hp.value, hp.ref.class], [true, 40, "BP_Hero_C"]);
+      assert.equal(item("HeroCharacter.SetGodMode").argType, "bool");
+      await g.ask("ref.write", { ref: { engine, ...hp.ref }, value: 77 });
+      assert.equal(await value("BP_Hero_C", "HP"), 77);
+      await g.ask("ref.call", { ref: { engine, ...item("HeroCheatManager.ForceGetItem").ref }, args: [] });
+      const classes = await g.ask("explorer.classes", { engine, filter: "BP_Hero" });
+      assert.deepEqual(classes.classes.map((c) => c.name), ["BP_Hero_C"]);
     });
     await test("dump", async () => {
       const r = await g.ask("dump.run", { parts: ["engine"] });

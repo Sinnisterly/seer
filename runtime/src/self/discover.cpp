@@ -155,7 +155,7 @@ json discover_rank(const std::vector<Candidate>& list, int scanned)
         int score;
     };
     std::map<std::string, std::vector<Item>> found;
-    for (auto& [cname, id, m, is_method, extra] : list) {
+    for (auto& [cname, id, m, is_method, extra, bonus, cheat] : list) {
         std::string lc = util::lower(cname);
         int owner_bonus = lc.find("player") != std::string::npos ? 30 : lc.find("character") != std::string::npos || lc.find("pawn") != std::string::npos ? 15 : 0;
         std::string name = m.value("name", "");
@@ -167,8 +167,16 @@ json discover_rank(const std::vector<Candidate>& list, int scanned)
             for (auto& w : ws)
                 for (auto& k : cat.words)
                     if (w == k) hit = true;
-            if (!hit) continue;
-            int score = 50 + owner_bonus - (int)ws.size() * 3;
+            const bool command = cheat && is_method && std::string(cat.id) == "cheats";
+            if (!hit && !command) continue;
+            int score = 50 + owner_bonus + bonus - (int)ws.size() * 3;
+            // Cheat manager commands named after something Discover looks for come first.
+            if (command)
+                for (auto& other : cats())
+                    if (std::any_of(ws.begin(), ws.end(), [&](auto& w) { return std::find(other.words.begin(), other.words.end(), w) != other.words.end(); })) {
+                        score += 15;
+                        break;
+                    }
             for (auto& w : ws)
                 if (w == "max" || w == "base" || w == "current") score += 5;
             found[cat.id].push_back({ { { "category", cat.id }, { "label", cname + "." + name }, { "owner", cname }, { "member", name },
