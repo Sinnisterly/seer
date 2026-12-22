@@ -63,7 +63,37 @@ std::vector<std::string> words_of(const std::string& name)
         cur += c;
     }
     flush();
+    // "NoClip" is one thing, not a clip of ammo.
+    for (size_t i = 0; i + 1 < out.size(); i++)
+        if (out[i] == "no" && out[i + 1] == "clip") out[i] = "noclip", out.erase(out.begin() + i + 1);
     return out;
+}
+
+bool has_word(const std::vector<std::string>& ws, std::initializer_list<const char*> any)
+{
+    return std::any_of(ws.begin(), ws.end(), [&](auto& w) { return std::any_of(any.begin(), any.end(), [&](const char* a) { return w == a; }); });
+}
+
+// A matched word that means something else here: LifeSpan, NearClipPlane, JumpExpCurve.
+bool lookalike(const std::string& word, const std::vector<std::string>& ws)
+{
+    if (word == "life") return has_word(ws, { "span", "time", "sec", "seconds" });
+    if (word == "clip") return has_word(ws, { "plane" });
+    if (word == "level") return has_word(ws, { "lod", "previous" });
+    if (word == "weight") return has_word(ws, { "blend", "pose", "animation", "anim" });
+    if (word == "speed") return has_word(ws, { "interp", "blend", "rotation", "camera", "anim", "animation" });
+    if (word == "exp") return has_word(ws, { "upper", "lower", "curve" });
+    return false;
+}
+
+// A getter or a debug printout does nothing worth a button.
+bool useless_action(const std::vector<std::string>& ws, const json& m)
+{
+    if (ws.size() < 2 || !m.value("params", json::array()).empty()) return false;
+    const std::string returns = m.value("type", "");
+    if (has_word({ ws[0] }, { "is", "has", "get", "in", "can", "should" }) && !returns.empty() && returns != "void") return true;
+    if (ws[0] == "display") return ws[1] == "debug";
+    return ws[0] == "debug" && has_word({ ws[1] }, { "draw", "log", "info", "print", "dump", "display", "break" });
 }
 
 bool numeric(const std::string& t)
@@ -160,13 +190,14 @@ json discover_rank(const std::vector<Candidate>& list, int scanned)
         int owner_bonus = lc.find("player") != std::string::npos ? 30 : lc.find("character") != std::string::npos || lc.find("pawn") != std::string::npos ? 15 : 0;
         std::string name = m.value("name", "");
         auto ws = words_of(name);
+        if (is_method && useless_action(ws, m)) continue;
         for (auto& cat : cats()) {
             if (is_method && !cat.actions) continue;
             if (!is_method && !numeric(m.value("type", ""))) continue;
             bool hit = false;
             for (auto& w : ws)
                 for (auto& k : cat.words)
-                    if (w == k) hit = true;
+                    if (w == k && !lookalike(k, ws)) hit = true;
             const bool command = cheat && is_method && std::string(cat.id) == "cheats";
             if (!hit && !command) continue;
             int score = 50 + owner_bonus + bonus - (int)ws.size() * 3;

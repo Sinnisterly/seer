@@ -769,16 +769,17 @@ public:
             for (auto f : funcs_of(c, true)) {
                 const auto function = name_of(f);
                 if ((only && !only->contains(function)) || engine_callback(function)) continue;
-                json how = extra;
+                json how = extra, member = { { "name", function } };
                 if (validated_properties && m_l.property_flags >= 0) {
                     // A button can only pass nothing or one bool.
                     std::vector<std::string> needs;
                     for (auto& p : params_of(f))
-                        if (!(p.flags & 0x400)) needs.push_back(p.type);
+                        if (p.flags & 0x400) member["type"] = param_type(p);
+                        else needs.push_back(p.type);
                     if (needs.size() > 1 || (needs.size() == 1 && needs[0] != "BoolProperty")) continue;
                     if (!how.is_null()) how["argType"] = needs.empty() ? "" : "bool";
                 }
-                list.push_back({ name, id, { { "name", function } }, true, how, bonus, cheats });
+                list.push_back({ name, id, member, true, how, bonus, cheats });
             }
         }
         json result = self::discover_rank(list, scanned);

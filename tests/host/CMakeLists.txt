@@ -92,6 +92,15 @@ if(NOT CMAKE_CROSSCOMPILING)
   add_test(NAME seer.unreal_sdk COMMAND seer_sdk_test)
 endif()
 
+add_executable(seer_discover_test discover.cpp ${PROJECT_SOURCE_DIR}/runtime/src/self/discover.cpp ${PROJECT_SOURCE_DIR}/runtime/src/core/util.cpp)
+target_include_directories(seer_discover_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src ${PROJECT_SOURCE_DIR}/runtime/include)
+target_link_libraries(seer_discover_test PRIVATE nlohmann_json::nlohmann_json)
+target_compile_features(seer_discover_test PRIVATE cxx_std_20)
+target_compile_definitions(seer_discover_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+if(NOT CMAKE_CROSSCOMPILING)
+  add_test(NAME seer.discover COMMAND seer_discover_test)
+endif()
+
 # Builds a separate project that includes Seer the documented way.
 if(NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD)
   set(_plat)
