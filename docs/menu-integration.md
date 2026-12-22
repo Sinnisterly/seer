@@ -76,7 +76,7 @@ Get them with `GetProcAddress(GetModuleHandleW(L"version.dll"), "Loathe_FeatureC
 
 ## Unity C# menus
 
-Copy `managed/LoatheFeatures.cs` and `managed/SelfFoundPage.cs` into your menu. They need no extra references.
+Copy `managed/LoatheFeatures.cs` and `managed/SelfFoundPage.cs` into your menu. They need no extra references. Both are GPL-3.0, so if you share a menu that includes them, you must offer its source under the GPL too.
 
 ```csharp
 void OnGUI()
