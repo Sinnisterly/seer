@@ -1,6 +1,6 @@
 // Export: the game's DLL with this menu and its features packed inside, for players.
 // The runtime builds the file at /export; this dialog explains it and saves it.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStore } from "../lib/store";
 import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
@@ -34,6 +34,7 @@ export function ExportDialog({ open, dirty, onSave, onClose }: { open: boolean; 
   const toast = useToast();
   const [info, setInfo] = useState<ExportInfo | null>(null);
   const [busy, setBusy] = useState(false);
+  const running = useRef(false);   // the button only turns off at the next render
 
   useEffect(() => {
     if (!open) return;
@@ -42,8 +43,9 @@ export function ExportDialog({ open, dirty, onSave, onClose }: { open: boolean; 
   }, [open, t, toast]);
 
   async function run() {
-    if (!info) return;
-    setBusy(true);   // before the save, so a second click cannot start another export
+    if (!info || running.current) return;
+    running.current = true;
+    setBusy(true);
     try {
       if (dirty && !(await onSave())) return;
       const picker = (window as unknown as { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
@@ -69,6 +71,7 @@ export function ExportDialog({ open, dirty, onSave, onClose }: { open: boolean; 
     } catch (e) {
       toast("error", "Could not export", e instanceof Error ? e.message : String(e));
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }
