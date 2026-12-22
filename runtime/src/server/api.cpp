@@ -430,7 +430,7 @@ std::map<std::string, Handler>& table()
         };
         h["menu.set"] = [](const json& a) { return self::menu_set(a.value("layout", json::object()), a.value("send", false)); };
         h["menu.status"] = [](const json&) { return json{ { "status", menu::status() }, { "hint", menu::hint() } }; };
-        h["menu.resolved"] = [](const json&) { return json{ { "menu", menu::resolved() }, { "revision", menu::revision() } }; };
+        h["menu.resolved"] = [](const json&) { return self::menu_now(); };
         h["menu.act"] = [](const json& a) {
             menu::act(a);
             return json{ { "ok", true } };

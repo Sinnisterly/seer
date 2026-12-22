@@ -3,6 +3,8 @@
 // main thread like Unity does, and writes the player's state to status.txt.
 // Usage: FakeUnity.exe <seconds> [startup delay in ms for unattended tests]
 #include <windows.h>
+#include <thread>
+#include <atomic>
 
 #include <cstdio>
 #include <cstdlib>
@@ -70,6 +72,41 @@ int main(int argc, char** argv)
     auto set = reinterpret_cast<int (*)(const char*, double)>(GetProcAddress(seer, "Loathe_SetFeatureValue"));
     const bool poll = testing && count && set && GetFileAttributesW(L"poll.flag") != INVALID_FILE_ATTRIBUTES;
     ULONGLONG nextPoll = 0, stall = 0;
+    // With render.flag present a second thread draws the menu as the overlay does in a game
+    // with a render thread: the main thread waits for it every frame.
+    auto revision = reinterpret_cast<uint64_t (*)()>(GetProcAddress(seer, "Loathe_MenuRevision"));
+    auto menu = reinterpret_cast<size_t (*)(char*, size_t)>(GetProcAddress(seer, "Loathe_MenuJson"));
+    auto act = reinterpret_cast<int (*)(const char*)>(GetProcAddress(seer, "Loathe_MenuAct"));
+    const bool draw = testing && revision && menu && act && GetFileAttributesW(L"render.flag") != INVALID_FILE_ATTRIBUTES;
+    const HANDLE go = CreateEventW(nullptr, FALSE, FALSE, nullptr), drawn = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    std::atomic<bool> quit{ false };
+    std::atomic<int> copies{ 0 };
+    std::atomic<double> shown{ 0 }, sent{ 0 };
+    ULONGLONG frame = 0;
+    std::thread render;
+    if (draw) render = std::thread([&] {
+        static char copy[65536];
+        uint64_t last = 0;
+        for (int n = 0;; n++) {
+            WaitForSingleObject(go, INFINITE);
+            if (quit) return;
+            if (const uint64_t rev = revision(); rev != last) {
+                last = rev;
+                menu(copy, sizeof copy);
+                copies++;
+                if (const char* item = std::strstr(copy, "\"id\":\"polled\""))
+                    if (const char* value = std::strstr(item, "\"value\":")) shown = atof(value + 8);
+            }
+            // Clicks for the first few seconds, so the copy has time to catch up at the end.
+            if (n % 10 == 0 && n < 300) {
+                char click[80];
+                sent = 100.0 + n;
+                snprintf(click, sizeof click, "{\"op\":\"value\",\"id\":\"polled\",\"value\":%d}", 100 + n);
+                act(click);
+            }
+            SetEvent(drawn);
+        }
+    });
     while (GetTickCount() < end) {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -95,16 +132,29 @@ int main(int argc, char** argv)
             nextPoll = GetTickCount64() + 100;
         }
         if (rebinding && rebind("rebind", "F6")) rebinding = false;
+        if (draw) {
+            const ULONGLONG before = GetTickCount64();
+            SetEvent(go);
+            WaitForSingleObject(drawn, INFINITE);
+            const ULONGLONG took = GetTickCount64() - before;
+            if (took > frame) frame = took;
+        }
         if (GetTickCount() >= next) {
             char buf[512];
             status(buf, sizeof buf);
             if (FILE* f = fopen("status.txt", "w")) {
                 fprintf(f, "%s stall %llu ", buf, stall);
+                if (draw) fprintf(f, "frame %llu copies %d shown %.0f sent %.0f ", frame, copies.load(), shown.load(), sent.load());
                 fclose(f);
             }
             next = GetTickCount() + 500;
         }
         Sleep(16);
+    }
+    if (render.joinable()) {
+        quit = true;
+        SetEvent(go);
+        render.join();
     }
     if (testing) {
         auto balanced = reinterpret_cast<int (*)()>(GetProcAddress(ga, "fake_balanced"));

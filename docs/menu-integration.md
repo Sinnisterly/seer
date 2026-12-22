@@ -32,24 +32,27 @@ If your mod brings its own ImGui, add `NO_OVERLAY` to `loathe_add_mod()` so the 
 
 ## Other native menus (C++)
 
+In a render hook, use this. It never waits for the game: `features::snapshot()` and the `features::set_` functions can, and calling them there can freeze a game that draws on its own thread.
+
 ```cpp
 #include <loathe/features.hpp>
+#include <loathe/menu.hpp>
 
 static uint64_t seen = 0;
 static std::vector<loathe::features::View> rows;
 
 void draw_self_found()
 {
-    if (loathe::features::revision() != seen) {
-        seen = loathe::features::revision();
-        rows = loathe::features::snapshot();
+    if (loathe::menu::revision() != seen) {
+        seen = loathe::menu::revision();
+        rows = loathe::features::latest();
     }
     for (auto& f : rows) {
         if (!f.available) { MyUi::Disabled(f.name, f.reason); continue; }
-        if (f.is_action) { if (MyUi::Button(f.name)) loathe::features::trigger(f.id); continue; }
+        if (f.is_action) { if (MyUi::Button(f.name)) loathe::menu::act({ { "op", "trigger" }, { "id", f.id } }); continue; }
         bool on = f.enabled;
-        if (MyUi::Toggle(f.name, &on)) loathe::features::set_enabled(f.id, on);
-        if (f.has_value && MyUi::Slider(f.name, &f.value, f.min, f.max)) loathe::features::set_value(f.id, f.value);
+        if (MyUi::Toggle(f.name, &on)) loathe::menu::act({ { "op", "enabled" }, { "id", f.id }, { "on", on } });
+        if (f.has_value && MyUi::Slider(f.name, &f.value, f.min, f.max)) loathe::menu::act({ { "op", "value" }, { "id", f.id }, { "value", f.value } });
     }
 }
 ```
@@ -115,7 +118,9 @@ static loathe::json menu;
 if (loathe::menu::revision() != seen) { seen = loathe::menu::revision(); menu = loathe::menu::resolved(); }
 // draw menu["tabs"][i]["items"]: type is feature, header, text or separator.
 // a feature item has id, text, enabled, available, reason, hasValue, value, min, max, isAction
-loathe::menu::act({ { "op", "enabled" }, { "id", id }, { "on", true } });   // or "value" / "trigger"
+loathe::menu::act({ { "op", "enabled" }, { "id", id }, { "on", true } });   // or "value" / "trigger" / "hotkey"
 ```
+
+`resolved()` is a copy made a moment after each change, and `act()` is queued, so both are safe to call while drawing.
 
 From C or C#, use `Loathe_MenuClaim`, `Loathe_MenuRevision`, `Loathe_MenuJson` and `Loathe_MenuAct` from `c_api.h`. The dashboard then shows "Inside My menu" as the renderer.

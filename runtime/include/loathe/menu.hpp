@@ -15,13 +15,15 @@
 namespace loathe::menu {
 
 json layout();                  // the saved layout
+// resolved(), revision() and act() never wait for the game, so a thread that draws can
+// call them. resolved() is a copy made a moment after each change.
 json resolved();                // layout with live feature state filled in: what renderers draw
-uint64_t revision();            // changes whenever resolved() would change
+uint64_t revision();            // changes whenever resolved() does
 bool visible();
 void set_visible(bool on);
 // Your mod draws the menu itself, inside its own window. Stops the standalone window.
 void claim(const std::string& menu_name);
-// A click from any renderer: {op:"trigger"|"enabled"|"value", id, on?, value?}
+// A click from any renderer: {op:"trigger"|"enabled"|"value"|"hotkey", id, on?, value?, hotkey?}
 void act(const json& action);
 json status();
 // Who draws right now: "unity", "imgui", "in-tab" or "none".

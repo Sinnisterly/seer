@@ -79,6 +79,9 @@ if(WIN32 AND NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD AND LOATHE_ANY_G
       add_test(NAME seer.bindings COMMAND "${SEER_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/bindings.mjs"
         "$<TARGET_FILE:loathe_test_fake_unity>" "$<TARGET_FILE:loathe_test_fake_ga>" "$<TARGET_FILE:seer>")
       set_tests_properties(seer.bindings PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+      add_test(NAME seer.render_thread COMMAND "${SEER_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/render.mjs"
+        "$<TARGET_FILE:loathe_test_fake_unity>" "$<TARGET_FILE:loathe_test_fake_ga>" "$<TARGET_FILE:seer>")
+      set_tests_properties(seer.render_thread PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     endif()
   endif()
 endif()

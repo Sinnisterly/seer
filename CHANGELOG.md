@@ -15,6 +15,7 @@ New:
 
 Menu and dashboard fixes:
 
+- Changing a feature while the in-game menu is open no longer freezes games that draw on their own render thread, such as Valheim. `menu::resolved()` and the Self-found tab header no longer wait for the game.
 - Pressing Enter in a value box sends only what you typed.
 - Editing a clamp feature changes the limits it uses.
 - The dashboard says when it has lost the game and refuses edits until it is back. It used to look as if they had worked.

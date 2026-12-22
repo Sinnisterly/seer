@@ -55,6 +55,8 @@ void overlay_early();
 void register_overlay(const OverlayApi* api);
 // Saves a layout from the Menu Builder. send turns it on and shows it in game.
 json menu_set(const json& layout, bool send);
+// {menu, revision} built on the spot. It waits for the features: never call it while drawing.
+json menu_now();
 
 // ---- search and discover for engines without their own (discover.cpp) ----
 json search_generic(Engine& e, const json& args);
