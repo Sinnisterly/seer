@@ -11,7 +11,7 @@ The dashboard can read and write game memory and call functions, so the server i
 - **Slow clients.** Messages to a dashboard are queued and sent on their own thread, so a tab that stops reading does not stall the game. While it is behind, it keeps the last 2000 log lines and the newest of each other update. It is dropped only after it takes nothing for five minutes.
 - **Crash safety.** Memory reads and writes check page access first. Calls and writes run under exception guards, so a bad address returns an error and the game keeps running. A bad request never takes down the server thread.
 - **Input checks.** Feature definitions, pins and settings are validated. Unknown sections, bad patch bytes and non-numeric values are rejected.
-- **Auto stop.** The server stops when the game exits or crashes, and after 10 minutes with no activity.
+- **Auto stop.** The server stops when the game exits or crashes, and after 10 minutes with no activity. Changing watch values count as activity only while a dashboard is connected.
 
 Known limits:
 

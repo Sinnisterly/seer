@@ -569,3 +569,11 @@ int port() { return g_running ? g_port : 0; }
 void touch() { g_last_activity = GetTickCount64(); }
 
 }
+
+bool loathe::detail::dashboard_connected()
+{
+    std::lock_guard lock(dashboard::g_mutex);
+    for (auto& [_, c] : dashboard::g_clients)
+        if (c->ws) return true;
+    return false;
+}

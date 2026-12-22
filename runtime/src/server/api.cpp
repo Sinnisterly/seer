@@ -228,7 +228,7 @@ void watch_loop()
         }
         if (!values.empty()) {
             detail::emit("watch", { { "t", GetTickCount64() }, { "values", values } });
-            if (moved) dashboard::touch();  // live game data counts as activity
+            if (moved && detail::dashboard_connected()) dashboard::touch();  // live data someone can see counts as activity
         }
         for (int i = 0; i < 5 && g_wrun; i++) Sleep(50);
     }

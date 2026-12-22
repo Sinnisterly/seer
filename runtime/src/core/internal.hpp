@@ -48,5 +48,6 @@ void attach(void* self);
 void detach(bool process_exit);
 void unity_window_destroyed();
 bool shutting_down();
+bool dashboard_connected();  // at least one dashboard socket is open
 
 }

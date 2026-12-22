@@ -241,7 +241,7 @@ for (let run = 0; run < 3; ++run) {
 
 // Server robustness. Each case gets its own host, so a stalled client cannot disturb the checks above.
 async function withHost(body) {
-  const child = spawn(join(dir, basename(host)), ["150", "600", "--test-pipe"], {cwd: dir, windowsHide: true});
+  const child = spawn(join(dir, basename(host)), ["240", "600", "--test-pipe"], {cwd: dir, windowsHide: true});
   const exited = once(child, "exit");
   let session;
   try {
@@ -344,4 +344,19 @@ await withHost(async ({request}) => {
   const depth = 400000;
   await request("mem.resolve", {expr: "[".repeat(depth) + "1" + "]".repeat(depth)}, false);
   await request("ping");
+});
+
+// Live watch values keep the server up only while a dashboard is there to see them.
+writeFileSync(join(dir, "seer.ini"), "idle_minutes=1\r\n");
+await withHost(async ({request, socket, url}) => {
+  const current = new URL(url);
+  await request("watches.add", {expr: "0x7FFE0008", type: "uint32"});
+  await sleep(70000);
+  await request("ping");
+  socket.close();
+  await sleep(70000);
+  // Another program may have taken the port since, so only our key counts.
+  const alive = await fetch(current.origin + "/health" + current.search, {signal: AbortSignal.timeout(3000)})
+    .then(response => response.json()).then(body => body.ok, () => false);
+  assert.ok(!alive, "The server never idled out after the dashboard closed");
 });
