@@ -75,6 +75,8 @@ Statuses: `ok`, `healed`, `pending`, `broken`. A broken target returns `0` from 
 
 `chain` follows pointers: `[[base]+0x8]+0x10`. The last offset is added, not followed.
 
+A raw `rva` is not checked after a game update: it stays `ok` as long as the address can be read, even if something else is there now. Use a target with anchors, or `from` a target, for anything that moves between builds.
+
 ## structs
 
 ```jsonc
