@@ -112,6 +112,7 @@ async function check(version) {
       for (const bad of [/LifeSpan/, /HeroHealthBar/, /HeroAnimator/, /GiveGodItem/, /AddMoney/, /ExecuteUbergraph/, /Receive/])
         assert.doesNotMatch(names.join(" "), bad);
       assert.equal(new Set(names).size, names.length, `each member once: ${names}`);
+      assert.equal(found.categories.find((c) => c.id === "health").items[0].member, "Health", "the engine's own health comes first");
       const hp = item("HeroCharacter.HP");
       assert.deepEqual([hp.live, hp.value, hp.ref.class], [true, 40, "BP_Hero_C"]);
       assert.equal(item("HeroCharacter.SetGodMode").argType, "bool");

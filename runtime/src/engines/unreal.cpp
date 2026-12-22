@@ -726,9 +726,9 @@ public:
             "Core", "Engine", "GameFramework", "GFxUI", "IpDrv", "UnrealEd", "WinDrv", "OnlineSubsystemSteamworks" };
         // The engine members games really keep their state in.
         static const std::unordered_map<std::string, std::unordered_set<std::string>> engine_members{
-            { "CharacterMovementComponent", { "MaxWalkSpeed", "JumpZVelocity", "GravityScale", "MaxFlySpeed" } },
-            { "Character", { "JumpMaxCount" } },
-            { "Pawn", { "Health", "HealthMax", "GroundSpeed", "AirSpeed", "JumpZ" } },
+            { "CharacterMovementComponent", { "MaxWalkSpeed", "MaxAcceleration", "JumpZVelocity", "GravityScale", "MaxFlySpeed", "MaxSwimSpeed", "bCheatFlying" } },
+            { "Character", { "JumpMaxCount", "JumpMaxHoldTime" } },
+            { "Pawn", { "Health", "HealthMax", "GroundSpeed", "AirSpeed", "JumpZ", "MaxJumpHeight" } },
             { "WorldInfo", { "TimeDilation" } },
             { "CheatManager", { "God", "Fly", "Ghost", "Walk", "Slomo" } } };
         static const std::unordered_set<std::string> not_state{ "UserWidget", "Widget", "AnimInstance", "AnimNotify", "AnimNotifyState",
@@ -746,12 +746,13 @@ public:
                 if (it == engine_members.end()) continue;
                 only = &it->second;
             }
-            bool skip = false, cheats = false;
+            bool skip = false, cheats = false, pawn = false;
             Walk bases;
             for (auto s = c; bases.visit(s); s = super_of(s)) {
                 const auto base = name_of(s);
                 skip = skip || not_state.contains(base);
                 cheats = cheats || base == "CheatManager";
+                pawn = pawn || base == "Pawn";
             }
             if (skip) continue;
             scanned++;
@@ -759,7 +760,9 @@ public:
             const uintptr_t object = found == live.end() ? 0 : found->second;
             // A live object ranks higher. Camera, interface and effect classes rank lower.
             const auto lower = util::lower(name);
-            int bonus = object ? 30 : 0, looks = 0;
+            // The listed engine members are the ones games really read, so they come first.
+            // So do pawns, where games keep health and movement.
+            int bonus = (object ? 30 : 0) + (only ? 40 : 0) + (pawn ? 20 : 0), looks = 0;
             for (auto* w : { "camera", "anim", "hud", "umg", "widget", "effect", "voice", "sound", "matinee", "debug" })
                 if (lower.find(w) != std::string::npos) looks = -30;
             json extra = object ? json{ { "instance", obj_id(object) } } : json();
