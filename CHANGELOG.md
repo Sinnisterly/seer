@@ -15,6 +15,7 @@ New:
 Menu and dashboard fixes:
 
 - A long menu title or name with accented or non-Latin characters no longer stops the layout from saving.
+- A wrong value in `mod_menu.json` is skipped and logged. It no longer stops features and the dashboard from starting.
 
 Things that work differently now:
 

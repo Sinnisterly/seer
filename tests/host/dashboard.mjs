@@ -646,6 +646,16 @@ await session(async request => {
 
 const menuFile = join(dir, "mod_menu.json");
 
+// One wrong-typed value in the menu file is skipped on its own, and everything still starts.
+const oddTypes = JSON.stringify({version:1, width:1e300, title:7, tabs:[
+  {name:5, items:[{type:7}, {type:"header", text:"Kept"}]}]});
+writeFileSync(menuFile, oddTypes);
+await session(async request => {
+  const {layout} = await request("menu.get");
+  assert.deepEqual(layout.tabs, [{name:"Tab", items:[{type:"header", text:"Kept"}]}]);
+  assert.equal(layout.width, 900);
+});
+
 await session(async request => {
   // Long text is cut between characters, so the layout still saves.
   const long = n => "a".repeat(n - 1) + "\u00e9";
