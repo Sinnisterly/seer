@@ -17,6 +17,7 @@ Menu and dashboard fixes:
 - A long menu title or name with accented or non-Latin characters no longer stops the layout from saving.
 - A wrong value in `mod_menu.json` is skipped and logged. It no longer stops features and the dashboard from starting.
 - When Seer has to clean up `mod_menu.json`, it keeps your original as a `.broken` copy, and it keeps a `.bak` of the last good menu.
+- New features with long names get shorter ids, so the C API can find them. Ids already in your files stay the same.
 
 Things that work differently now:
 

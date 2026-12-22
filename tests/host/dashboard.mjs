@@ -676,7 +676,16 @@ await session(async request => {
   assert.equal(layout.tabs[0].items[0].text, "a".repeat(199));
 });
 
-rmSync(menuFile, {force: true});
+await session(async request => {
+  // Ids made from long names fit LoatheFeature.id, which is char[64], and stay unique.
+  const name = "a".repeat(80);
+  for (let i = 0; i < 2; i++) await request("features.add", {feature:{name, kind:"freeze", value:5, target:gold}});
+  const ids = (await request("features.list")).defs.filter(f => f.name === name).map(f => f.id);
+  assert.equal(new Set(ids).size, 2);
+  assert.ok(ids.every(id => id.length < 64), "Ids are too long: " + ids);
+  for (const id of ids) await request("features.remove", {id});
+});
+rmSync(menuFile);
 
 // The game's own thread can use the feature API while the features are working, including
 // from inside a method that a feature is calling.

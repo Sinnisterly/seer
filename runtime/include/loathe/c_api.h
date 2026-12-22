@@ -7,6 +7,7 @@
 
 #include "config.hpp"
 
+/* The layout is fixed: compiled callers pass this struct, so new fields need a new function. */
 typedef struct LoatheFeature
 {
     char id[64];
