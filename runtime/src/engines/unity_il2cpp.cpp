@@ -1491,6 +1491,7 @@ private:
 
     bool write_field(const Field& f, uintptr_t o, const json& v)
     {
+        if (f.flags & FIELD_LITERAL) return false;  // a constant has no storage of its own
         std::vector<uint8_t> buf;
         void* ref = nullptr;
         convert(f.type, v, buf, ref);

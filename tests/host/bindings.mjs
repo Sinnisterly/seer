@@ -98,6 +98,11 @@ try {
     await refused("features.toggle", {id: drain.id, on: true});
     assert.match(log(), /Skip drain: .*generic class/);
 
+    // Constants are never written.
+    const red = {engine: "unity", ns: "", class: "Team", instance: "static", field: "Red"};
+    await refused("ref.write", {ref: red, value: 1});
+    assert.equal((await request("ref.read", {ref: red})).value, "Red");
+
     await request("targets.approve", {name: "Player.Health", index: 0, rva: ""});
     await request("features.toggle", {id: freeze.id, on: true});
     for (let i = 0; i < 40 && await value("health") !== 55; i++) await new Promise(r => setTimeout(r, 50));
