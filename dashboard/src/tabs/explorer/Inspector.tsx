@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { EngineId, Inspection, Json, Member } from "../../protocol";
 import { usePoll, useStore } from "../../lib/store";
 import { pickMember, type Picked } from "../../lib/refs";
+import { parseFor } from "../../lib/num";
 import { Icon } from "../../ui/Icon";
 import { Empty, IconBtn, Switch } from "../../ui/controls";
 import { Tip } from "../../ui/Tooltip";
@@ -14,17 +15,6 @@ function show(v: Json): string {
   if (typeof v === "number") return Number.isInteger(v) ? String(v) : String(Math.round(v * 10000) / 10000);
   if (typeof v === "string") return v;
   return JSON.stringify(v);
-}
-
-function parseFor(type: string, text: string): Json {
-  const t = type.toLowerCase();
-  if (/bool/.test(t)) return text === "true" || text === "1";
-  if (/(int|single|float|double|byte|short|long|property$)/.test(t) && !/str/.test(t)) {
-    const n = Number(text);
-    if (!Number.isFinite(n)) throw new Error("that is not a number");
-    return n;
-  }
-  return text;
 }
 
 function ValueCell({ m, onSave }: { m: Member; onSave: (v: Json) => Promise<void> }) {

@@ -104,6 +104,10 @@ class Regression
             throw new Exception("Stale write reached a replacement player");
         r["_seerOwner"] = Refs.Owner(r);
         if (!Refs.Write(r, 55) || DotnetGame.World.LocalPlayer.Health != 55) throw new Exception("Rebind failed");
+        // A null value (what the dashboard's NaN turns into) must not become 0.
+        try { Refs.Write(r, null); throw new Exception("Null was written as a number"); }
+        catch (ArgumentException) { }
+        if (DotnetGame.World.LocalPlayer.Health != 55) throw new Exception("Null changed the value");
         typeof(Pump).GetField("installed", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, true);
         Pump.Tick();
         int count = 0;

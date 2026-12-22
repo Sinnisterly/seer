@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { Json, ScanMode, ScanResults, ScanRow, ScanStatus, ScanType } from "../protocol";
 import { useEvent, useStore } from "../lib/store";
 import type { Picked } from "../lib/refs";
+import { parseNumber } from "../lib/num";
 import { Icon } from "../ui/Icon";
 import { CopyButton, Empty, IconBtn } from "../ui/controls";
 import { Term } from "../ui/Term";
@@ -82,12 +83,11 @@ export function Scanner() {
   const busy = !!status?.busy;
   const needValue = !started || mode === "exact";
   const num = value.trim() === "" ? NaN : Number(value);
-  const canGo = !busy && (!needValue || !Number.isNaN(num));
+  const canGo = !busy && (!needValue || Number.isFinite(num));
 
   const write = async (r: ScanRow) => {
-    const v = Number(edit[r.address]);
-    if (Number.isNaN(v)) return;
     try {
+      const v = parseNumber(edit[r.address] ?? "");
       await t.request("mem.write", { address: r.address, type: res?.type ?? type, value: v });
       setEdit((e) => { const n = { ...e }; delete n[r.address]; return n; });
       loadResults();

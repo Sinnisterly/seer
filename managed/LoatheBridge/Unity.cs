@@ -244,7 +244,11 @@ namespace Loathe.Bridge
         public static object Convert(object v, Type t)
         {
             if (t == typeof(string)) return v == null ? null : System.Convert.ToString(v, CultureInfo.InvariantCulture);
-            if (v == null) return t.IsValueType ? Activator.CreateInstance(t) : null;
+            if (v == null)
+            {
+                if (t.IsValueType && Nullable.GetUnderlyingType(t) == null) throw new ArgumentException("a " + t.Name + " needs a value");
+                return null;
+            }
             if (t == typeof(bool))
             {
                 if (v is bool) return v;

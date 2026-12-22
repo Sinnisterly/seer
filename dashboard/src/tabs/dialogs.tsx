@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { FeatureDef, FeatureKind, Json } from "../protocol";
 import { useStore } from "../lib/store";
 import { refFromExpr, type Picked } from "../lib/refs";
+import { parseNumber } from "../lib/num";
 import { Dialog } from "../ui/Dialog";
 import { HotkeyInput } from "../ui/controls";
 import { Icon } from "../ui/Icon";
@@ -66,7 +67,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
       ? k.method || (k.value === "toggle" && boolArg) || (k.value === "patch" && native)
       : !k.method && (k.value !== "patch" || native));
   const isBool = valueType === "bool";
-  const num = (x: string) => (isBool ? Number(x) !== 0 : Number(x));
+  const num = (x: string) => (isBool ? Number(x) !== 0 : parseNumber(x));
   const hasValue = ["freeze", "set", "scale", "clamp"].includes(kind);
 
   // Writes the value (or calls the method) once, so the user sees it work before saving.
@@ -94,10 +95,14 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
   async function save() {
     if (!picked) return;
     const def: FeatureDef = { name: name.trim(), group: group.trim(), kind, value_type: valueType, hotkey, target: picked.ref };
-    if (hasValue) Object.assign(def, { value: Number(value), min: Number(min), max: Number(max), step: valueType.includes("int") ? 1 : kind === "scale" ? 0.1 : 0.5 });
-    if (kind === "clamp") Object.assign(def, { clamp_min: Number(min), clamp_max: Number(max) });
+    try {
+      if (hasValue) Object.assign(def, { value: parseNumber(value), min: parseNumber(min), max: parseNumber(max), step: valueType.includes("int") ? 1 : kind === "scale" ? 0.1 : 0.5 });
+      if (kind === "clamp") Object.assign(def, { clamp_min: parseNumber(min), clamp_max: parseNumber(max) });
+      if (kind === "toggle" && !isMethod) Object.assign(def, { on_value: Number(num(onValue)), off_value: Number(num(offValue)), hold });
+    } catch (e) {
+      return toast("warn", "Check the values", e instanceof Error ? e.message : String(e));
+    }
     if (kind === "patch") def.bytes = bytes.trim();
-    if (kind === "toggle" && !isMethod) Object.assign(def, { on_value: Number(isBool ? Number(onValue) !== 0 : onValue), off_value: Number(isBool ? Number(offValue) !== 0 : offValue), hold });
     if (!def.name) return toast("warn", "Give the feature a name");
     setBusy(true);
     try {

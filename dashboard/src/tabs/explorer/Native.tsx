@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { ChainStep, Json } from "../../protocol";
 import { usePoll, useStore } from "../../lib/store";
 import { refFromExpr, type Picked } from "../../lib/refs";
+import { parseNumber } from "../../lib/num";
 import { Icon } from "../../ui/Icon";
 import { CopyButton, Empty, IconBtn, Seg } from "../../ui/controls";
 import { Tip } from "../../ui/Tooltip";
@@ -113,7 +114,7 @@ function MemoryTool({ expr, setExpr, onFeature, onPin, onWatch }: ToolProps) {
                 <input className="input sm mono grow" value={wVal} onChange={(e) => setWVal(e.target.value)} placeholder={wType === "bytes" ? "90 90 90" : "value"} aria-label="New value" />
                 <button className="btn sm" onClick={async () => {
                   try {
-                    const value: Json = wType === "bytes" || wType === "ptr" ? wVal : wType === "bool" ? wVal === "true" || wVal === "1" : Number(wVal);
+                    const value: Json = wType === "bytes" || wType === "ptr" ? wVal : wType === "bool" ? wVal === "true" || wVal === "1" : parseNumber(wVal);
                     await t.request("mem.write", { address: selAddr, type: wType, value });
                     toast("success", `Wrote ${wVal}`, selAddr);
                     load();
@@ -282,7 +283,7 @@ function StructTool({ expr }: ToolProps) {
                   <input className="val-edit" defaultValue={String(r.value)} key={String(r.value)} aria-label={`${r.name} value`} onKeyDown={async (e) => {
                     if (e.key !== "Enter") return;
                     const text = (e.target as HTMLInputElement).value;
-                    try { await t.request("mem.write", { address: r.address, type: r.type, value: r.type === "ptr" ? text : r.type === "bool" ? text === "true" : Number(text) }); }
+                    try { await t.request("mem.write", { address: r.address, type: r.type, value: r.type === "ptr" ? text : r.type === "bool" ? text === "true" : parseNumber(text) }); }
                     catch (err) { fail("Write failed", err); }
                   }} />
                 </td>

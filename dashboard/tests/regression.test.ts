@@ -71,3 +71,14 @@ test("Explorer preserves the selected list slot for features and pins", () => {
   assert.equal(picked?.ref.instance, instance);
   assert.equal(picked?.pin?.entry.instance, instance);
 });
+
+import { parseFor } from "../src/lib/num";
+
+test("blank and non-finite input never becomes a number", () => {
+  for (const type of ["Int32", "Single", "float"])
+    for (const text of ["", "  ", "1,5", "abc", "Infinity", "NaN"])
+      assert.throws(() => parseFor(type, text), /number/, `${type} ${JSON.stringify(text)}`);
+  assert.equal(parseFor("Int32", " 25 "), 25);
+  assert.equal(parseFor("Single", "-1.5"), -1.5);
+  assert.equal(parseFor("String", ""), "");
+});
