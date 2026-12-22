@@ -138,7 +138,7 @@ JsonLoad load_json(const fs::path& path)
     if (text) {
         std::string err;
         auto doc = parse_relaxed(*text, &err);
-        if (doc && (doc->is_object() || doc->is_array())) {
+        if (doc && doc->is_object()) {
             r.doc = std::move(*doc);
             r.from = JsonLoad::From::File;
             keep_backup(path);

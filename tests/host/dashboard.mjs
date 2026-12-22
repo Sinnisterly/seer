@@ -407,3 +407,14 @@ await session(async request => {
   assert.ok(readdirSync(dir).some(n => n.startsWith("mod_offsets.broken.") && readFileSync(join(dir, n), "utf8") === damagedOffsets));
 });
 rmSync(join(dir, "mod_offsets.json"));
+
+// A list where an object belongs is a broken file: keep it, and keep the good backup.
+const backup = JSON.stringify({version:1, features:[{name:"Kept", kind:"freeze", target:gold, value:5}]});
+const listOnly = JSON.stringify([{name:"Lost", kind:"freeze", target:gold, value:6}]);
+writeFileSync(featureFile + ".bak", backup);
+writeFileSync(featureFile, listOnly);
+await session(async request => {
+  assert.deepEqual(await featureNames(request), ["Kept"]);
+  assert.equal(readFileSync(featureFile + ".bak", "utf8"), backup);
+  assert.ok(readdirSync(dir).some(n => n.startsWith("mod_features.broken.") && readFileSync(join(dir, n), "utf8") === listOnly));
+});
