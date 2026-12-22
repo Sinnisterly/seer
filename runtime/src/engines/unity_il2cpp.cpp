@@ -1436,7 +1436,7 @@ private:
         bool vt = value_type(f.type);
         if (f.is_static) {
             if (!m_api.field_static_set_value) return false;
-            void* src = vt ? (void*)buf.data() : (void*)&ref;
+            void* src = vt ? (void*)buf.data() : ref;  // a reference is passed as is, not by address
             return guarded([&] { m_api.field_static_set_value(f.f, src); }).ok;
         }
         if (!o) return false;

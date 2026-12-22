@@ -127,6 +127,9 @@ for (let run = 0; run < 3; ++run) {
         await request("ref.call", {ref:{engine:"unity", ns:"Game", class:type, method:action}});
         assert.equal((await request("ref.read", {ref})).value, after, type + " was read from a replaced object");
       }
+      // A static reference field must receive the object itself.
+      const title = {engine:"unity", ns:"Game", class:"Run", field:"title"};
+      assert.equal((await request("ref.write", {ref:title, value:"Second run"})).value, "Second run");
       // A skipped method returns zero of its own type, and runs again once switched off.
       for (const [method, real, skipped] of [["Float",7,0], ["Double",14,0], ["Long",30064771079,0], ["Two","7, 2","0, 0"],
           ["Three","7, 2, 3","0, 0, 0"], ["Five","7, 2, 3, 4, 5","0, 0, 0, 0, 0"], ["Ref",9,0]]) {

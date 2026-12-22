@@ -514,6 +514,7 @@ void build()
     p_run = cls(game, "Game", "Run", g_object);
     run_current = field(p_run, "Current", p_run, P, 0x10 | 6);
     run_turns = field(p_run, "turns", g_int, 4);
+    field(p_run, "title", g_string, P, 0x10 | 6);
     auto new_run = [](int turns) {
         void* run = alloc(p_run);
         at<int>(run, run_turns->offset) = turns;
@@ -673,7 +674,12 @@ API size_t il2cpp_field_get_offset(void* f) { return ((Field*)f)->offset; }
 API void* il2cpp_field_get_type(void* f) { return ((Field*)f)->type; }
 API int il2cpp_field_get_flags(void* f) { return ((Field*)f)->flags; }
 API void il2cpp_field_static_get_value(void* f, void* out) { memcpy(out, ((Field*)f)->sdata, value_size(((Field*)f)->type)); }
-API void il2cpp_field_static_set_value(void* f, void* in) { memcpy(((Field*)f)->sdata, in, value_size(((Field*)f)->type)); }
+// Like libil2cpp, a value type is read from in, and a reference type is in itself.
+API void il2cpp_field_static_set_value(void* f, void* in)
+{
+    auto* field = (Field*)f;
+    memcpy(field->sdata, field->type->klass->valuetype ? in : &in, value_size(field->type));
+}
 API const char* il2cpp_property_get_name(void* p) { return ((Prop*)p)->name; }
 API void* il2cpp_property_get_get_method(void* p) { return ((Prop*)p)->get; }
 API void* il2cpp_property_get_set_method(void* p) { return ((Prop*)p)->set; }
