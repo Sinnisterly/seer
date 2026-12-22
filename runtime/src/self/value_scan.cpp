@@ -201,12 +201,15 @@ std::vector<Region> regions()
 // Copies a region in 1 MB chunks. A page that vanished mid-scan is skipped, not fatal.
 template <class F> void each_chunk(const Region& r, F&& fn)
 {
-    static thread_local PageVec<uint8_t> buf(1 << 20);
-    for (size_t off = 0; off < r.size; off += buf.size()) {
-        size_t n = std::min(buf.size(), r.size - off);
+    constexpr size_t kChunk = 1 << 20, kTail = 7;  // a value can start in a chunk and end past it
+    static thread_local PageVec<uint8_t> buf(kChunk + kTail);
+    for (size_t off = 0; off < r.size; off += kChunk) {
+        size_t n = std::min(kChunk, r.size - off);
         SIZE_T got = 0;
         if (!ReadProcessMemory(GetCurrentProcess(), (void*)(r.base + off), buf.data(), n, &got) || got == 0) continue;
-        fn(r.base + off, buf.data(), (size_t)got);
+        // Read apart: the bytes after a region may not be readable.
+        const size_t tail = peek(r.base + off + n, buf.data() + n, kTail) ? kTail : 0;
+        fn(r.base + off, buf.data(), n, n + tail);
     }
 }
 
@@ -231,9 +234,9 @@ void run_first(Type t, Want want, bool unknown)
     size_t step = std::min<size_t>(size_of(t), 4);  // values are at least 4-byte aligned in practice, 1/2-byte ones on their size
     size_t sz = size_of(t);
     for (auto& r : list) {
-        each_chunk(r, [&](uintptr_t base, const uint8_t* p, size_t n) {
+        each_chunk(r, [&](uintptr_t base, const uint8_t* p, size_t starts, size_t n) {
             if (too_many) return;
-            for (size_t i = 0; i + sz <= n; i += step) {
+            for (size_t i = 0; i < starts && i + sz <= n; i += step) {
                 uint64_t bits = 0;
                 memcpy(&bits, p + i, sz);
                 if (unknown ? (is_float(t) ? std::isfinite(decode(bits, t)) : true) : matches(bits, want, t)) {

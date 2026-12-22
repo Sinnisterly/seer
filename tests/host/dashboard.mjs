@@ -601,3 +601,12 @@ await session(async request => {
     await request("mem.write", {address:exportDir, type:"uint32", value:original});
   }
 });
+
+// A value that starts in one 1 MB read and ends in the next is still found.
+await session(async request => {
+  let state = await request("scan.first", {type:"double", value:123456.789});
+  for (let n = 0; state.busy && n < 400; n++) { await sleep(50); state = await request("scan.status"); }
+  assert.equal(state.busy, false);
+  const {rows} = await request("scan.results", {limit:500});
+  assert.ok(rows.some(r => (BigInt(r.address) & 0xffffn) === 0xfffcn), "Missed a value on the read boundary");
+});

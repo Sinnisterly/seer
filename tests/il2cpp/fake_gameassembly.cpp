@@ -632,6 +632,10 @@ API void fake_setup()
 {
     g_main = GetCurrentThreadId();
     build();
+    // For the value scanner: its own allocation, with a double across the 1 MB read boundary.
+    static auto* block = static_cast<char*>(VirtualAlloc(nullptr, 2 << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    const double edge = 123456.789;
+    memcpy(block + (1 << 20) - 4, &edge, sizeof edge);
 }
 
 API void fake_status(char* out, int n)
