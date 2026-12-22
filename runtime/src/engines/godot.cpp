@@ -51,8 +51,8 @@ class GodotEngine : public Engine
 public:
     std::string id() const override { return "godot"; }
     std::string label() const override { return "Godot " + std::to_string(m_l.version); }
-    bool ready() const override { return m_tree != 0; }
-    json info() const override { return { { "version", m_l.version }, { "SceneTree", util::hex(m_tree) } }; }
+    bool ready() const override { return scene_tree() != 0; }
+    json info() const override { return { { "version", m_l.version }, { "SceneTree", util::hex(scene_tree()) } }; }
 
     void resolve_bindings() override
     {
@@ -72,12 +72,12 @@ public:
         m_l.sn_name = jnum(o, "StringName.name", m_l.sn_name);
         m_l.sn_cname = jnum(o, "StringName.cname", m_l.sn_cname);
 
-        m_tree = 0;
+        m_slot = 0;
         if (auto exe = scan::module()) m_img = Image::open(*exe);
         if (sec.contains("SceneTree") && sec["SceneTree"].is_object()) {
-            // The anchor points at SceneTree::singleton, a static pointer.
-            auto t = targets::resolve_def("godot", "SceneTree", sec["SceneTree"]);
-            if (t.address) m_tree = ptr_at(t.address);
+            // The anchor points at SceneTree::singleton, a static pointer. Keep the
+            // address: the game may create or replace the tree after this.
+            m_slot = targets::resolve_def("godot", "SceneTree", sec["SceneTree"]).address;
         } else {
             targets::Target t;
             t.name = "SceneTree";
@@ -85,13 +85,13 @@ public:
             t.reason = "add a SceneTree anchor under \"godot\" in mod_offsets.json";
             targets::report(t);
         }
-        if (m_tree) log::info("Godot", "SceneTree at {}, root {}", util::hex(m_tree), util::hex(root()));
+        if (ready()) log::info("Godot", "SceneTree at {}, root {}", util::hex(scene_tree()), util::hex(root()));
     }
 
     json layout_dump() override
     {
         std::lock_guard lock(m_mutex);
-        return { { "version", m_l.version }, { "SceneTree", util::hex(m_tree) }, { "root", util::hex(root()) },
+        return { { "version", m_l.version }, { "SceneTree", util::hex(scene_tree()) }, { "root", util::hex(root()) },
                  { "offsets", { { "SceneTree.root", util::hex(m_l.tree_root) }, { "Node.name", util::hex(m_l.node_name) },
                                 { "Node.parent", util::hex(m_l.node_parent) }, { "Node.children", util::hex(m_l.node_children) } } } };
     }
@@ -167,12 +167,13 @@ public:
 private:
     std::recursive_mutex m_mutex;
     Layout m_l;
-    uintptr_t m_tree = 0;
+    uintptr_t m_slot = 0;  // address of SceneTree::singleton
     std::shared_ptr<Image> m_img;
 
     void need_ready() const
     {
-        if (!ready()) throw std::runtime_error("SceneTree not found. Add a SceneTree anchor under \"godot\" in mod_offsets.json");
+        if (!m_slot) throw std::runtime_error("SceneTree not found. Add a SceneTree anchor under \"godot\" in mod_offsets.json");
+        if (!ready()) throw std::runtime_error("The game has not created its SceneTree yet, so try again in a moment.");
     }
 
     static std::string to_id(uintptr_t n) { return "gnode:" + util::hex(n); }
@@ -182,7 +183,12 @@ private:
         return static_cast<uintptr_t>(util::parse_hex(id.substr(6)).value_or(0));
     }
 
-    uintptr_t root() const { return ptr_at(m_tree + m_l.tree_root); }
+    uintptr_t scene_tree() const { return ptr_at(m_slot); }
+    uintptr_t root() const
+    {
+        const uintptr_t t = scene_tree();
+        return t ? ptr_at(t + m_l.tree_root) : 0;
+    }
 
     std::vector<uintptr_t> children(uintptr_t n) const
     {
