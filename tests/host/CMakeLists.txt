@@ -107,9 +107,25 @@ if(NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD)
   set_tests_properties(seer.consumer PROPERTIES TIMEOUT 600)
 endif()
 
+# A fake Unreal game with the memory layouts of UE4.18 to 5.8, see tests/unreal.
+add_executable(loathe_test_fake_unreal ../unreal/fake_unreal.cpp)
+set_target_properties(loathe_test_fake_unreal PROPERTIES OUTPUT_NAME FakeUE-Win64-Shipping RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/out/fake_unreal)
+target_link_libraries(loathe_test_fake_unreal PRIVATE version user32)
+if(NOT MSVC)
+  target_link_options(loathe_test_fake_unreal PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
 # The universal DLL plus link.cpp, for tests that run a real engine (tests/godot, tests/unreal).
 if(LOATHE_ANY_GAME AND LOATHE_WITH_MANAGED)
   loathe_add_mod(seer_linked PROXY any MANAGED ANY_GAME SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/link.cpp
     OUTPUT_DIR ${CMAKE_BINARY_DIR}/out/linked)
   set_target_properties(seer_linked PROPERTIES EXCLUDE_FROM_ALL TRUE)
+  find_program(SEER_NODE node)
+  if(SEER_NODE AND seer_ws STREQUAL "function" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    add_test(NAME seer.unreal_build COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG> --target seer_linked)
+    set_tests_properties(seer.unreal_build PROPERTIES FIXTURES_SETUP seer_linked TIMEOUT 600)
+    add_test(NAME seer.unreal COMMAND ${SEER_NODE} ${PROJECT_SOURCE_DIR}/tests/unreal/run.mjs
+      $<TARGET_FILE:loathe_test_fake_unreal> $<TARGET_FILE:seer_linked>)
+    set_tests_properties(seer.unreal PROPERTIES FIXTURES_REQUIRED seer_linked TIMEOUT 180)
+  endif()
 endif()

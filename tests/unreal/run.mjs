@@ -1,0 +1,120 @@
+// Checks the Unreal engine against a fake game with the memory layout of each engine version.
+// node tests/unreal/run.mjs path/to/FakeUE-Win64-Shipping.exe path/to/linked/version.dll [case...]
+import assert from "node:assert/strict";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { play } from "../live.mjs";
+
+const [exe, dll, ...only] = process.argv.slice(2);
+const cases = only.length ? only : ["4.18", "4.20", "4.24", "4.27", "5.2", "5.3", "5.6", "5.7", "5.8", "outline", "case", "studio"];
+
+async function check(version) {
+  const dir = mkdtempSync(join(tmpdir(), "seer-ue-"));
+  copyFileSync(exe, join(dir, basename(exe)));
+  const g = await play(join(dir, basename(exe)), dll, [version]);
+  const done = [];
+  const test = async (name, f) => {
+    try { await f(); done.push(name); } catch (e) { throw new Error(`${version}, ${name}: ${e.message}\n${g.log().split("\n").filter((l) => /unreal|warn|error/i.test(l)).slice(-12).join("\n")}`); }
+  };
+  const engine = "unreal";
+  const read = (cls, property, more = {}) => g.ask("ref.read", { ref: { engine, class: cls, property, ...more } });
+  const value = async (...a) => { const r = await read(...a); return r && typeof r === "object" && "value" in r ? r.value : r; };
+  try {
+    await g.until("Measuring the layout", () => /Measured the/.test(g.log()), 25);
+    let hero, page;
+    const row = (name, p = page) => p.sections.flatMap((s) => s.members).find((m) => m.name === name);
+    const find = async (name) => (await g.ask("explorer.search", { engine, query: name })).objects?.find((o) => o.name === name);
+    await test("classes", async () => {
+      const list = await g.ask("explorer.classes", { engine, filter: "Pawn" });
+      assert.deepEqual(list.classes.map((c) => c.name), ["Pawn"]);
+      const info = await g.ask("explorer.class", { engine, id: list.classes[0].id });
+      assert.deepEqual(info.base, ["Actor", "Object"]);
+      assert.deepEqual(info.fields.slice(0, 5).map((f) => `${f.name} ${f.type}`),
+        ["Health FloatProperty", "Gold Int64Property", "Stats StructProperty", "Location StructProperty", "Scores ArrayProperty"]);
+      const f = info.methods.find((m) => m.name === "SetHealth");
+      assert.deepEqual([f.returns, f.params], ["float", ["float NewHealth", "bool bAnnounce", "string Label"]]);
+    });
+    await test("tree with numbered names", async () => {
+      const roots = (await g.ask("explorer.tree", { engine })).nodes;
+      const pkg = roots.find((n) => n.name === "/Script/ShooterGame");
+      const level = (await g.ask("explorer.tree", { engine, parent: pkg.id })).nodes.find((n) => n.name === "PersistentLevel");
+      const kids = (await g.ask("explorer.tree", { engine, parent: level.id, filter: "Rifle" })).nodes;
+      assert.equal(kids[0].name, "Rifle_3");
+      hero = (await g.ask("explorer.tree", { engine, parent: level.id, filter: "Hero" })).nodes[0];
+      assert.equal(hero.name, "Hero_0");
+    });
+    await test("properties", async () => {
+      page = await g.ask("explorer.inspect", { engine, id: hero.id });
+      assert.equal(row("Health").value, 75.5);
+      assert.equal(row("bHidden").value, false);
+      assert.equal(row("bCanBeDamaged").value, true);
+      assert.equal(row("Title").value, "Captain");
+      assert.equal(row("NetDriverName").value, "GameNetDriver_6");
+      assert.match(g.raw(), /9007199254740993/);
+    });
+    await test("edits", async () => {
+      const set = async (member, v) => (await g.ask("explorer.set", { engine, id: hero.id, member, value: v })).value;
+      assert.equal(await set("Health", 60), 60);
+      assert.equal(await set("bHidden", true), true);
+      page = await g.ask("explorer.inspect", { engine, id: hero.id });
+      assert.equal(row("bCanBeDamaged").value, true, "the neighbor bit stays");
+      await assert.rejects(set("Weapon", 1), /can not be edited/);
+    });
+    await test("paths into structs, arrays, maps and sets", async () => {
+      assert.equal(await value("Pawn", "Stats.Level"), 7);
+      assert.equal(await value("Pawn", "Location.Y"), 200.5);
+      assert.equal(await value("Pawn", "Scores[1]"), 22);
+      assert.equal(await value("Pawn", "Weapons[0].Ammo"), 30);
+      assert.equal(await value("Pawn", "AmmoById[key:7]"), 120);
+      assert.equal(await value("Pawn", "Unlocked[key:6]"), true);
+      assert.equal(await value("Pawn", "Unlocked[key:9]"), false);
+      assert.equal(await value("GameViewportClient", "GameInstance.LocalPlayers[0].PlayerController.Pawn.Health"), 60);
+    });
+    await test("saved object names with and without the number", async () => {
+      assert.equal(await value("Weapon", "Ammo", { object: "Rifle_3" }), 30);
+      assert.equal(await value("Weapon", "Ammo", { object: "Rifle" }), 30);
+      assert.equal(await value("Weapon", "Ammo", { object: "Pistol" }), 12);
+    });
+    await test("calls", async () => {
+      const call = async (member, args) => (await g.ask("explorer.invoke", { engine, id: hero.id, member, args })).result;
+      assert.equal(await call("SetHealth", [42.5, true, "heal"]), 60);
+      assert.equal(await value("Pawn", "Health"), 42.5);
+      assert.equal(await call("SetHealth", [1, false, "heal"]), 42.5);
+      assert.deepEqual(await call("Shift", ["1, 2.5, -3"]), { X: 2, Y: 5, Z: -6 });
+      await assert.rejects(call("SetHealth", ["much"]), /NewHealth needs a number/);
+      await assert.rejects(call("SetHealth", [1, true, "a", 4]), /takes 3 values/);
+      const r = await g.ask("ref.call", { ref: { engine, class: "MathLibrary", function: "Double" }, args: [21] });
+      assert.equal(r.result, 42);
+    });
+    await test("Discover", async () => {
+      const found = await g.ask("discover", { engine });
+      const local = found.categories.find((c) => c.id === "localPlayer");
+      assert.ok(local?.items.some((i) => i.member.endsWith("PlayerController.Pawn.Health")), JSON.stringify(local));
+    });
+    await test("dump", async () => {
+      const r = await g.ask("dump.run", { parts: ["engine"] });
+      await g.until("The dump", async () => !(await g.ask("dump.status")).busy, 25);
+      const at = (f) => readFileSync(join(dir, "dump", "unreal", f), "utf8");
+      const sdk = at("sdk/Pkg_Engine.hpp");
+      for (const line of ["TArray<std::int32_t>", "TMap<std::int32_t, std::int32_t>", "TSet<std::int32_t>", "TArray<ObjectRef<AWeapon>>", "FPlayerStats"]) assert.ok(sdk.includes(line), `${line}\n${sdk.slice(0, 1500)}`);
+      assert.match(at("enums.txt"), /EWeapon::Rifle = 1\r?\n\s+EWeapon::Rocket = 10/);
+      assert.match(at("unresolved.txt"), /No unresolved/);
+    });
+    assert.ok(g.alive(), "the game is still running");
+    return `${version}: ${done.length} checks passed. ${g.log().match(/Measured the.*/)[0].trim()}`;
+  } finally {
+    await g.stop();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+let failed = 0;
+// Four games at a time. Seer finds the tables on its second look, 10 seconds after the start.
+const queue = [...cases];
+await Promise.all([0, 1, 2, 3].map(async () => {
+  for (let v; (v = queue.shift()); ) {
+    try { console.log(await check(v)); } catch (e) { failed++; console.error(`FAILED ${e.message}`); }
+  }
+}));
+process.exit(failed ? 1 : 0);

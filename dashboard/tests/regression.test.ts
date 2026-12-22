@@ -3,6 +3,7 @@ import test from "node:test";
 import { WsTransport } from "../src/transport/client";
 import { MockBackend } from "../src/mock/backend";
 import { csp } from "../scripts/csp.mjs";
+import { pickMember } from "../src/lib/refs";
 
 test("expired and closed requests cannot reach the socket", async () => {
   let expire!: () => void;
@@ -131,4 +132,12 @@ test("the feature value box keeps large values exact and only saves edits", () =
 test("64-bit member types keep their type in a saved feature", () => {
   for (const [engine, type, want] of [["unity", "Int64", "int64"], ["unity", "long", "int64"], ["unity", "UInt64", "uint64"], ["unity", "ulong", "uint64"], ["dotnet", "UInt64", "uint64"], ["unreal", "UInt64Property", "uint64"], ["native", "uint64", "uint64"]] as const)
     assert.equal(valueTypeOf(engine, type), want, `${engine} ${type}`);
+});
+
+test("picked GDScript and Unreal members keep what the game needs to find them", () => {
+  const page = { title: "Hero_0", type: "Pawn", sections: [] };
+  const ref = { engine: "godot", node: "/root/Player", script: "res://player.gd", property: "stats:health" };
+  assert.deepEqual(pickMember("godot", page, { name: "health", type: "int64", kind: "field", value: 5, ref })?.ref, ref);
+  const mute = pickMember("unreal", page, { name: "SetMuted", type: "void", kind: "method", value: null, params: ["bool bMuted"] });
+  assert.deepEqual([mute?.ref, mute?.boolArg], [{ engine: "unreal", class: "Pawn", function: "SetMuted" }, true]);
 });

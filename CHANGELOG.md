@@ -8,10 +8,14 @@ New:
 
 - GDScript games: in Godot 4.1 and later the Explorer, search, Discover, features, method calls and the dumper work without any offsets, on 64-bit and 32-bit.
 - The in-game menu and status text draw inside Vulkan games, exclusive fullscreen included. The Windows overlay is now the fallback.
+- Unreal Engine 5.3 to 5.8: properties can be read and edited. Seer measures the layout in the running game for every Unreal 4 and 5 version, including builds with a changed object table, case-preserving names or numbers kept in the name table.
+- Unreal functions can be called with values, and they return their result. Seer finds ProcessEvent itself. Method features for Unreal work, including static functions.
+- Unreal: map and set lookups work in UE5, and `enums.txt` lists the values.
 
 Things that work differently now:
 
 - `targets::get()` returns `std::optional<Target>` instead of a pointer. C++ mods that wrote `auto* t = targets::get(...)` need `auto t`. The C API is unchanged.
+- Unreal names in UE4.23 and later show their number, such as `Rifle_3`. Saved features with the short name still work.
 - Seer's DLL stays loaded until the game exits, so a `FreeLibrary` call can no longer unmap code that is still running.
 - An approved match is remembered across restarts. Seer asks again only when that match is gone.
 - Unreal functions run on the game's main thread. If the game does not answer within 8 seconds, the call reports an error.

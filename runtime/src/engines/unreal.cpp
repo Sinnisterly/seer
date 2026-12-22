@@ -8,6 +8,7 @@
 #include "engines/common.hpp"
 #include "self/self.hpp"
 #include "engines/unreal_signature.hpp"
+#include "engines/unreal_layout.hpp"
 #include "engines/unreal_sdk.hpp"
 #include "engines/factories.hpp"
 #include "loathe/game.hpp"
@@ -25,6 +26,7 @@
 #include <cmath>
 #include <limits>
 #include <charconv>
+#include <list>
 #include <mutex>
 #include <stdexcept>
 #include <filesystem>
@@ -38,96 +40,13 @@ namespace loathe::engines {
 
 namespace {
 
-constexpr size_t P = sizeof(void*);
-
-enum class Names { Pool, Chunked, Array };      // FNamePool (4.23+), TNameEntryArray (4.x), UE3 TArray
-enum class Objects { Chunked, Flat, Array };    // FChunkedFixedUObjectArray, TUObjectArray, UE3 TArray
-enum class Props { FField, UProperty };         // 4.25+ FProperty, older UProperty
-
-struct Layout
-{
-    std::string name = "ue5";
-    Names names = Names::Pool;
-    Objects objects = Objects::Chunked;
-    Props props = Props::FField;
-    // UObject
-    int64_t index = 0x0C, cls = 0x10, oname = 0x18, outer = 0x20;
-    // Object array
-    int64_t objobjects = 0x10, item_size = 0x18, chunk = 64 * 1024;
-    // Names
-    int64_t pool_blocks = 0x10, name_stride = 2, entry_name = 0x10, names_chunk = 16384;
-    // UStruct / UField
-    int64_t super = 0x40, children = 0x48, child_props = 0x50, props_size = 0x58, field_next = 0x28;
-    // FField
-    int64_t ff_class = 0x08, ff_next = 0x20, ff_name = 0x28;
-    // Property
-    int64_t array_dim = 0x38, elem_size = 0x3C, offset = 0x4C, bool_bytes = 0x78, obj_class = 0x78;
-    int64_t property_flags = 0x40;
-    int64_t process_event = -1;  // vtable index, -1 means invoke is off
-};
-
-Layout layout_for(const std::string& id)
-{
-    Layout l;
-    l.name = id;
-    if (id == "ue3") {
-        l.names = Names::Array;
-        l.objects = Objects::Array;
-        l.props = Props::UProperty;
-        if (P == 4) l.index = 0x04, l.outer = 0x28, l.oname = 0x2C, l.cls = 0x34, l.entry_name = 0x10;
-        else l.index = 0x08, l.outer = 0x40, l.oname = 0x48, l.cls = 0x50, l.entry_name = 0x10;
-        l.field_next = P == 4 ? 0x3C : 0x60;
-        l.super = P == 4 ? 0x44 : 0x70;
-        l.children = P == 4 ? 0x48 : 0x78;
-        l.props_size = P == 4 ? 0x4C : 0x80;
-        l.array_dim = P == 4 ? 0x40 : 0x68;
-        l.elem_size = l.array_dim + 4;
-        l.offset = P == 4 ? 0x60 : 0x90;
-    } else if (id == "ue4.13") {
-        l = layout_for("ue4");
-        l.name = id;
-        l.objects = Objects::Flat;
-    } else if (id == "ue4" || id == "ue4.20") {  // 4.20 to 4.22
-        l.names = Names::Chunked;
-        l.props = Props::UProperty;
-        l.super = 0x40, l.children = 0x48, l.props_size = 0x50, l.field_next = 0x28;
-        l.array_dim = 0x30, l.elem_size = 0x34, l.offset = 0x44, l.bool_bytes = 0x70, l.obj_class = 0x70;
-    } else if (id == "ue4.23") {  // 4.23 and 4.24
-        l.props = Props::UProperty;
-        l.super = 0x40, l.children = 0x48, l.props_size = 0x50, l.field_next = 0x28;
-        l.array_dim = 0x30, l.elem_size = 0x34, l.offset = 0x44, l.bool_bytes = 0x70, l.obj_class = 0x70;
-    } else if (id == "ue4.25" || id == "ue4.26" || id == "ue4.27") {
-        l.super = 0x40, l.children = 0x48, l.child_props = 0x50, l.props_size = 0x58;
-        l.ff_class = 0x08, l.ff_next = 0x20, l.ff_name = 0x28;
-        l.array_dim = 0x38, l.elem_size = 0x3C, l.offset = 0x4C;
-    }
-    l.property_flags = id == "ue3" ? -1 : l.elem_size + 4;
-    return l;
-}
-
-void apply_overrides(Layout& l, const json& o)
-{
-    if (!o.is_object()) return;
-    struct { const char* key; int64_t* v; } map[] = {
-        { "UObject.Index", &l.index }, { "UObject.Class", &l.cls }, { "UObject.Name", &l.oname }, { "UObject.Outer", &l.outer },
-        { "FUObjectArray.ObjObjects", &l.objobjects }, { "FUObjectItem.Size", &l.item_size }, { "FUObjectArray.ChunkSize", &l.chunk },
-        { "FNamePool.Blocks", &l.pool_blocks }, { "FNamePool.Stride", &l.name_stride }, { "FNameEntry.Name", &l.entry_name },
-        { "UStruct.SuperStruct", &l.super }, { "UStruct.Children", &l.children }, { "UStruct.ChildProperties", &l.child_props },
-        { "UStruct.PropertiesSize", &l.props_size }, { "UField.Next", &l.field_next },
-        { "FField.Class", &l.ff_class }, { "FField.Next", &l.ff_next }, { "FField.Name", &l.ff_name },
-        { "Property.PropertyFlags", &l.property_flags }, { "Property.ArrayDim", &l.array_dim }, { "Property.ElementSize", &l.elem_size }, { "Property.Offset", &l.offset },
-        { "BoolProperty.FieldSize", &l.bool_bytes }, { "ObjectProperty.PropertyClass", &l.obj_class },
-        { "UObject.ProcessEvent", &l.process_event },
-    };
-    for (auto& m : map) *m.v = jnum(o, m.key, *m.v);
-}
-
 struct Prop
 {
     std::string name, type;
     uintptr_t addr = 0;  // the property object
     int32_t offset = 0, size = 0, dim = 1, owner_size = 0;
     uint8_t byte_offset = 0, byte_mask = 0xFF;  // BoolProperty bitfields
+    uint64_t flags = 0;  // EPropertyFlags, only filled in for function parameters
 };
 
 class UnrealEngine : public Engine
@@ -182,22 +101,20 @@ public:
         // Respect supplied layouts and bindings. Only try alternatives for
         // automatically selected UE4/5 tables, never for explicit offsets.
         bool automatic = detect && !sec.contains("GObjects") && !sec.contains("GNames") && lay != "ue3";
+        m_fit = detect && lay != "ue3";
         m_objects = find_global(sec, "GObjects");
+        if (m_fit && m_objects) fit_objects(m_l, m_objects);
+        if (m_l.names == Names::Chunked && (m_l.objects == Objects::Flat) != (m_l.name == "ue4.13"))
+            use_layout(m_l.objects == Objects::Flat ? "ue4.13" : "ue4.20");
         m_names = find_global(sec, "GNames");
         if (automatic && m_objects && !m_names) {
             // UE4.23 changed the name table independently of the object table.
             auto original = m_l;
-            m_l = layout_for(original.names == Names::Pool ? "ue4.20" : "ue4.23");
-            m_l.objects = original.objects;
+            use_layout(original.names != Names::Pool ? "ue4.23" : original.objects == Objects::Flat ? "ue4.13" : "ue4.20");
             m_names = find_global(sec, "GNames");
             if (!m_names) m_l = original;
         }
-        if (automatic && !m_objects && m_names && m_l.names == Names::Chunked) {
-            auto original = m_l;
-            m_l = layout_for(original.objects == Objects::Flat ? "ue4.20" : "ue4.13");
-            m_objects = find_global(sec, "GObjects");
-            if (!m_objects) m_l = original;
-        }
+        if (m_fit && m_names && m_l.names == Names::Pool) fit_pool(m_l, m_names);
         m_name_cache.clear();
         m_index_time = {};
         m_children.clear();
@@ -208,7 +125,8 @@ public:
                 auto o = object_at_from(m_objects, i);
                 if (o && !name_of(o).empty() && !name_of(class_of(o)).empty()) ++named;
             }
-            if (named < 3) {
+            Layout moved = m_l;  // a studio may have moved the class or name fields
+            if (named < 3 && !measure(moved, all_objects(), [&](int32_t i) { return name_text(i); }).empty()) {
                 log::warn("Unreal", "Rejected {} because sampled objects lacked names or classes", m_l.name);
                 m_names = 0;
                 m_name_cache.clear();
@@ -307,7 +225,11 @@ public:
             props.push_back(r);
         }
         json funcs = json::array();
-        for (auto& f : funcs_of(c)) funcs.push_back(member(name_of(f), "function", nullptr, "method", call_index() >= 0));
+        for (auto& f : funcs_of(c)) {
+            json row = member(name_of(f), "void", nullptr, "method", call_index() >= 0);
+            describe(f, row, "type");
+            funcs.push_back(std::move(row));
+        }
         return { { "title", name_of(o) }, { "type", name_of(c) }, { "address", util::hex(o) },
                  { "sections", json::array({ section("Object", info), section("Properties", props), section("Functions", funcs) }) } };
     }
@@ -327,12 +249,25 @@ public:
     // released before the call, so the game thread is never waited on while it is held.
     json invoke(const json& a) override
     {
+        const auto id = a.value("id", "");
+        return { { "result", call([&] { return obj_from_id(id); }, a.value("member", ""), a.value("args", json::array())) } };
+    }
+
+    // {"class":"PlayerController","function":"SetPause","object":"optional name"}
+    json call_ref(const json& ref, const json& args) override
+    {
+        return call([&] { return find_object(ref.value("class", ""), ref.value("object", ""), true); }, ref.value("function", ""), args);
+    }
+
+    json call(const std::function<uintptr_t()>& find, const std::string& name, const json& args)
+    {
+        json result = "called";
         auto call = [&] {
             std::unique_lock lock(m_mutex);
             need_ready();
             const int64_t index = call_index();
-            if (index < 0) throw std::runtime_error("set unreal.offsets.UObject.ProcessEvent (vtable index) in mod_offsets.json first");
-            uintptr_t o = obj_from_id(a.value("id", ""));
+            if (index < 0) throw std::runtime_error("Seer could not find ProcessEvent in this game. Set unreal.offsets.UObject.ProcessEvent (vtable index) in mod_offsets.json.");
+            uintptr_t o = find();
             if (!registered_object(o)) throw std::runtime_error("this object is gone");
             uintptr_t f = 0;
             // The index is slow to build on the game thread, so only when it is needed and missing.
@@ -340,12 +275,28 @@ public:
                 if (pass && (!partial_lists() || !m_children.empty())) break;
                 if (pass) build_index();
                 for (auto fn : funcs_of(class_of(o)))
-                    if (name_of(fn) == a.value("member", "")) f = fn;
+                    if (name_of(fn) == name) f = fn;
             }
             if (!f) throw std::runtime_error("no such function");
             int32_t size = val_at<int32_t>(f + m_l.props_size, 0);
             if (size < 0 || size > 4096) throw std::runtime_error("this function's parameters look wrong");
             std::vector<uint8_t> params(size + 16, 0);
+            std::list<std::wstring> texts;  // the function reads these, so they live until it returns
+            const auto inputs = params_of(f);
+            if (!args.empty() && inputs.empty() && (!validated_properties || m_l.property_flags < 0))
+                throw std::runtime_error("Seer does not know how this game stores parameters");
+            size_t given = 0;
+            std::optional<Prop> returned;
+            for (auto& p : inputs) {
+                if (p.offset < 0 || p.size <= 0 || p.dim <= 0 || int64_t(p.offset) + int64_t(p.size) * p.dim > size)
+                    throw std::runtime_error("this function's parameters look wrong");
+                if (p.flags & 0x400) { returned = p; continue; }
+                if (given < args.size() && !args[given].is_null() && args[given] != "")
+                    set_param(uintptr_t(params.data()), p, args[given], texts);
+                given++;
+            }
+            if (args.size() > given)
+                throw std::runtime_error(std::format("{} takes {} values", name, given));
             uintptr_t vt = ptr_at(o);
             uintptr_t pe = ptr_at(vt + index * P);
             if (!pe) throw std::runtime_error("ProcessEvent not found at that vtable index");
@@ -353,10 +304,12 @@ public:
             using Fn = void(__fastcall*)(uintptr_t, uintptr_t, void*);
             auto r = guarded([&] { reinterpret_cast<Fn>(pe)(o, f, params.data()); });
             if (!r.ok) throw std::runtime_error("the call crashed: " + exception_name(r.code));
+            lock.lock();
+            if (returned) result = get_param(uintptr_t(params.data()), *returned);
         };
         if (!main_thread::run(call, 8000))
             throw std::runtime_error("The game's main thread did not answer in time. It may be loading or paused, so try again in a moment.");
-        return { { "result", "called" } };
+        return result;
     }
 
     json classes(const json& a) override
@@ -384,7 +337,11 @@ public:
         if (!c) throw std::runtime_error("pick a class");
         json fields = json::array(), methods = json::array();
         for (auto& p : props_of(c)) fields.push_back({ { "name", p.name }, { "type", p.type }, { "offset", util::hex(p.offset) }, { "static", false } });
-        for (auto f : funcs_of(c)) methods.push_back({ { "name", name_of(f) }, { "returns", "" }, { "params", json::array() }, { "static", false } });
+        for (auto f : funcs_of(c)) {
+            json row = { { "name", name_of(f) }, { "returns", "" }, { "params", json::array() }, { "static", (function_flags(f) & 0x2000) != 0 } };
+            describe(f, row, "returns");
+            methods.push_back(std::move(row));
+        }
         json supers = json::array();
         Walk bases;
         // Supplement short lists from the same ownership index as the tree,
@@ -458,16 +415,14 @@ public:
         }
         declarations += "}\n";
         auto child = [&](uintptr_t p, unsigned index) -> std::pair<uintptr_t, std::string> {
-            auto q = ptr_at(p + payload + P * index);
+            auto q = ptr_at(p + element_at(p, payload) + P * index);
             if (!q || q == p) return {};
             std::string kind;
             if (m_l.props == Props::UProperty) {
                 if (!live.contains(q) || outer_of(q) != p) return {};
                 kind = name_of(class_of(q));
             } else {
-                auto cls = ptr_at(q + m_l.ff_class);
-                if (!cls) return {};
-                kind = fname(cls);
+                kind = field_kind(q);
             }
             if (!kind.ends_with("Property")) return {};
             return {q, kind};
@@ -506,7 +461,10 @@ public:
             std::string cname = name_of(class_of(o));
             objects += std::format("{} {} {}\n", util::hex(o), cname, path_of(o));
             n_obj++;
-            if (cname == "Enum" || cname == "UserDefinedEnum") enums += path_of(o) + "\n";
+            if (cname == "Enum" || cname == "UserDefinedEnum") {
+                enums += path_of(o) + "\n";
+                for (auto& [n, v] : enum_values(o)) enums += std::format("    {} = {}\n", n, v);
+            }
             bool is_class = cname == "Class" || cname == "BlueprintGeneratedClass";
             bool is_struct = cname == "ScriptStruct" || cname == "UserDefinedStruct";
             if (!is_class && !is_struct) continue;
@@ -547,7 +505,7 @@ public:
                         ++partial;
                         unresolved += comment(path_of(o)) + "." + comment(p.name) + ": " + type;
                         for (unsigned i = 0; i < (p.type == "MapProperty" ? 2u : 1u); ++i) {
-                            auto q = ptr_at(p.addr + payload + i * P);
+                            auto q = ptr_at(p.addr + element_at(p.addr, payload) + i * P);
                             auto [valid, kind] = child(p.addr, i);
                             unresolved += !q ? " [null descriptor]" : valid ? " [" + kind + "]" : " [unverified descriptor]";
                         }
@@ -740,6 +698,7 @@ public:
 private:
     mutable std::recursive_mutex m_mutex;
     Layout m_l;
+    bool m_fit = false;  // the layout may be measured: nothing was set by hand
     int64_t m_process_event = -1;  // from mod_offsets.json, or -1
     int64_t call_index() const { return m_process_event >= 0 ? m_process_event : m_l.process_event; }
     bool validated_properties = false, adaptive_properties = false;
@@ -832,10 +791,12 @@ private:
     {
         switch (m_l.names) {
         case Names::Pool:
-            // Blocks[0] starts with the "None" entry: a 2 byte header, then the text.
+            // Blocks[0] starts with the "None" entry: its header, then the text.
             return scan_data([&](uintptr_t a) {
                 uintptr_t b0 = ptr_at(a + m_l.pool_blocks);
-                return b0 && is_none(b0 + 2) && val_at<uint32_t>(a + 8) > 0;
+                if (!b0 || !(m_fit ? fit_pool(m_l, a) : is_none(b0 + m_l.pool_text))) return false;
+                // The current block, then the byte cursor in it. Small games fit in block 0.
+                return val_at<uint32_t>(a + 8) > 0 || (val_at<uint32_t>(a + 12) > 0x1000 && !ptr_at(a + m_l.pool_blocks + P));
             });
         case Names::Chunked: {
             // GNames is a pointer to TNameEntryArray, whose first chunk's first entry is "None".
@@ -843,7 +804,12 @@ private:
                 uintptr_t arr = ptr_at(a);
                 uintptr_t chunk = ptr_at(arr);
                 uintptr_t e0 = ptr_at(chunk);
-                return e0 && is_none(e0 + m_l.entry_name);
+                if (!e0) return false;
+                if (is_none(e0 + m_l.entry_name)) return true;
+                if (m_fit)
+                    for (int64_t at : { 0x08, 0x0C, 0x14, 0x18 })
+                        if (is_none(e0 + at)) { m_l.entry_name = at; return true; }
+                return false;
             });
             // name_text indexes the chunk array, not the slot holding its address.
             return slot ? ptr_at(slot) : 0;
@@ -862,6 +828,8 @@ private:
 
     uintptr_t scan_objects()
     {
+        if (m_fit)
+            return scan_data([&](uintptr_t a) { return fit_objects(m_l, a); });
         // The first two indices alone also matched unrelated arrays at UE3 startup.
         // Require independent samples before exposing this table to Explorer.
         auto ok = [&](uintptr_t base) {
@@ -884,7 +852,7 @@ private:
         switch (m_l.objects) {
         case Objects::Chunked: {
             uintptr_t arr = base + m_l.objobjects;
-            int32_t max = val_at<int32_t>(arr + 2 * P), num = val_at<int32_t>(arr + 2 * P + 4);
+            int32_t max = val_at<int32_t>(arr + m_l.arr_max), num = val_at<int32_t>(arr + m_l.arr_num);
             return num <= max ? num : -1;
         }
         case Objects::Flat: {
@@ -905,11 +873,11 @@ private:
         if (i < 0) return 0;
         switch (m_l.objects) {
         case Objects::Chunked: {
-            uintptr_t chunks = ptr_at(base + m_l.objobjects);
+            uintptr_t chunks = ptr_at(base + m_l.objobjects + m_l.arr_data);
             uintptr_t chunk = ptr_at(chunks + (i / m_l.chunk) * P);
-            return chunk ? ptr_at(chunk + (i % m_l.chunk) * m_l.item_size) : 0;
+            return chunk ? ptr_at(chunk + (i % m_l.chunk) * m_l.item_size + m_l.item_object) : 0;
         }
-        case Objects::Flat: return ptr_at(ptr_at(base + m_l.objobjects) + i * m_l.item_size);
+        case Objects::Flat: return ptr_at(ptr_at(base + m_l.objobjects) + i * m_l.item_size + m_l.item_object);
         case Objects::Array: return ptr_at(ptr_at(base) + i * P);
         }
         return 0;
@@ -921,7 +889,7 @@ private:
         const int32_t n = m_objects ? count_from(m_objects) : 0;
         if (n <= 0) return n;
         const bool chunked = m_l.objects == Objects::Chunked, flat = m_l.objects == Objects::Flat;
-        const uintptr_t table = ptr_at(m_objects + (chunked || flat ? m_l.objobjects : 0));
+        const uintptr_t table = ptr_at(m_objects + (chunked ? m_l.objobjects + m_l.arr_data : flat ? m_l.objobjects : 0));
         const size_t size = chunked || flat ? m_l.item_size : P;
         const int32_t per_block = chunked ? m_l.chunk : 65536;
         const int32_t there = readable_items(n, per_block, size,
@@ -967,13 +935,13 @@ private:
     std::string fname(uintptr_t at)
     {
         int32_t idx = val_at<int32_t>(at, -1);
-        int32_t number = val_at<int32_t>(at + 4, 0);
+        int32_t number = m_l.name_number < 0 ? 0 : val_at<int32_t>(at + m_l.name_number, 0);
         std::string s = name_text(idx);
-        if (number > 0 && m_l.names != Names::Pool) s += "_" + std::to_string(number - 1);
+        if (number > 0 && !s.empty()) s += "_" + std::to_string(number - 1);
         return s;
     }
 
-    std::string name_text(int32_t idx)
+    std::string name_text(int32_t idx, int depth = 0)
     {
         if (idx < 0) return "";
         if (auto it = m_name_cache.find(idx); it != m_name_cache.end()) return it->second;
@@ -984,16 +952,23 @@ private:
             uintptr_t b = ptr_at(m_names + m_l.pool_blocks + block * P);
             if (!b) break;
             uintptr_t e = b + off * m_l.name_stride;
-            uint16_t h = val_at<uint16_t>(e);
+            uint16_t h = val_at<uint16_t>(e + m_l.pool_text - 2);
             bool wide = h & 1;
-            size_t len = h >> 6;
+            size_t len = h >> m_l.pool_shift;
+            if (len == 0 && h == 0 && m_l.name_number < 0) {  // another entry and a number, not text
+                const uintptr_t at = e + m_l.pool_text + (m_l.pool_text == 6 ? 2 : 0);
+                const int32_t base = val_at<int32_t>(at, -1), number = val_at<int32_t>(at + 4);
+                if (base != idx && depth < 4) s = name_text(base, depth + 1);
+                if (!s.empty() && number > 0) s += "_" + std::to_string(number - 1);
+                break;
+            }
             if (len == 0 || len > 1024) break;
             if (wide) {
                 std::wstring w(len, L'\0');
-                if (mem::read(e + 2, w.data(), len * 2)) s = util::narrow(w);
+                if (mem::read(e + m_l.pool_text, w.data(), len * 2)) s = util::narrow(w);
             } else {
                 s.resize(len);
-                if (!mem::read(e + 2, s.data(), len)) s.clear();
+                if (!mem::read(e + m_l.pool_text, s.data(), len)) s.clear();
             }
             break;
         }
@@ -1016,6 +991,13 @@ private:
         if (m_name_cache.size() > 200'000) m_name_cache.clear();
         m_name_cache[idx] = s;
         return s;
+    }
+
+    // "Rifle_3" to "Rifle"
+    static std::string unnumbered(const std::string& n)
+    {
+        const auto at = n.find_last_not_of("0123456789");
+        return at != std::string::npos && at > 0 && at + 1 < n.size() && n[at] == '_' ? n.substr(0, at) : n;
     }
 
     std::string name_of(uintptr_t o) { return o ? fname(o + m_l.oname) : std::string(); }
@@ -1042,6 +1024,7 @@ private:
     int64_t property_payload(const std::vector<uintptr_t>& inventory, const std::unordered_set<uintptr_t>& live)
     {
         int64_t payload = m_l.obj_class;
+        if (m_l.array_inner >= 0) return payload;  // measured
         std::map<int64_t, int> votes;
         for (auto o : inventory) {
             const auto kind = name_of(class_of(o));
@@ -1081,6 +1064,18 @@ private:
 
     bool select_properties(bool adaptive)
     {
+        if (adaptive && m_fit) {
+            const auto objects = all_objects();
+            const auto missing = measure(m_l, objects, [&](int32_t i) { return name_text(i); });
+            if (missing.empty()) {
+                m_name_cache.clear();
+                m_l.process_event = find_process_event(m_l, objects[0]);
+                log::info("Unreal", "Measured the {} layout: properties at 0x{:X}, ProcessEvent {}", m_l.props == Props::FField ? "FProperty" : "UProperty", m_l.offset,
+                          m_l.process_event < 0 ? "not found" : std::to_string(m_l.process_event));
+                return true;
+            }
+            log::info("Unreal", "Could not measure the layout yet: {} not found. Trying the known ones", missing);
+        }
         auto canvas = find_class("Canvas");
         if (!canvas) { log::info("Unreal", "Waiting for Canvas before validating reflection"); return false; }
         const Layout original = m_l;
@@ -1120,12 +1115,14 @@ private:
         // Keep table selection independent of the reflection generation.
         // Try only known property families on a shared pooled-name layout.
         if (original.names == Names::Pool) {
-            m_l = layout_for(original.props == Props::FField ? "ue4.23" : "ue4.25");
-            if (matches()) {
-                log::info("Unreal", "Canvas validated the {} reflection layout", m_l.name);
-                return true;
+            for (auto id : { "ue4.23", "ue4.25", "ue5.3" }) {
+                use_layout(id);
+                if (matches()) {
+                    log::info("Unreal", "Canvas validated the {} reflection layout", m_l.name);
+                    return true;
+                }
+                m_l = original;
             }
-            m_l = original;
         }
         // Validate descriptor packing against the same four fields. Keep
         // booleans read-only when their separate mask layout is unknown.
@@ -1164,7 +1161,7 @@ private:
                     Prop p;
                     p.addr = f;
                     p.name = fname(f + m_l.ff_name);
-                    p.type = fname(ptr_at(f + m_l.ff_class));
+                    p.type = field_kind(f);
                     p.owner_size = val_at<int32_t>(s + m_l.props_size);
                     fill_prop(p);
                     if (!declaration || fits_declaration(p)) out.push_back(p);
@@ -1212,6 +1209,146 @@ private:
         }
     }
 
+    // Switches the reflection layout and keeps what is known about the two tables.
+    void use_layout(const std::string& id)
+    {
+        Layout next = layout_for(id);
+        next.objects = m_l.objects, next.index = m_l.index, next.objobjects = m_l.objobjects;
+        next.item_size = m_l.item_size, next.item_object = m_l.item_object, next.chunk = m_l.chunk;
+        next.arr_data = m_l.arr_data, next.arr_max = m_l.arr_max, next.arr_num = m_l.arr_num;
+        next.pool_text = m_l.pool_text, next.pool_shift = m_l.pool_shift, next.name_stride = m_l.name_stride;
+        next.entry_name = m_l.entry_name;
+        m_l = next;
+    }
+
+    // The type name of a UE4.25+ property. Editor-style builds wrap object pointers, with the same memory.
+    std::string field_kind(uintptr_t f)
+    {
+        const uintptr_t cls = ptr_at(f + m_l.ff_class);
+        auto kind = cls ? fname(cls + m_l.ffc_name) : std::string();
+        return kind == "ObjectPtrProperty" ? "ObjectProperty" : kind == "ClassPtrProperty" ? "ClassProperty" : kind;
+    }
+
+    // Where a container property keeps the property of its first element.
+    int64_t element_at(uintptr_t p, int64_t otherwise)
+    {
+        const auto kind = m_l.props == Props::UProperty ? name_of(class_of(p)) : field_kind(p);
+        const int64_t at = kind == "ArrayProperty" ? m_l.array_inner : kind == "MapProperty" ? m_l.map_key : kind == "SetProperty" ? m_l.set_element : -1;
+        return at >= 0 ? at : otherwise;
+    }
+
+    std::vector<std::pair<std::string, int64_t>> enum_values(uintptr_t e)
+    {
+        std::vector<std::pair<std::string, int64_t>> out;
+        if (m_l.enum_names < 0) return out;
+        const uintptr_t at = e + m_l.enum_names, names = ptr_at(at) & ~uintptr_t(1), values = ptr_at(at + P) & ~uintptr_t(1);
+        const int32_t count = val_at<int32_t>(at + (m_l.enum_split ? 2 * P : P));
+        const int64_t pair = ((m_l.name_size + 7) & ~int64_t(7)) + 8;
+        for (int32_t i = 0; i < count && i < 4096; i++) {
+            const uintptr_t n = names + i * (m_l.enum_split ? m_l.name_size : pair);
+            auto value = mem::read<int64_t>(m_l.enum_split ? values + i * 8 : n + pair - 8);
+            auto text = fname(n);
+            if (!value || text.empty()) break;
+            out.emplace_back(std::move(text), *value);
+        }
+        return out;
+    }
+
+    // ---- function calls -------------------------------------------------------
+
+    uint32_t function_flags(uintptr_t f) const { return m_l.func_flags < 0 ? 0 : val_at<uint32_t>(f + m_l.func_flags); }
+
+    // The parameters in order, the return value (flag 0x400) included. Empty when unknown.
+    std::vector<Prop> params_of(uintptr_t f)
+    {
+        std::vector<Prop> out;
+        if (!validated_properties || m_l.property_flags < 0) return out;
+        for (auto& p : props_of(f, true)) {
+            p.flags = val_at<uint64_t>(p.addr + m_l.property_flags);
+            if (p.flags & 0x80) out.push_back(p);
+        }
+        std::sort(out.begin(), out.end(), [](const Prop& a, const Prop& b) { return a.offset < b.offset; });
+        return out;
+    }
+
+    std::string param_type(const Prop& p)
+    {
+        if (p.type == "BoolProperty") return "bool";
+        if (p.type == "StrProperty") return "string";
+        if (p.type == "StructProperty") return name_of(ptr_at(p.addr + m_l.obj_class));
+        if (p.type == "ObjectProperty") return name_of(ptr_at(p.addr + m_l.obj_class));
+        const auto t = prim(p.type);
+        return t.empty() || t == "ptr" ? p.type : t;
+    }
+
+    void describe(uintptr_t f, json& row, const char* result_key)
+    {
+        json params = json::array();
+        for (auto& p : params_of(f)) {
+            if (p.flags & 0x400) row[result_key] = param_type(p);
+            else params.push_back(param_type(p) + " " + p.name);
+        }
+        row["params"] = params;
+    }
+
+    void set_param(uintptr_t base, const Prop& p, const json& v, std::list<std::wstring>& texts, int depth = 0)
+    {
+        const uintptr_t at = base + p.offset;
+        auto text = [&] { return v.is_string() ? v.get<std::string>() : v.dump(); };
+        auto fail = [&](const char* need) { throw std::runtime_error(p.name + " needs " + need); };
+        const auto t = prim(p.type);
+        if (p.type == "BoolProperty") {
+            const bool on = v.is_boolean() ? v.get<bool>() : text() == "true" || text() == "1";
+            const auto b = val_at<uint8_t>(at + p.byte_offset);
+            mem::write<uint8_t>(at + p.byte_offset, on ? b | p.byte_mask : b & ~p.byte_mask);
+        } else if (p.type == "StrProperty") {
+            auto& w = texts.emplace_back(util::widen(text()));
+            struct { const wchar_t* data; int32_t num, max; } s{ w.c_str(), int32_t(w.size() + 1), int32_t(w.size() + 1) };
+            mem::write(at, s);
+        } else if (p.type == "NameProperty") {
+            // Only a name the game already has can be passed. Object names are all in the cache.
+            const auto want = util::lower(text());
+            for (auto& [i, n] : m_name_cache)
+                if (util::lower(n) == want) { mem::write<int32_t>(at, i); if (m_l.name_size == 12) mem::write<int32_t>(at + (m_l.name_number == 8 ? 4 : 8), i); return; }
+            fail("a name the game already uses");
+        } else if (p.type == "StructProperty" && depth < 3) {
+            // Vectors, rotators and colors: [1, 2, 3] or "1, 2, 3"
+            json list = v;
+            if (v.is_string()) list = json::parse("[" + v.get<std::string>() + "]", nullptr, false);
+            const auto members = props_of(ptr_at(p.addr + m_l.obj_class), true);
+            if (!list.is_array() || list.size() > members.size()) fail("its numbers, separated by commas");
+            for (size_t i = 0; i < list.size(); i++) {
+                if (members[i].offset + members[i].size > p.size) fail("a simpler type");
+                set_param(at, members[i], list[i], texts, depth + 1);
+            }
+        } else if (t == "ptr") {
+            const uintptr_t o = obj_from_id(text());
+            if (!registered_object(o)) fail("an object id such as uobj:0x1234");
+            mem::write(at, o);
+        } else if (!t.empty()) {
+            bool ok = false;
+            try { ok = write_typed(at, t, v); } catch (const std::exception&) {}
+            if (!ok) fail("a number");
+        } else fail("a type Seer can not pass yet");
+    }
+
+    json get_param(uintptr_t base, const Prop& p, int depth = 0)
+    {
+        const uintptr_t at = base + p.offset;
+        if (p.type == "BoolProperty") return (val_at<uint8_t>(at + p.byte_offset) & p.byte_mask) != 0;
+        if (p.type == "StrProperty") return mem::read_wstr(ptr_at(at), 512);
+        if (p.type == "NameProperty") return fname(at);
+        if (p.type == "StructProperty" && depth < 3) {
+            json out = json::object();
+            for (auto& m : props_of(ptr_at(p.addr + m_l.obj_class), true))
+                if (m.offset + m.size <= p.size) out[m.name] = get_param(at, m, depth + 1);
+            return out;
+        }
+        const auto t = prim(p.type);
+        if (t == "ptr") return ptr_at(at) ? json(obj_id(ptr_at(at))) : json();
+        return t.empty() ? json("a " + p.type) : read_typed(at, t);
+    }
+
     std::vector<uintptr_t> funcs_of(uintptr_t cls)
     {
         std::vector<uintptr_t> out;
@@ -1233,6 +1370,9 @@ private:
     {
         for (auto& p : props_of(cls))
             if (p.name == name) return p;
+        // Features saved by 0.4.0 and older have names without the number at the end.
+        for (auto& p : props_of(cls))
+            if (unnumbered(p.name) == name) return p;
         return std::nullopt;
     }
 
@@ -1383,25 +1523,30 @@ private:
         targets::report(t);
     }
 
+    // Static functions live on a class's default object, so a call may fall back to that.
+    uintptr_t find_object(const std::string& cname, const std::string& oname, bool or_default = false)
+    {
+        std::string key = cname + "|" + oname;
+        if (auto it = m_ref_cache.find(key); it != m_ref_cache.end() && registered_object(it->second) && engine_class(class_of(it->second), cname))
+            if (auto n = name_of(it->second); !n.empty() && (oname.empty() || n == oname || unnumbered(n) == oname)) return it->second;
+        uintptr_t close = 0, fallback = 0;
+        for (uintptr_t x : all_objects()) {
+            if (!engine_class(class_of(x), cname)) continue;
+            std::string n = name_of(x);
+            if (n.starts_with("Default__")) { fallback = x; continue; }
+            if (oname.empty() || n == oname) return m_ref_cache[key] = x;
+            // Features saved by 0.4.0 and older have names without the number at the end.
+            if (!close && unnumbered(n) == oname) close = x;
+        }
+        if (close) m_ref_cache[key] = close;
+        return close ? close : or_default ? fallback : 0;
+    }
+
     std::pair<uintptr_t, std::optional<Prop>> resolve_ref(const json& ref, json* element = nullptr)
     {
         retry_properties();
-        std::string cname = ref.value("class", ""), pname = ref.value("property", ""), oname = ref.value("object", "");
-        std::string key = cname + "|" + oname;
-        uintptr_t o = 0;
-        if (auto it = m_ref_cache.find(key); it != m_ref_cache.end() && registered_object(it->second) && name_of(it->second) != "" &&
-                                             engine_class(class_of(it->second), cname) && (oname.empty() || name_of(it->second) == oname))
-            o = it->second;
-        if (!o) {
-            for (uintptr_t x : all_objects()) {
-                std::string n = name_of(x);
-                if (n.rfind("Default__", 0) == 0 || !engine_class(class_of(x), cname)) continue;
-                if (!oname.empty() && n != oname) continue;
-                o = x;
-                break;
-            }
-            if (o) m_ref_cache[key] = o;
-        }
+        std::string pname = ref.value("property", "");
+        uintptr_t o = find_object(ref.value("class", ""), ref.value("object", ""));
         if (!o) return { 0, std::nullopt };
         // Keep the UObject as the lifetime anchor, including for fields inside structs.
         size_t start = 0;
@@ -1425,10 +1570,10 @@ private:
             prop->offset += base;
             prop->owner_size = extent;
             if (!step.selector.empty()) {
-                // Only the default 64-bit UE4 sparse layout with reflected int32 children.
+                // Only the default 64-bit UE4 and UE5 sparse layout with reflected int32 children.
                 const bool map = prop->type == "MapProperty";
                 if (!element || !validated_properties || !registered_object(o) || P != 8 ||
-                    !m_l.name.starts_with("ue4") || prop->size != 80 || !in_bounds(*prop) ||
+                    m_l.name == "ue3" || prop->size != 80 || !in_bounds(*prop) ||
                     (!map && prop->type != "SetProperty") || end != std::string::npos ||
                     !step.selector.starts_with("key:") ||
                     (ref.contains("_seerOwner") && ref.at("_seerOwner") != obj_id(o))) break;
@@ -1437,13 +1582,12 @@ private:
                 auto parsed = std::from_chars(step.selector.data() + 4, last, keyValue);
                 if (parsed.ec != std::errc{} || parsed.ptr != last) break;
                 auto integer_child = [&](int index) {
-                    auto child = ptr_at(prop->addr + m_l.obj_class + index * P);
+                    auto child = ptr_at(prop->addr + element_at(prop->addr, m_l.obj_class) + index * P);
                     if (!child || child == prop->addr || val_at<int32_t>(child + m_l.elem_size) != 4 ||
                         val_at<int32_t>(child + m_l.array_dim) != 1) return false;
                     if (m_l.props == Props::UProperty)
                         return registered_object(child) && outer_of(child) == prop->addr && name_of(class_of(child)) == "IntProperty";
-                    auto cls = ptr_at(child + m_l.ff_class);
-                    return cls && fname(cls) == "IntProperty";
+                    return field_kind(child) == "IntProperty";
                 };
                 if (!integer_child(0) || (map && !integer_child(1))) break;
                 auto result = sparse_integer(o + prop->offset, map, keyValue,
@@ -1459,9 +1603,9 @@ private:
                 // Only dereference reflected object arrays. Never write into a reallocatable buffer.
                 if (!validated_properties || prop->type != "ArrayProperty" || !in_bounds(*prop) ||
                     prop->size != P + 8) break;
-                auto inner = ptr_at(prop->addr + m_l.obj_class);
+                auto inner = ptr_at(prop->addr + element_at(prop->addr, m_l.obj_class));
                 if (!inner || inner == prop->addr) break;
-                auto kind = m_l.props == Props::UProperty ? name_of(class_of(inner)) : fname(ptr_at(inner + m_l.ff_class));
+                auto kind = m_l.props == Props::UProperty ? name_of(class_of(inner)) : field_kind(inner);
                 const auto stride = val_at<int32_t>(inner + m_l.elem_size);
                 auto at = o + prop->offset;
                 auto data = ptr_at(at);

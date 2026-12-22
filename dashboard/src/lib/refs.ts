@@ -47,7 +47,8 @@ export function pickMember(engine: EngineId, insp: Inspection, m: Member): Picke
     };
   }
   if (engine === "unreal") {
-    if (m.kind === "method") return { engine, label: `${insp.type}.${m.name}`, ref: { engine: "unreal", class: insp.type, function: m.name }, valueType: "float", isMethod: true };
+    if (m.kind === "method") return { engine, label: `${insp.type}.${m.name}`, ref: { engine: "unreal", class: insp.type, function: m.name }, valueType: "float", isMethod: true,
+      boolArg: Array.isArray(m.params) && m.params.length === 1 && m.params[0].startsWith("bool") };
     if (!m.offset) return null;
     const entry: Record<string, Json> = { class: insp.type, property: m.name, type: m.type };
     if (insp.title) entry.object = insp.title;

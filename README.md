@@ -12,6 +12,7 @@ A modding SDK that builds into one proxy DLL (`version.dll` by default). The uni
 - **Hooks.** MinHook (default) or SafetyHook.
 - **Unity Mono support.** A C# bridge plus Harmony, embedded in the DLL.
 - **Unity IL2CPP support.** Scene objects, components, properties, structs, enums and calls with arguments, read through the game's own `il2cpp_` functions. Calls run on the game's main thread.
+- **Unreal Engine 3, 4 and 5.** Seer measures the memory layout in the running game, so there are no per-version offsets to set. It reads and edits properties, structs and array elements, and calls functions with values.
 - **.NET and Godot C# support.** The same C# bridge, loaded into the game's .NET runtime.
 - **GDScript support.** In Godot 4.1 and later, Seer reads and edits script variables, runs methods and makes features through Godot's own extension interface, with no offsets to find. Older Godot versions need a SceneTree address by hand.
 - **32-bit games.** A `win32-universal` build for old 32-bit games.
@@ -82,6 +83,8 @@ npm run build && npm run mock   # Node mock server, same protocol as the DLL
 By loathe. [github.com/Sinnisterly](https://github.com/Sinnisterly) and [ko-fi.com/loathed](https://ko-fi.com/loathed).
 
 Uses MinHook (BSD-2), SafetyHook (Boost 1.0), Zydis (MIT), Harmony (MIT), Dear ImGui (MIT), the Vulkan headers (MIT), nlohmann/json (MIT), React (MIT) and TanStack Virtual (MIT). Their license texts are in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md).
+
+The way Seer measures Unreal layouts follows [Dumper-7](https://github.com/Encryqed/Dumper-7). No code was copied. The test layouts come from [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS).
 
 This is an unofficial tool and is not affiliated with any game or publisher. Use it on games you own, offline or where mods are allowed.
 

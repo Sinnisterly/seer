@@ -108,7 +108,9 @@ IL2CPP discovery follows relevant static game state into fields, reference array
 
 In an Unreal feature, use a property path such as `Stats.Health` for an embedded struct, `Scores[2]` for a fixed array, or `Players[1].Health` for a reflected array of object references. These examples use placeholder names. Seer can also read numeric elements of dynamic arrays. These reads copy the value and leave the array unchanged.
 
-On 64-bit UE4, Seer can read an integer map value with `Scores[key:7]` or check membership with `Unlocked[key:7]`. Both use reflected 32-bit integers and the default 80-byte container with an inline allocation mask. Missing map keys return no value. Set membership returns true or false. Seer skips unknown layouts and does not write to sparse storage.
+On 64-bit UE4 and UE5, Seer can read an integer map value with `Scores[key:7]` or check membership with `Unlocked[key:7]`. Both use reflected 32-bit integers and the default 80-byte container with an inline allocation mask. Missing map keys return no value. Set membership returns true or false. Seer skips unknown layouts and does not write to sparse storage.
+
+Unreal functions can be called from the Explorer, or on a hotkey as a feature. Type vectors and other plain structs as `1, 2, 3`, objects as their `uobj:` id, and names as a name the game already uses. The return value is shown. Functions of a static library need no live object. If Seer reports that it could not find ProcessEvent, see [the offsets format](offsets-format.md#unreal).
 
 Unreal discovery starts at the local player list and checks the first controller, its pawn, and related gameplay objects. It only suggests live nested fields when the full path resolves to the same object and field. Other class suggestions can still appear by name.
 
@@ -124,7 +126,7 @@ Writes to the `dump` folder next to the DLL. **Open the dump folder** opens it.
 | Unity IL2CPP | `il2cpp/dump.cs` (fields with offsets, properties, methods with RVAs and parameters, enum values), `methods.csv`, `script.json` for Il2CppDumper's IDA and Ghidra scripts. Read from the running game, so it works even when the metadata file is encrypted |
 | .NET and Godot C# | `dotnet/dump.cs`, `dotnet/assemblies.txt` |
 | IL2CPP metadata | Seer checks the version and section boundaries before copying a standard file unchanged. It supports legacy offset/size pairs and offset/size/count records, including version 39. See `il2cpp/metadata.txt` for the selected layout and `README.txt` for errors. The runtime listing is independent of this copy. |
-| Unreal | `unreal/objects.txt`, `enums.txt`, `sdk/SDK.hpp`, package headers, and `unresolved.txt` |
+| Unreal | `unreal/objects.txt`, `enums.txt` (with values), `sdk/SDK.hpp`, package headers, and `unresolved.txt` |
 | Godot (GDScript) | `godot/scripts.gd` (variables, constants and methods of the loaded scripts), `scene_tree.txt`, `classes.txt` |
 | Native (any game) | `native/modules.txt`, `exports/`, `rtti_classes.txt`, `classes.hpp`, `strings.txt`, `offsets_scaffold.json` |
 
