@@ -127,5 +127,20 @@ if(LOATHE_ANY_GAME AND LOATHE_WITH_MANAGED)
     add_test(NAME seer.unreal COMMAND ${SEER_NODE} ${PROJECT_SOURCE_DIR}/tests/unreal/run.mjs
       $<TARGET_FILE:loathe_test_fake_unreal> $<TARGET_FILE:seer_linked>)
     set_tests_properties(seer.unreal PROPERTIES FIXTURES_REQUIRED seer_linked TIMEOUT 180)
+    add_test(NAME seer.dashboard_race COMMAND ${CMAKE_COMMAND} -DRACE=ON
+      "-DHOST=$<TARGET_FILE:loathe_test_fake_unity>" "-DDLL=$<TARGET_FILE:seer_linked>"
+      "-DASSEMBLY=$<TARGET_FILE:loathe_test_fake_ga>"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/smoke.cmake")
+    set_tests_properties(seer.dashboard_race PROPERTIES FIXTURES_REQUIRED seer_linked)
   endif()
+endif()
+
+# main_thread::Mutex against a faked game thread of the C# bridges.
+add_executable(seer_main_thread_test main_thread.cpp ${PROJECT_SOURCE_DIR}/runtime/src/core/main_thread.cpp)
+target_include_directories(seer_main_thread_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src ${PROJECT_SOURCE_DIR}/runtime/include)
+target_compile_features(seer_main_thread_test PRIVATE cxx_std_20)
+target_link_libraries(seer_main_thread_test PRIVATE nlohmann_json::nlohmann_json user32)
+if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
+  add_test(NAME seer.main_thread COMMAND seer_main_thread_test)
+  set_tests_properties(seer.main_thread PROPERTIES TIMEOUT 60)
 endif()

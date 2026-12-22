@@ -25,6 +25,7 @@
 #include <deque>
 #include <format>
 #include <mutex>
+#include <optional>
 #include <regex>
 #include <thread>
 #include "desktop_menu.hpp"
@@ -57,51 +58,79 @@ json default_layout()
 }
 
 // Keeps only what renderers understand, so a hand-edited file never breaks a renderer.
+// Anything skipped or replaced with a default is added to problems.
 json clean(const json& in, std::vector<std::string>* problems)
 {
     json d = default_layout();
+    auto bad = [&](std::string why) { if (problems) problems->push_back(std::move(why)); };
     if (!in.is_object()) {
-        if (problems) problems->push_back("the file is not a JSON object");
+        bad("the file is not a JSON object");
         return d;
     }
-    auto str = [&](const char* k, size_t max) {
-        if (in.contains(k) && in[k].is_string()) d[k] = in[k].get<std::string>().substr(0, max);
+    auto str = [&](const json& o, const char* k, const std::string& where) -> std::optional<std::string> {
+        auto v = o.find(k);
+        if (v == o.end()) return std::nullopt;
+        if (v->is_string()) return v->get<std::string>();
+        bad(where + k + " is not text");
+        return std::nullopt;
     };
-    str("title", 60);
-    str("hotkey", 32);
-    str("accent", 7);
-    if (!d["accent"].get<std::string>().empty() && !std::regex_match(d["accent"].get<std::string>(), std::regex("^#[0-9A-Fa-f]{6}$")))
-        d["accent"] = "";
+    if (auto v = str(in, "title", "")) d["title"] = util::cut(*v, 60);
+    if (auto v = str(in, "hotkey", "")) d["hotkey"] = util::cut(*v, 32);
+    if (auto v = str(in, "accent", ""); v && !v->empty()) {
+        if (std::regex_match(*v, std::regex("^#[0-9A-Fa-f]{6}$"))) d["accent"] = *v;
+        else bad("accent is not a color like #3FB950");
+    }
     if (!hotkey::parse(d["hotkey"].get<std::string>()).valid()) {
-        if (problems) problems->push_back("hotkey " + d["hotkey"].get<std::string>() + " is not a key, using Insert");
+        bad("hotkey " + d["hotkey"].get<std::string>() + " is not a key, using Insert");
         d["hotkey"] = "Insert";
     }
-    if (in.contains("width") && in["width"].is_number()) d["width"] = std::clamp(in["width"].get<int>(), 240, 900);
-    if (in.contains("enabled") && in["enabled"].is_boolean()) d["enabled"] = in["enabled"];
-    if (in.contains("renderer") && in["renderer"].is_string()) {
-        std::string r = in["renderer"];
-        if (r == "desktop" || r == "auto" || r == "imgui" || r == "unity" || r == "off") d["renderer"] = r;
+    if (in.contains("width")) {
+        // Clamped as a double: a huge number does not fit in an int.
+        if (in["width"].is_number()) d["width"] = (int)std::clamp(in["width"].get<double>(), 240.0, 900.0);
+        else bad("width is not a number");
     }
-    if (in.contains("tabs") && in["tabs"].is_array()) {
-        json tabs = json::array();
-        for (auto& t : in["tabs"]) {
-            if (!t.is_object() || tabs.size() >= 12) continue;
-            json tab = { { "name", t.value("name", "Tab").substr(0, 40) }, { "items", json::array() } };
-            if (t.contains("items") && t["items"].is_array())
-                for (auto& it : t["items"]) {
-                    if (!it.is_object() || tab["items"].size() >= 200) continue;
-                    std::string type = it.value("type", "");
-                    if (type != "feature" && type != "text" && type != "header" && type != "separator" && type != "all-features") continue;
-                    json item = { { "type", type } };
-                    if (it.contains("id") && it["id"].is_string()) item["id"] = it["id"];
-                    if (it.contains("text") && it["text"].is_string()) item["text"] = it["text"].get<std::string>().substr(0, 200);
-                    if (it.contains("style") && it["style"].is_string()) item["style"] = it["style"];
-                    tab["items"].push_back(item);
+    if (in.contains("enabled")) {
+        if (in["enabled"].is_boolean()) d["enabled"] = in["enabled"];
+        else bad("enabled is not true or false");
+    }
+    if (auto r = str(in, "renderer", "")) {
+        if (*r == "desktop" || *r == "auto" || *r == "imgui" || *r == "unity" || *r == "off") d["renderer"] = *r;
+        else bad("renderer " + *r + " is not known, using auto");
+    }
+    if (!in.contains("tabs")) return d;
+    if (!in["tabs"].is_array()) {
+        bad("tabs is not a list");
+        return d;
+    }
+    json tabs = json::array();
+    int n = 0;
+    for (auto& t : in["tabs"]) {
+        const std::string where = std::format("tab {}: ", ++n);
+        if (!t.is_object()) { bad(where + "skipped, not an object"); continue; }
+        if (tabs.size() >= 12) { bad(where + "skipped, a menu holds 12 tabs"); continue; }
+        json tab = { { "name", util::cut(str(t, "name", where).value_or("Tab"), 40) }, { "items", json::array() } };
+        if (t.contains("items") && !t["items"].is_array()) bad(where + "items is not a list");
+        else if (t.contains("items")) {
+            int i = 0;
+            for (auto& it : t["items"]) {
+                const std::string at = std::format("tab {} item {}: ", n, ++i);
+                if (!it.is_object()) { bad(at + "skipped, not an object"); continue; }
+                if (tab["items"].size() >= 200) { bad(at + "and the rest skipped, a tab holds 200 items"); break; }
+                const std::string type = str(it, "type", at).value_or("");
+                if (type != "feature" && type != "text" && type != "header" && type != "separator" && type != "all-features") {
+                    bad(at + "skipped, unknown type");
+                    continue;
                 }
-            tabs.push_back(tab);
+                json item = { { "type", type } };
+                if (auto v = str(it, "id", at)) item["id"] = *v;
+                if (auto v = str(it, "text", at)) item["text"] = util::cut(*v, 200);
+                if (auto v = str(it, "style", at)) item["style"] = *v;
+                tab["items"].push_back(item);
+            }
         }
-        d["tabs"] = tabs;
+        tabs.push_back(tab);
     }
+    d["tabs"] = tabs;
     return d;
 }
 
@@ -117,17 +146,13 @@ void load()
         return;
     }
     auto path = paths::file(kFile);
-    auto text = files::read(path);
+    auto file = files::load_json(path);  // moves a broken file aside and keeps .bak
     json d = default_layout();
-    if (text) {
-        json raw = json::parse(*text, nullptr, false);
+    if (file.from != files::JsonLoad::From::Missing) {
         std::vector<std::string> problems;
-        if (raw.is_discarded()) problems.push_back("it is not valid JSON");
-        d = clean(raw.is_discarded() ? json() : raw, &problems);
-        if (!problems.empty()) {
-            for (auto& p : problems) log::warn("Menu", "mod_menu.json: {}", p);
-            if (!raw.is_discarded() || !files::move_broken(path).empty()) files::write_atomic(path, d.dump(2));
-        }
+        d = clean(file.doc, &problems);
+        for (auto& p : problems) log::warn("Menu", "mod_menu.json: {}", p);
+        if (!problems.empty()) files::rewrite_clean(path, d);
     }
     std::lock_guard lock(g_mutex);
     g_layout = d;
@@ -377,7 +402,7 @@ void loop()
                 m["enabled"] = l.value("enabled", false);
                 m["visible"] = g_visible.load();
                 json msg = { { "op", "update" }, { "menu", m }, { "hint", menu::hint() } };
-                std::string body = msg.dump();
+                std::string body = msg.dump(-1, ' ', false, json::error_handler_t::replace);
                 if (body != last_sent) {
                     json res = bridge->menu(msg);
                     // Retry pending startup on the next update, even if the layout is unchanged.
@@ -549,6 +574,7 @@ json menu_set(const json& layout_in, bool send)
     if (send) d["enabled"] = true;
     if (!files::write_atomic(paths::file(kFile), d.dump(2)))
         throw std::runtime_error("Could not save the menu. The previous layout is still active.");
+    files::keep_backup(paths::file(kFile));
     if (!d.value("enabled", false)) g_visible = false;  // removed from the game
     {
         std::lock_guard lock(g_mutex);

@@ -3,6 +3,7 @@
 // the main thread, so requests are queued and run there by Pump.
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace Loathe.Bridge
@@ -18,10 +19,17 @@ namespace Loathe.Bridge
         {
             try
             {
+                // Not JSON: the native side asks this every millisecond while the game thread waits.
+                if (request == "drain")
+                {
+                    Pump.Drain();
+                    return "";
+                }
                 var req = Json.Parse(request) as Dictionary<string, object>;
                 if (req == null) return Error("request must be a JSON object");
                 string op = J.Str(req, "op");
                 var args = J.Sub(req, "args");
+                Pump.Request = J.Num(req, "call");
                 // These do their own threading: reflection stays off the game's main thread.
                 object result = OffThread.Contains(op) ? Dispatch(op, args) : Pump.Run(() => Dispatch(op, args));
                 return Json.Write(J.Obj("result", result));
@@ -33,7 +41,7 @@ namespace Loathe.Bridge
             }
         }
 
-        static readonly HashSet<string> OffThread = new HashSet<string> { "search", "discover", "menu.update", "menu.poll", "dump" };
+        static readonly HashSet<string> OffThread = new HashSet<string> { "search", "discover", "menu.update", "menu.poll", "dump", "gamethread" };
 
         static string Error(string message)
         {
@@ -45,6 +53,7 @@ namespace Loathe.Bridge
             switch (op)
             {
                 case "ping": return "pong";
+                case "gamethread": Pump.SetHook(ulong.Parse(J.Str(a, "hook"))); return J.Obj("ok", true);
                 case "tree": return Explorer.Tree(a);
                 case "inspect": return Explorer.Inspect(a);
                 case "set": return Explorer.Set(a);
@@ -96,6 +105,7 @@ namespace Loathe.Bridge
         class Job
         {
             public Func<object> Work;
+            public long Request;
             public bool Cancelled;
             public bool Started;
             public object Result;
@@ -107,6 +117,35 @@ namespace Loathe.Bridge
         static int mainThread = -1;
         static volatile bool installed;
         static volatile bool receivedFrame;
+
+        // The native request this thread is handling.
+        [ThreadStatic] public static long Request;
+
+        // main_thread::bridge_event in the runtime: 0 this is the game thread, 1 and 2 around a job.
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void Hook(int what, long request);
+
+        static volatile Hook hook;
+        static int reportedThread = -1;
+
+        public static void SetHook(ulong value)
+        {
+            // new IntPtr(long) refuses addresses above 2 GB in a 32-bit game.
+            var address = IntPtr.Size == 4 ? new IntPtr(unchecked((int)value)) : new IntPtr((long)value);
+            reportedThread = -1;
+            hook = (Hook)Marshal.GetDelegateForFunctionPointer(address, typeof(Hook));
+        }
+
+        static void Report(Hook to, int what, long request)
+        {
+            try { if (to != null) to(what, request); } catch { }
+        }
+
+        // For a game thread that is waiting in native code: runs the queue now.
+        public static void Drain()
+        {
+            if (OnMainThread) Tick();
+        }
 
         public static bool HasFrame { get { return receivedFrame; } }
         public static bool OnMainThread { get { return Thread.CurrentThread.ManagedThreadId == mainThread; } }
@@ -147,6 +186,12 @@ namespace Loathe.Bridge
         {
             mainThread = Thread.CurrentThread.ManagedThreadId;
             receivedFrame = true;
+            var to = hook;
+            if (to != null && reportedThread != mainThread)
+            {
+                reportedThread = mainThread;
+                Report(to, 0, 0);
+            }
             // Keep each frame cheap: at most a few jobs and about 8 ms.
             var start = DateTime.UtcNow;
             for (int n = 0; n < 16; n++)
@@ -159,8 +204,10 @@ namespace Loathe.Bridge
                     if (job.Cancelled) continue;
                     job.Started = true;
                 }
+                Report(to, 1, job.Request);
                 try { job.Result = job.Work(); }
                 catch (Exception e) { job.Error = e; }
+                finally { Report(to, 2, job.Request); }
                 job.Done.Set();
                 if ((DateTime.UtcNow - start).TotalMilliseconds > 8) return;
             }
@@ -174,7 +221,7 @@ namespace Loathe.Bridge
                 return work(); // Plain .NET hosts do not have an engine frame loop.
             if (!installed || !receivedFrame)
                 throw new InvalidOperationException("Waiting for an engine frame. Try again when loading finishes.");
-            var job = new Job { Work = work };
+            var job = new Job { Work = work, Request = Request };
             lock (Jobs) Jobs.Enqueue(job);
             if (!job.Done.WaitOne(5000))
             {

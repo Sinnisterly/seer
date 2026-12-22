@@ -14,6 +14,8 @@ std::string lower(std::string_view s);
 bool iequals(std::string_view a, std::string_view b);
 std::vector<std::string> split(std::string_view s, char sep);
 std::string trim(std::string_view s);
+// At most max bytes, cut between UTF-8 characters.
+std::string cut(std::string_view s, size_t max);
 
 // "0x1A2B", "1A2B" (hex) or "123" with a leading '#' for decimal. Returns nothing on bad input.
 std::optional<uint64_t> parse_hex(std::string_view s);

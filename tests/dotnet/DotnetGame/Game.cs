@@ -3,6 +3,10 @@
 // DotnetHost.exe the way Godot's exported games start .NET.
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace DotnetGame
@@ -38,8 +42,38 @@ namespace DotnetGame
         // Called by DotnetHost.exe. size carries the number of seconds.
         public static int Run(IntPtr arg, int size) => Loop(size);
 
+        [DllImport("version.dll")] static extern int Loathe_FeatureCount();
+        [DllImport("version.dll")] static extern int Loathe_ToggleFeature(string id);
+
+        // With a frames.flag file: plays a game with a frame loop. It runs the bridge's
+        // queue once a frame, as Godot would, and uses Seer's C API on that same thread.
+        static int Frames(int seconds)
+        {
+            Type pump = null;
+            for (int i = 0; i < 600 && pump == null; i++, Thread.Sleep(100))
+                foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
+                    pump = pump ?? a.GetType("Loathe.Bridge.Pump");
+            if (pump == null) { Console.WriteLine("game: no bridge"); return 1; }
+            pump.GetField("installed", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, true);
+            var tick = (Action)Delegate.CreateDelegate(typeof(Action), pump.GetMethod("Tick"));
+            var clock = Stopwatch.StartNew();
+            long worst = 0, frames = 0, toggles = 0;
+            while (clock.Elapsed.TotalSeconds < seconds)
+            {
+                tick();
+                Thread.Sleep(16);
+                if (clock.Elapsed.TotalSeconds < 3) continue;  // let the features start
+                var call = Stopwatch.StartNew();
+                Loathe_FeatureCount();
+                if (++frames % 20 == 0) toggles += Loathe_ToggleFeature("speed");
+                worst = Math.Max(worst, call.ElapsedMilliseconds);
+            }
+            Console.WriteLine($"game: {frames} frames, {toggles} toggles, longest C API call {worst} ms");
+            return worst < 1000 && toggles > 0 ? 0 : 1;
+        }
         static int Loop(int seconds)
         {
+            if (File.Exists("frames.flag")) return Frames(seconds);
             var p = World.LocalPlayer;
             Console.WriteLine($"game: player {p.Name}, health {p.Health}");
             for (int i = 0; i < seconds * 10; i++)

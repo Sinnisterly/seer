@@ -12,6 +12,15 @@ New:
 - Unreal functions can be called with values, and they return their result. Seer finds ProcessEvent itself. Method features for Unreal work, including static functions.
 - Unreal: map and set lookups work in UE5, and `enums.txt` lists the values.
 
+Menu and dashboard fixes:
+
+- A long menu title or name with accented or non-Latin characters no longer stops the layout from saving.
+- A wrong value in `mod_menu.json` is skipped and logged. It no longer stops features and the dashboard from starting.
+- When Seer has to clean up `mod_menu.json`, it keeps your original as a `.broken` copy, and it keeps a `.bak` of the last good menu.
+- New features with long names get shorter ids, so the C API can find them. Ids already in your files stay the same.
+- Starting the dashboard while it is stopping no longer crashes the game.
+- Unity (Mono) and Godot C# games no longer freeze for seconds when the game thread calls the C API, for example from a C# menu, while features are on.
+
 Things that work differently now:
 
 - `targets::get()` returns `std::optional<Target>` instead of a pointer. C++ mods that wrote `auto* t = targets::get(...)` need `auto t`. The C API is unchanged.

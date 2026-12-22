@@ -644,6 +644,49 @@ await session(async request => {
   assert.ok(rows.some(r => (BigInt(r.address) & 0xffffn) === 0xfffcn), "Missed a value on the read boundary");
 });
 
+const menuFile = join(dir, "mod_menu.json");
+const keptCopy = text => readdirSync(dir).some(n => n.startsWith("mod_menu.broken.") && readFileSync(join(dir, n), "utf8") === text);
+
+// A menu file that needs cleaning is copied before it is rewritten.
+const oddKey = JSON.stringify({version:1, title:"Mine", hotkey:"NotAKey"});
+writeFileSync(menuFile, oddKey);
+await session(async request => {
+  assert.equal((await request("menu.get")).layout.title, "Mine");
+  assert.ok(keptCopy(oddKey), "The original menu file was not kept");
+  assert.equal(JSON.parse(readFileSync(menuFile + ".bak", "utf8")).title, "Mine");
+});
+
+// One wrong-typed value in the menu file is skipped on its own, and everything still starts.
+const oddTypes = JSON.stringify({version:1, width:1e300, title:7, tabs:[
+  {name:5, items:[{type:7}, {type:"header", text:"Kept"}]}]});
+writeFileSync(menuFile, oddTypes);
+await session(async request => {
+  const {layout} = await request("menu.get");
+  assert.deepEqual(layout.tabs, [{name:"Tab", items:[{type:"header", text:"Kept"}]}]);
+  assert.equal(layout.width, 900);
+  assert.ok(keptCopy(oddTypes));
+});
+
+await session(async request => {
+  // Long text is cut between characters, so the layout still saves.
+  const long = n => "a".repeat(n - 1) + "\u00e9";
+  const {layout} = await request("menu.set", {layout:{title:long(60), tabs:[{name:long(40), items:[{type:"text", text:long(200)}]}]}});
+  assert.equal(layout.title, "a".repeat(59));
+  assert.equal(layout.tabs[0].name, "a".repeat(39));
+  assert.equal(layout.tabs[0].items[0].text, "a".repeat(199));
+});
+
+await session(async request => {
+  // Ids made from long names fit LoatheFeature.id, which is char[64], and stay unique.
+  const name = "a".repeat(80);
+  for (let i = 0; i < 2; i++) await request("features.add", {feature:{name, kind:"freeze", value:5, target:gold}});
+  const ids = (await request("features.list")).defs.filter(f => f.name === name).map(f => f.id);
+  assert.equal(new Set(ids).size, 2);
+  assert.ok(ids.every(id => id.length < 64), "Ids are too long: " + ids);
+  for (const id of ids) await request("features.remove", {id});
+});
+rmSync(menuFile);
+
 // The game's own thread can use the feature API while the features are working, including
 // from inside a method that a feature is calling.
 writeFileSync(featureFile, JSON.stringify({version:1, features:[

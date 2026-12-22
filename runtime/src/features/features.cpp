@@ -475,6 +475,8 @@ std::string make_id(const std::string& name)
     std::string id;
     for (char c : util::lower(name)) id += isalnum((unsigned char)c) ? c : '-';
     if (id.empty()) id = "feature";
+    // LoatheFeature.id is char[64] in the C API. 58 leaves room for the "-2" that keeps ids unique.
+    id = util::cut(id, 58);
     std::string out = id;
     for (int n = 2; g_items.count(out); n++) out = std::format("{}-{}", id, n);
     return out;

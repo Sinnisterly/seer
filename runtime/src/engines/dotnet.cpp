@@ -4,6 +4,7 @@
 // (LoatheBridgeNet.dll) in the game's runtime. The bridge is the same code as the
 // Unity Mono bridge, built with SEER_DOTNET, so every explorer feature works the same.
 #include "core/internal.hpp"
+#include "core/main_thread.hpp"
 #include "engines/bridge_file.hpp"
 #include "engines/common.hpp"
 #include "engines/factories.hpp"
@@ -132,7 +133,9 @@ private:
     std::atomic<bool> m_stop{ false };
     std::atomic<HandleFn> m_handle{ nullptr };
     FreeFn m_free = nullptr;
-    std::mutex m_call_mutex;
+    // Held across the bridge call, which may wait for the game thread. Taken after
+    // the features and targets locks, never before them.
+    main_thread::Mutex m_call_mutex;
 
     bool wait(int ms)
     {
@@ -183,6 +186,7 @@ private:
         m_free = reinterpret_cast<FreeFn>(table[1]);
         m_handle = reinterpret_cast<HandleFn>(table[0]);
         log::info(".NET", "bridge is up ({})", m_label);
+        hook_game_thread();
         bind_all();
     }
 
@@ -228,7 +232,8 @@ private:
         HandleFn handle = m_handle;
         if (!handle) throw std::runtime_error("the .NET bridge is still starting");
         std::lock_guard lock(m_call_mutex);
-        std::string req = json{ { "op", op }, { "args", args } }.dump();
+        main_thread::Call sent;
+        std::string req = json{ { "op", op }, { "args", args }, { "call", sent.id } }.dump(-1, ' ', false, json::error_handler_t::replace);
         char* reply = nullptr;
         auto g = guarded([&] { reply = handle(req.data(), (int)req.size()); });
         if (!g.ok) throw std::runtime_error("the bridge crashed: " + exception_name(g.code));
@@ -238,6 +243,30 @@ private:
         if (out.is_discarded()) throw std::runtime_error("the bridge sent bad JSON");
         if (out.contains("error")) throw std::runtime_error(out["error"].get<std::string>());
         return out.value("result", json());
+    }
+
+    // Lets the runtime run the bridge's queue while the game thread waits for a lock.
+    // A bridge that does not know this keeps working without it.
+    void hook_game_thread()
+    {
+        try {
+            call("gamethread", { { "hook", std::to_string(reinterpret_cast<uintptr_t>(&main_thread::bridge_event)) } });
+        } catch (const std::exception& e) {
+            log::debug(".NET", "game thread calls may stall: {}", e.what());
+            return;
+        }
+        main_thread::set_drain([this] { drain(); });
+    }
+
+    // Only ever on the game thread. Skips m_call_mutex: its holder may be the one
+    // waiting for these jobs.
+    void drain()
+    {
+        HandleFn handle = m_handle;
+        if (!handle) return;
+        guarded([&] {
+            if (char* reply = handle("drain", 5)) m_free(reply);
+        });
     }
 
     static bool ok(const json& j) { return j.is_object() && j.value("ok", false); }

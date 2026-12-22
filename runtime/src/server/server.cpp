@@ -44,6 +44,9 @@ struct Client
 };
 
 std::mutex g_mutex;
+// Held through all of start() and stop(), joins included, so a start cannot assign onto a
+// thread that stop has not joined yet. The threads stop() joins never take it.
+std::mutex g_life;
 std::atomic<bool> g_running{ false };
 std::string g_error;  // why the last start failed, guarded by g_mutex
 SOCKET g_listen = INVALID_SOCKET;
@@ -493,6 +496,7 @@ void broadcast(const std::string& event, const json& data)
 
 bool start()
 {
+    std::lock_guard life(g_life);
     // Logging can call back into broadcast(), so nothing below logs while holding g_mutex.
     std::unique_lock lock(g_mutex);
     if (g_running) return true;
@@ -552,6 +556,9 @@ bool start()
 
 void stop()
 {
+    // At process exit the thread holding it may already be gone, so do not wait for it.
+    std::unique_lock life(g_life, std::defer_lock);
+    if (!detail::shutting_down()) life.lock();
     {
         std::lock_guard lock(g_mutex);
         if (!g_running.exchange(false)) return;

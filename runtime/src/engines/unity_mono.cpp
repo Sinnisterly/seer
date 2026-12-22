@@ -3,6 +3,7 @@
 // Loathe.Bridge.Entry.Handle(string json) -> string json. The bridge runs Unity
 // calls on the main thread.
 #include "core/internal.hpp"
+#include "core/main_thread.hpp"
 #include "engines/common.hpp"
 #include "engines/factories.hpp"
 #include "loathe/guard.hpp"
@@ -151,7 +152,9 @@ private:
     std::atomic<bool> m_stop{ false };
     std::atomic<void*> m_handle{ nullptr };
     void* m_domain = nullptr;
-    std::mutex m_call_mutex;
+    // Held across the bridge call, which may wait for the game thread. Taken after
+    // the features and targets locks, never before them.
+    main_thread::Mutex m_call_mutex;
 
     bool attach()
     {
@@ -236,6 +239,7 @@ private:
             return log::error("Unity", "the bridge failed to start: {}", exc ? describe(exc) : "crash");
         m_handle = handle;
         log::info("Unity", "bridge is up");
+        hook_game_thread();
         bind_all();
     }
 
@@ -293,7 +297,8 @@ private:
         if (!handle) throw std::runtime_error("the Unity bridge is still starting");
         std::lock_guard lock(m_call_mutex);
         if (!attach()) throw std::runtime_error("could not attach this thread to Mono");
-        std::string req = json{ { "op", op }, { "args", args } }.dump();
+        main_thread::Call sent;
+        std::string req = json{ { "op", op }, { "args", args }, { "call", sent.id } }.dump(-1, ' ', false, json::error_handler_t::replace);
         void* exc = nullptr;
         void* ret = nullptr;
         auto g = guarded([&] {
@@ -310,6 +315,32 @@ private:
         if (out.is_discarded()) throw std::runtime_error("the bridge sent bad JSON");
         if (out.contains("error")) throw std::runtime_error(out["error"].get<std::string>());
         return out.value("result", json());
+    }
+
+    // Lets the runtime run the bridge's queue while the game thread waits for a lock.
+    // A bridge that does not know this keeps working without it.
+    void hook_game_thread()
+    {
+        try {
+            call("gamethread", { { "hook", std::to_string(reinterpret_cast<uintptr_t>(&main_thread::bridge_event)) } });
+        } catch (const std::exception& e) {
+            log::debug("Unity", "game thread calls may stall: {}", e.what());
+            return;
+        }
+        main_thread::set_drain([this] { drain(); });
+    }
+
+    // Only ever on the game thread, which Mono already knows. Skips m_call_mutex: its
+    // holder may be the one waiting for these jobs.
+    void drain()
+    {
+        void* handle = m_handle;
+        if (!handle) return;
+        void* exc = nullptr;
+        guarded([&] {
+            void* argv[1] = { m_api.string_new(m_domain, "drain") };
+            m_api.runtime_invoke(handle, nullptr, argv, &exc);
+        });
     }
 
     static bool ok(const json& j) { return j.is_object() && j.value("ok", false); }

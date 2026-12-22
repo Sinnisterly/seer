@@ -38,6 +38,13 @@ HHOOK g_hook = nullptr;
 thread_local bool t_draining = false;
 // Senders of the jobs this thread is running, outermost first.
 thread_local std::vector<DWORD> t_senders;
+// The same for bridge jobs, by request. A sender that gave up has ended its request.
+thread_local std::vector<long long> t_calls;
+std::atomic<DWORD> g_bridge_thread{ 0 };
+std::function<void()> g_drain;  // guarded by g_mutex
+std::atomic<long long> g_next_call{ 1 };
+// Requests still waiting and their threads, guarded by g_waits_mutex.
+std::vector<std::pair<long long, DWORD>>& g_calls = *new std::vector<std::pair<long long, DWORD>>;
 
 // Which Mutex each blocked thread is waiting for, and who holds it.
 std::mutex g_waits_mutex;
@@ -50,6 +57,8 @@ bool stopped_for_us(DWORD thread)
     // A chain of waits, no longer than the number of waiting threads.
     for (size_t step = 0; thread && step <= g_waits.size(); step++) {
         if (std::find(t_senders.begin(), t_senders.end(), thread) != t_senders.end()) return true;
+        for (auto& [id, from] : g_calls)
+            if (from == thread && std::find(t_calls.begin(), t_calls.end(), id) != t_calls.end()) return true;
         auto it = std::find_if(g_waits.begin(), g_waits.end(), [&](auto& w) { return w.first == thread; });
         if (it == g_waits.end()) return false;
         thread = it->second->load();
@@ -187,6 +196,50 @@ bool run(const std::function<void()>& fn, int timeout_ms)
     return true;
 }
 
+void set_drain(std::function<void()> drain)
+{
+    std::lock_guard lock(g_mutex);
+    g_drain = std::move(drain);
+}
+
+void bridge_event(int what, long long call) noexcept
+{
+    try {
+        if (what == kGameThread) g_bridge_thread = GetCurrentThreadId();
+        else if (what == kEnter) t_calls.push_back(call);
+        else if (what == kLeave && !t_calls.empty()) t_calls.pop_back();
+    } catch (...) {
+    }
+}
+
+Call::Call() : id(g_next_call++)
+{
+    std::lock_guard lock(g_waits_mutex);
+    g_calls.emplace_back(id, GetCurrentThreadId());
+}
+
+Call::~Call()
+{
+    std::lock_guard lock(g_waits_mutex);
+    std::erase_if(g_calls, [&](auto& c) { return c.first == id; });
+}
+
+namespace {
+void drain_bridge()
+{
+    std::function<void()> drain_it;
+    {
+        std::lock_guard lock(g_mutex);
+        drain_it = g_drain;
+    }
+    if (!drain_it) return;
+    try {
+        drain_it();
+    } catch (...) {
+    }
+}
+}
+
 void Mutex::lock()
 {
     const DWORD self = GetCurrentThreadId();
@@ -196,8 +249,9 @@ void Mutex::lock()
             std::lock_guard lock(g_mutex);
             main = g_thread;
         }
+        const DWORD game = g_bridge_thread;
         // Every other thread just blocks. Until the main thread is known, any thread may be it.
-        if (main && main != self) {
+        if ((main || game) && main != self && game != self) {
             if (m_mutex.try_lock()) break;
             {
                 std::lock_guard lock(g_waits_mutex);
@@ -211,7 +265,10 @@ void Mutex::lock()
         if (stopped_for_us(m_owner)) return;
         if (m_mutex.try_lock()) break;
         // Also from inside a job, where drain() would not run another one.
-        if (main && !detail::unity_closing() && !detail::shutting_down()) run_jobs();
+        if (!detail::unity_closing() && !detail::shutting_down()) {
+            if (main == self) run_jobs();
+            if (game == self) drain_bridge();
+        }
         Sleep(1);
     }
     if (!m_depth++) m_owner = self;
