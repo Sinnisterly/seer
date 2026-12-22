@@ -110,6 +110,9 @@ V3 ret_v3(void*) { return { (float)g_seed, 2, 3 }; }
 V5 ret_v5(void*) { return { (float)g_seed, 2, 3, 4, 5 }; }
 int g_slot = 9;
 int* ret_ref(void*) { return &g_slot; }
+// Code of their own for the skip checks.
+void tick_code(void*) { g_slot += 1; }
+void drain_code(void*) { g_slot += 2; }
 // Leaves a nonzero value in the float return register, so a skip must clear it.
 double poison_value() { return 99.1; }  // nonzero in its low 32 bits too
 double (*volatile g_poison)() = poison_value;
@@ -608,6 +611,15 @@ void build()
     compiled("Ref", g_int, (void*)&ret_ref, [](void* code) { return box(g_int, ((int* (*)(void*))code)(nullptr), 4); });
     static Type int_ref{ 0x08, g_int, true };
     combat->methods.back()->ret = &int_ref;
+    // A method the class lists twice still has one owner.
+    auto timer = cls(game, "Game", "Timer", g_object);
+    method(timer, "Tick", g_void, {}, [](void*, void**) { return (void*)nullptr; }, true)->code = (void*)&tick_code;
+    timer->methods.push_back(timer->methods.back());
+    // A method inherited from a generic instance, which no image lists.
+    auto pool = cls(game, "Game", "Pool`1", g_object);
+    game->classes.pop_back();
+    method(pool, "Drain", g_void, {}, [](void*, void**) { return (void*)nullptr; }, true)->code = (void*)&drain_code;
+    cls(game, "Game", "BulletPool", pool);
     g_manager = alloc(p_manager);
     at<int>(g_manager, mf_day->offset) = 3;
     memcpy(gf_manager->sdata, &g_manager, P);

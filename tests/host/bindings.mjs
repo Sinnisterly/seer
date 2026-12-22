@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -52,6 +52,7 @@ async function session(body) {
   }
 }
 
+const log = () => readFileSync(join(dir, "seer.log"), "utf8");
 const ref = extra => ({engine: "unity", ...player, instance: "first", ...extra});
 const health = {engine: "unity", binding: "Player.Health"};
 
@@ -84,6 +85,18 @@ try {
     assert.equal(await value("godMode"), true);
     await request("ref.call", {ref: ref({method: "AddGold"}), args: [5]});
     assert.equal(await value("gold"), 55);
+
+    // Skipping a method whose code other methods share would skip them all.
+    const skip = await request("features.add", {feature: {kind: "patch", name: "Skip reset", bytes: "C3", target: ref({method: "ResetAll"})}});
+    await refused("features.toggle", {id: skip.id, on: true});
+    assert.match(log(), /Skip reset: .*shares its code/);
+    const own = (cls, method) => ({engine: "unity", ns: "Game", class: cls, method});
+    const tick = await request("features.add", {feature: {kind: "patch", name: "Skip tick", bytes: "C3", target: own("Timer", "Tick")}});
+    await request("features.toggle", {id: tick.id, on: true});
+    await request("features.toggle", {id: tick.id, on: false});
+    const drain = await request("features.add", {feature: {kind: "patch", name: "Skip drain", bytes: "C3", target: own("BulletPool", "Drain")}});
+    await refused("features.toggle", {id: drain.id, on: true});
+    assert.match(log(), /Skip drain: .*generic class/);
 
     await request("targets.approve", {name: "Player.Health", index: 0, rva: ""});
     await request("features.toggle", {id: freeze.id, on: true});

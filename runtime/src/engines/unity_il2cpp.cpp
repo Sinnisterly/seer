@@ -834,6 +834,7 @@ public:
         auto& patch = m_skips[code];
         if (!on) return !patch.applied() || patch.restore();
         if (patch.applied() || patch.address()) return patch.apply();  // built before: reuse its stub
+        check_own_code(ref.value("method", ""), m, code);
         std::vector<uint8_t> body;
         if (!guarded([&] { body = skipped_return(m_api.method_get_return_type(m)); }).ok || body.empty()) return false;
         // Without an unwind entry, the next method bounds how much may be overwritten.
@@ -867,18 +868,41 @@ public:
         return skip_code(SkipReturn::Integer);
     }
 
-    // The closest method above code, from a list of every method built on first use.
-    uintptr_t next_method(uintptr_t code)
+    // Every method with its code, sorted by code. Built on first use.
+    const std::vector<std::pair<uintptr_t, void*>>& all_code()
     {
         if (m_code.empty()) {
             for (void* img : m_images)
                 for (void* k : classes_of(img))
                     for (void* m : methods_of(k))
-                        if (uintptr_t at = ptr_at((uintptr_t)m)) m_code.push_back(at);
+                        if (uintptr_t at = ptr_at((uintptr_t)m)) m_code.emplace_back(at, m);
             std::sort(m_code.begin(), m_code.end());
+            m_code.erase(std::unique(m_code.begin(), m_code.end()), m_code.end());
         }
-        auto it = std::upper_bound(m_code.begin(), m_code.end(), code);
-        return it == m_code.end() ? 0 : *it;
+        return m_code;
+    }
+
+    // The linker folds identical bodies and generic instances share theirs, so patching
+    // the code of one method can patch others. Throws unless m is its only owner.
+    void check_own_code(const std::string& name, void* m, uintptr_t code)
+    {
+        const auto& all = all_code();
+        auto first = std::lower_bound(all.begin(), all.end(), std::make_pair(code, (void*)nullptr));
+        size_t owners = 0;
+        bool listed = false;
+        for (auto it = first; it != all.end() && it->first == code; ++it) ++owners, listed |= it->second == m;
+        if (owners > 1)
+            throw std::runtime_error(std::format("{} shares its code with {} other method(s), so skipping it would skip those too", name, owners - (listed ? 1 : 0)));
+        // Image lists hold definitions only, so an unlisted method comes from a generic instance.
+        if (!listed) throw std::runtime_error(name + " belongs to a generic class, whose code other types share, so it can not be skipped");
+    }
+
+    // The closest method above code.
+    uintptr_t next_method(uintptr_t code)
+    {
+        const auto& all = all_code();
+        auto it = std::upper_bound(all.begin(), all.end(), code, [](uintptr_t at, const auto& entry) { return at < entry.first; });
+        return it == all.end() ? 0 : it->first;
     }
 
 private:
@@ -889,7 +913,7 @@ private:
     main_thread::Mutex m_mutex;  // held across on_main
     std::vector<void*> m_images;
     std::unordered_map<uintptr_t, mem::Patch> m_skips;
-    std::vector<uintptr_t> m_code;
+    std::vector<std::pair<uintptr_t, void*>> m_code;
     // field is the static the object came from, or null for one from Unity's object list.
     struct Cached { uintptr_t obj; void* field; };
     std::unordered_map<void*, Cached> m_inst_cache;
