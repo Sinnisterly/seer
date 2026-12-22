@@ -402,7 +402,8 @@ await withHost(async ({request, socket, url}) => {
 await withHost(async ({request}) => {
   const at = async expr => BigInt((await request("mem.resolve", {expr})).address);
   assert.equal(await at("0x30 - 0x10+0x5"), 0x25n);
-  const header = Buffer.from((await request("mem.read", {expr: "GameAssembly.dll", size: 8})).bytes.replaceAll(" ", ""), "hex").readBigUInt64LE();
+  const bits = (await request("hello")).arch === "x86" ? 32 : 64; // [x] reads one pointer
+  const header = BigInt.asUintN(bits, Buffer.from((await request("mem.read", {expr: "GameAssembly.dll", size: 8})).bytes.replaceAll(" ", ""), "hex").readBigUInt64LE());
   assert.equal(await at("[ [GameAssembly.dll+8-8]-[GameAssembly.dll] + GameAssembly.dll ] + 0x10-8"), header + 8n);
   for (const bad of ["[1", "1]", "[]", "[1]"]) await request("mem.resolve", {expr: bad}, false);
   const depth = 400000;
