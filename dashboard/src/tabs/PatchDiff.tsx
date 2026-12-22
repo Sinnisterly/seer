@@ -1,7 +1,7 @@
 // Patch Diff & Codegen: compare two offset sets and export them for menus.
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type { Target, TargetList } from "../protocol";
-import { useEvent, useStore } from "../lib/store";
+import { useEvent, useLoad, useStore } from "../lib/store";
 import { diff, offsetsCs, offsetsHpp, rowsFromDoc, rowsFromLive, type Change, type Row } from "../lib/offsets";
 import { Icon } from "../ui/Icon";
 import { CopyButton, Empty, Seg, download } from "../ui/controls";
@@ -116,7 +116,7 @@ export function PatchDiff() {
     t.request<TargetList>("targets.list").then((r) => setLive(r.targets)).catch(() => {});
     t.request<Doc>("offsets.get").then(setLiveDoc).catch(() => {});
   };
-  useEffect(load, [t]);
+  useLoad(load, [t]);
   useEvent("targets", load);
 
   const rows = (s: Source): Map<string, Row> => (s === "file" ? rowsFromDoc(file?.doc) : s === "live" ? rowsFromLive(live) : rowsFromDoc(upload?.doc));

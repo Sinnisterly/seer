@@ -2,7 +2,7 @@
 // disassembly, struct overlays and a guarded function caller.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { ChainStep, Json } from "../../protocol";
-import { usePoll, useStore } from "../../lib/store";
+import { useLoad, usePoll, useStore } from "../../lib/store";
 import { refFromExpr, type Picked } from "../../lib/refs";
 import { parseFor, parseValue } from "../../lib/num";
 import { Icon } from "../../ui/Icon";
@@ -210,10 +210,8 @@ function CodeTool({ expr, setExpr, onFeature }: ToolProps) {
   const [lines, setLines] = useState<{ address: string; text: string; len: number }[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [input, setInput] = useState(expr);
-  useEffect(() => {
-    setInput(expr);
-    t.request<{ address: string; text: string; len: number }[]>("disasm", { expr, count: 32 }).then((r) => { setLines(r); setError(null); }).catch((e) => setError(errText(e)));
-  }, [t, expr]);
+  useEffect(() => setInput(expr), [expr]);
+  useLoad(() => t.request<{ address: string; text: string; len: number }[]>("disasm", { expr, count: 32 }).then((r) => { setLines(r); setError(null); }).catch((e) => setError(errText(e))), [t, expr]);
   const patchPick = (addr: string, len: number, bytes: string): Picked | null => {
     const p = nativePick(addr, "uint8");
     if (!p) return null;
@@ -253,7 +251,7 @@ function StructTool({ expr }: ToolProps) {
   const [addr, setAddr] = useState(expr);
   const [rows, setRows] = useState<{ name: string; offset: string; type: string; address: string; value: Json }[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { t.request<{ name: string; size: number }[]>("struct.list").then((l) => { setList(l); if (l[0]) setName((n) => n || l[0].name); }).catch(() => {}); }, [t]);
+  useLoad(() => t.request<{ name: string; size: number }[]>("struct.list").then((l) => { setList(l); if (l[0]) setName((n) => n || l[0].name); }).catch(() => {}), [t]);
   usePoll(async (alive) => {
     try {
       const r = await t.request<{ rows: typeof rows }>("struct.view", { expr: addr, struct: name });

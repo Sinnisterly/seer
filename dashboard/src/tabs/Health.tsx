@@ -2,7 +2,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { HookRow, Json, LogLine, Status, Target, TargetList, Watch } from "../protocol";
-import { useEvent, useRequest, useStore } from "../lib/store";
+import { useEvent, useLoad, useRequest, useStore } from "../lib/store";
 import { Icon } from "../ui/Icon";
 import { CopyButton, Empty, IconBtn, Seg, Sparkline, StatusBadge, Switch, download } from "../ui/controls";
 import { Tip } from "../ui/Tooltip";
@@ -246,7 +246,7 @@ function LogCard() {
   const [follow, setFollow] = useState(true);
   const box = useRef<HTMLDivElement>(null);
 
-  useEffect(() => { t.request<LogLine[]>("logs.tail", { after: 0, max: 1000 }).then(setLines).catch(() => {}); }, [t]);
+  useLoad(() => t.request<LogLine[]>("logs.tail", { after: 0, max: 1000 }).then(setLines).catch(() => {}), [t]);
   useEvent<LogLine>("log", (l) => setLines((x) => (x.length > 3000 ? [...x.slice(-2500), l] : [...x, l])));
 
   const rank = { debug: 0, info: 1, warn: 2, error: 3 };

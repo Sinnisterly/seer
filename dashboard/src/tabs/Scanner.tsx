@@ -2,7 +2,7 @@
 // game, even ones with no names to go on.
 import { useCallback, useEffect, useState } from "react";
 import type { Json, ScanMode, ScanResults, ScanRow, ScanStatus, ScanType } from "../protocol";
-import { useEvent, useStore } from "../lib/store";
+import { useEvent, useLoad, useStore } from "../lib/store";
 import type { Picked } from "../lib/refs";
 import { parseValue } from "../lib/num";
 import { Icon } from "../ui/Icon";
@@ -59,9 +59,7 @@ export function Scanner() {
     }
   }, [t]);
 
-  useEffect(() => {
-    t.request<ScanStatus>("scan.status").then((s) => { setStatus(s); if (s.round > 0) { setType(s.type); loadResults(); } }).catch(() => {});
-  }, [t, loadResults]);
+  useLoad(() => t.request<ScanStatus>("scan.status").then((s) => { setStatus(s); if (s.round > 0) { setType(s.type); loadResults(); } else setRes(null); }).catch(() => {}), [t, loadResults]);
 
   useEvent<Partial<ScanStatus>>("scan", (d) => {
     setStatus((s) => ({ ...(s ?? { busy: false, progress: 0, count: 0, round: 0, type, message: "", tooMany: false }), ...d }));

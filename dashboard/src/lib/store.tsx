@@ -116,9 +116,19 @@ export function usePoll(fn: (alive: () => boolean) => Promise<void> | void, ms: 
   }, [...deps, enabled, ms]);
 }
 
+// Runs fn when the socket is open: on mount, when deps change and again after a
+// reconnect. Whatever it loads must not replace something the user has not saved.
+export function useLoad(fn: () => unknown, deps: unknown[]) {
+  const { conn } = useStore();
+  useEffect(() => {
+    if (conn === "open") fn();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conn, ...deps]);
+}
+
 // Runs a request and reloads it when deps change. Errors are kept, not thrown.
 export function useRequest<T>(op: string, args: unknown, deps: unknown[] = []) {
-  const { t, conn } = useStore();
+  const { t } = useStore();
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -134,9 +144,6 @@ export function useRequest<T>(op: string, args: unknown, deps: unknown[] = []) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [t, op, JSON.stringify(args)]);
-  useEffect(() => {
-    if (conn === "open") reload();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reload, conn, ...deps]);
+  useLoad(reload, [reload, ...deps]);
   return { data, error, loading, reload, setData };
 }

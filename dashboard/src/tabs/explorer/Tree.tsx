@@ -3,7 +3,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EngineId, TreeNode } from "../../protocol";
-import { useStore } from "../../lib/store";
+import { useLoad, useStore } from "../../lib/store";
 import { Icon } from "../../ui/Icon";
 import { Tip } from "../../ui/Tooltip";
 import { Empty } from "../../ui/controls";
@@ -40,12 +40,11 @@ export function Tree({ engine, selected, onSelect, reloadKey }: { engine: Engine
     }
   }, [t, engine]);
 
-  // New engine or refresh: drop everything and reload the open branches.
-  useEffect(() => {
+  // New engine, refresh or reconnect: drop everything and reload the open branches.
+  useLoad(() => {
     setKids(new Map());
     load("");
     open.forEach((id) => load(id));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine, reloadKey]);
   useEffect(() => setOpen(new Set()), [engine]);
 

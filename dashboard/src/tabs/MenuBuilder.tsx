@@ -2,7 +2,7 @@
 // that looks like the game's ImGui window, then send it to the game.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FeatureView, Hint, MenuItem, MenuItemType, MenuLayout, MenuStatus, ResolvedItem } from "../protocol";
-import { useEvent, useStore } from "../lib/store";
+import { useEvent, useLoad, useStore } from "../lib/store";
 import { Icon } from "../ui/Icon";
 import { Empty, HotkeyInput, IconBtn, Kbd, Slider } from "../ui/controls";
 import { Tip } from "../ui/Tooltip";
@@ -129,10 +129,13 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
 
   const loadFeats = useCallback(() => t.request<{ features: FeatureView[] }>("features.list").then((r) => setFeats(r.features)).catch(() => {}), [t]);
   const loadStatus = useCallback(() => t.request<{ status: MenuStatus; hint: Hint }>("menu.status").then((r) => { setStatus(r.status); setHint(r.hint); }).catch(() => {}), [t]);
-  useEffect(() => {
-    t.request<{ layout: MenuLayout; status: MenuStatus; hint: Hint }>("menu.get").then((r) => { if (!draft) { setLayout(r.layout); setTabs(withKeys(r.layout)); } setStatus(r.status); setHint(r.hint); }).catch(() => {});
+  // A reload after a reconnect leaves unsaved edits alone.
+  const unsaved = useRef(dirty);
+  unsaved.current = dirty;
+  useLoad(() => {
+    t.request<{ layout: MenuLayout; status: MenuStatus; hint: Hint }>("menu.get").then((r) => { if (!unsaved.current) { setLayout(r.layout); setTabs(withKeys(r.layout)); } setStatus(r.status); setHint(r.hint); }).catch(() => {});
     loadFeats();
-  }, [t, draft, loadFeats]);
+  }, [t, loadFeats]);
   useEffect(() => {
     if (dirty && layout) drafts.set(t, { layout, tabs, tab });
     else drafts.delete(t);

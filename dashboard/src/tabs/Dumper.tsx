@@ -1,8 +1,8 @@
 // Dumper: writes everything the game knows about itself into the dump folder
 // next to the DLL, for reading in a text editor, dnSpy, IDA or Ghidra.
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { DumpStatus, GameInfo } from "../protocol";
-import { useEvent, useStore } from "../lib/store";
+import { useEvent, useLoad, useStore } from "../lib/store";
 import { Icon } from "../ui/Icon";
 import { CopyButton } from "../ui/controls";
 import { Term } from "../ui/Term";
@@ -32,7 +32,7 @@ export function Dumper() {
   const [st, setSt] = useState<DumpStatus | null>(null);
   const [picked, setPicked] = useState<Set<Part>>(new Set(["engine", "metadata", "native"]));
 
-  useEffect(() => {
+  useLoad(() => {
     t.request<GameInfo>("game.info").then(setInfo).catch(() => {});
     t.request<DumpStatus>("dump.status").then(setSt).catch(() => {});
   }, [t]);
