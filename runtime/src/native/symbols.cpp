@@ -48,36 +48,40 @@ void load_from(const json& section)
 {
     if (!section.is_object()) return;
     for (auto& [name, def] : section.items()) {
-        if (!def.is_object() || !def.contains("fields") || !def["fields"].is_object()) {
-            log::warn("Symbols", "Struct {} has no fields, skipped", name);
-            continue;
-        }
-        Struct s;
-        s.name = name;
-        s.size = (uint32_t)util::parse_hex(def.value("size", "0")).value_or(0);
-        for (auto& [fname, f] : def["fields"].items()) {
-            // "health": "0x40 float"  or  {"offset":"0x40","type":"float"}
-            std::string off, type;
-            uint32_t size = 0;
-            if (f.is_string()) {
-                auto parts = util::split(f.get<std::string>(), ' ');
-                off = parts[0];
-                type = parts.size() > 1 ? parts[1] : "int32";
-            } else if (f.is_object()) {
-                off = f.value("offset", "");
-                type = f.value("type", "int32");
-                size = f.value("size", 0u);
-            }
-            auto o = util::parse_hex(off);
-            auto t = type_from(type);
-            if (!o || !t) {
-                log::warn("Symbols", "Field {}.{} is not valid, skipped", name, fname);
+        try {
+            if (!def.is_object() || !def.contains("fields") || !def["fields"].is_object()) {
+                log::warn("Symbols", "Struct {} has no fields, skipped", name);
                 continue;
             }
-            s.fields.push_back({ fname, (uint32_t)*o, *t, size });
+            Struct s;
+            s.name = name;
+            s.size = (uint32_t)util::parse_hex(def.value("size", "0")).value_or(0);
+            for (auto& [fname, f] : def["fields"].items()) {
+                // "health": "0x40 float"  or  {"offset":"0x40","type":"float"}
+                std::string off, type;
+                uint32_t size = 0;
+                if (f.is_string()) {
+                    auto parts = util::split(f.get<std::string>(), ' ');
+                    off = parts[0];
+                    type = parts.size() > 1 ? parts[1] : "int32";
+                } else if (f.is_object()) {
+                    off = f.value("offset", "");
+                    type = f.value("type", "int32");
+                    size = f.value("size", 0u);
+                }
+                auto o = util::parse_hex(off);
+                auto t = type_from(type);
+                if (!o || !t) {
+                    log::warn("Symbols", "Field {}.{} is not valid, skipped", name, fname);
+                    continue;
+                }
+                s.fields.push_back({ fname, (uint32_t)*o, *t, size });
+            }
+            std::sort(s.fields.begin(), s.fields.end(), [](auto& a, auto& b) { return a.offset < b.offset; });
+            add(std::move(s));
+        } catch (const std::exception& e) {
+            log::warn("Symbols", "Struct {} is not valid, skipped: {}", name, e.what());
         }
-        std::sort(s.fields.begin(), s.fields.end(), [](auto& a, auto& b) { return a.offset < b.offset; });
-        add(std::move(s));
     }
 }
 

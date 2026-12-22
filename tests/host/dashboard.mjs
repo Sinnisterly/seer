@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import net from "node:net";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, renameSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, renameSync, mkdirSync, mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -360,3 +360,50 @@ await withHost(async ({request, socket, url}) => {
     .then(response => response.json()).then(body => body.ok, () => false);
   assert.ok(!alive, "The server never idled out after the dashboard closed");
 });
+// Each session starts the game again over files a user could have left behind.
+async function session(body) {
+  const child = spawn(join(dir, basename(host)), ["6", "300", "--test-pipe"], {cwd: dir, windowsHide: true});
+  const exited = once(child, "exit");
+  try {
+    const {socket, request} = await connect(child);
+    try {
+      // The fixture expects at least one engine call from a worker thread before it exits.
+      assert.ok((await request("explorer.classes", {engine:"unity"})).classes.length);
+      await body(request);
+      // A feature still ticking at exit would leave the fixture's thread attach unbalanced.
+      for (const f of (await request("features.list")).defs)
+        if (f.enabled) await request("features.toggle", {id:f.id, on:false});
+    } finally { socket.close(); }
+  } finally {
+    assert.equal((await exited)[0], 0);
+  }
+}
+const featureFile = join(dir, "mod_features.json");
+const gold = {engine:"unity", ns:"Game", class:"Player", instance:"first", field:"gold"};
+const featureNames = async request => (await request("features.list")).defs.map(f => f.name).sort();
+
+// One wrong-typed entry is skipped on its own, and the user's file stays recoverable.
+const damaged = JSON.stringify({version:1, features:[
+  {name:5},
+  {name:"Bad flag", kind:"freeze", target:gold, value:1, enabled:"yes"},
+  {name:"Bad offset", kind:"patch", bytes:"90", patch_offset:"x", target:gold},
+  {name:"Good", kind:"freeze", target:gold, value:64, enabled:true}]});
+writeFileSync(featureFile, damaged);
+await session(async request => {
+  assert.deepEqual(await featureNames(request), ["Good"]);
+  await expectGold(64);
+  assert.ok(readdirSync(dir).some(n => n.startsWith("mod_features.broken.") && readFileSync(join(dir, n), "utf8") === damaged));
+});
+
+const damagedOffsets = JSON.stringify({
+  targets:[{name:5, anchors:[{kind:"string"}]}],
+  rvas:{Odd:{module:7, rva:"0x10"}, Fine:{module:"GameAssembly.dll", rva:"0x40"}},
+  structs:{Bad:{size:4, fields:{hp:"0x10 int32"}}}});
+writeFileSync(join(dir, "mod_offsets.json"), damagedOffsets);
+await session(async request => {
+  const {targets} = await request("targets.list");
+  assert.equal(targets.find(t => t.name === "Fine")?.status, "ok");
+  assert.equal(targets.find(t => t.name === "Odd")?.status, "broken");
+  assert.ok(readdirSync(dir).some(n => n.startsWith("mod_offsets.broken.") && readFileSync(join(dir, n), "utf8") === damagedOffsets));
+});
+rmSync(join(dir, "mod_offsets.json"));

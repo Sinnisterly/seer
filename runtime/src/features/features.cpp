@@ -450,7 +450,9 @@ bool valid(const json& f, std::string& why)
     if (!f.contains("target") || !f["target"].is_object()) { why = "missing target"; return false; }
     for (const char* k : { "on_args", "off_args" })
         if (f.contains(k) && (!f[k].is_array() || f[k].size() > 6)) { why = std::string(k) + " must be a list of up to 6 values"; return false; }
-    if (f.contains("hold") && !f["hold"].is_boolean()) { why = "hold must be true or false"; return false; }
+    for (const char* k : { "hold", "enabled" })
+        if (f.contains(k) && !f[k].is_boolean()) { why = std::string(k) + " must be true or false"; return false; }
+    if (f.contains("patch_offset") && !f["patch_offset"].is_number_integer()) { why = "patch_offset must be a whole number"; return false; }
     for (const char* k : { "value", "min", "max", "step", "clamp_min", "clamp_max", "on_value", "off_value" })
         if (f.contains(k) && !f[k].is_number()) { why = std::string(k) + " must be a number"; return false; }
     for (const char* k : { "group", "description", "hotkey", "value_type", "id" })
@@ -462,6 +464,12 @@ bool valid(const json& f, std::string& why)
         if (!std::regex_match(b, re)) { why = "bytes must be 1 to 64 hex bytes like 90 90 C3"; return false; }
     }
     return true;
+}
+
+// For log messages about entries whose name may be missing or not text.
+std::string label(const json& f)
+{
+    return f.is_object() && f.contains("name") && f["name"].is_string() ? f["name"].get<std::string>() : "?";
 }
 
 void add_state(json def, bool enabled)
@@ -647,7 +655,7 @@ void load_player()
         for (auto f : list) {
             std::string why;
             if (!valid(f, why)) {
-                log::warn("Features", "Packed feature {} skipped: {}", f.is_object() ? f.value("name", "?") : "?", why);
+                log::warn("Features", "Packed feature {} skipped: {}", label(f), why);
                 continue;
             }
             bool on = false;
@@ -678,11 +686,13 @@ void load()
     if (!list.is_array()) { problems.push_back("\"features\" must be a list"); list = json::array(); }
     for (auto& f : list) {
         std::string why;
-        if (!valid(f, why)) {
-            problems.push_back(std::format("{} skipped: {}", f.is_object() ? f.value("name", "?") : "?", why));
-            continue;
+        try {
+            if (!valid(f, why)) problems.push_back(std::format("{} skipped: {}", label(f), why));
+            else add_state(f, f.value("enabled", false));
+        } catch (const std::exception& e) {
+            // A wrong type deeper in the target only costs this entry.
+            problems.push_back(std::format("{} could not start: {}", label(f), e.what()));
         }
-        add_state(f, f.value("enabled", false));
     }
     if (!problems.empty()) {
         for (auto& p : problems) log::warn("Features", "mod_features.json: {}", p);

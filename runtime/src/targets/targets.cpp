@@ -73,6 +73,7 @@ bool valid_target(const json& t, std::string& why)
 {
     if (!t.is_object()) { why = "not an object"; return false; }
     if (!t.contains("name") || !t["name"].is_string() || t["name"].get<std::string>().empty()) { why = "missing name"; return false; }
+    if (t.contains("module") && !t["module"].is_string()) { why = "module must be text"; return false; }
     if (!t.contains("anchors") || !t["anchors"].is_array() || t["anchors"].empty()) { why = "needs at least one anchor"; return false; }
     for (auto& a : t["anchors"]) {
         if (!a.is_object() || !a.contains("kind") || !a["kind"].is_string()) { why = "an anchor has no kind"; return false; }
@@ -94,7 +95,7 @@ json clean(const json& in, std::vector<std::string>& problems)
             for (auto& t : v) {
                 std::string why;
                 if (valid_target(t, why)) arr.push_back(t);
-                else problems.push_back(std::format("target {} skipped: {}", t.is_object() ? t.value("name", "?") : "?", why));
+                else problems.push_back(std::format("target {} skipped: {}", t.is_object() && t.contains("name") && t["name"].is_string() ? t["name"].get<std::string>() : "?", why));
             }
             out[k] = arr;
         } else if (std::find(std::begin(kDictSections), std::end(kDictSections), k) != std::end(kDictSections)) {
@@ -428,6 +429,20 @@ Target resolve_rva(const std::string& name, const json& e)
     return r;
 }
 
+// A field of the wrong type in one entry breaks that target, not the whole start up.
+template <class F> Target contained(const std::string& name, const char* section, F&& resolve)
+{
+    try {
+        return resolve();
+    } catch (const std::exception& e) {
+        Target r;
+        r.name = name;
+        r.section = section;
+        r.reason = std::format("the entry is not valid: {}", e.what());
+        return r;
+    }
+}
+
 std::optional<uintptr_t> resolve_one(const std::string& name)
 {
     if (auto it = g_targets.find(name); it != g_targets.end())
@@ -438,7 +453,7 @@ std::optional<uintptr_t> resolve_one(const std::string& name)
     if (g_doc.contains("targets")) {
         for (auto& t : g_doc["targets"]) {
             if (t.value("name", "") != name) continue;
-            Target r = resolve_code(t);
+            Target r = contained(name, "targets", [&] { return resolve_code(t); });
             g_targets[name] = r;
             if (r.status == Status::Ok || r.status == Status::Healed) out = r.address;
             break;
@@ -523,7 +538,7 @@ void resolve_all()
     if (g_doc.contains("targets"))
         for (auto& t : g_doc["targets"]) resolve_one(t.value("name", ""));
     if (g_doc.contains("rvas"))
-        for (auto& [name, e] : g_doc["rvas"].items()) g_targets[name] = resolve_rva(name, e);
+        for (auto& [name, e] : g_doc["rvas"].items()) g_targets[name] = contained(name, "rvas", [&] { return resolve_rva(name, e); });
     for (auto* e : engines::all()) {
         try {
             e->resolve_bindings();
@@ -560,7 +575,7 @@ bool rescan(const std::string& name)
     }
     g_targets.erase(name);
     if (g_doc.contains("rvas") && g_doc["rvas"].contains(name)) {
-        g_targets[name] = resolve_rva(name, g_doc["rvas"][name]);
+        g_targets[name] = contained(name, "rvas", [&] { return resolve_rva(name, g_doc["rvas"][name]); });
     } else if (!resolve_one(name) && !g_targets.count(name)) {
         for (auto* e : engines::all()) e->resolve_bindings();
     }
@@ -767,7 +782,7 @@ Target resolve_def(const std::string& section, const std::string& name, const js
         r.section = section;
         r.reason = why;
     } else {
-        r = resolve_code(t);
+        r = contained(name, "targets", [&] { return resolve_code(t); });
         r.section = section;
         if (r.status == Status::Ok || r.status == Status::Healed) {
             json entry = def;
