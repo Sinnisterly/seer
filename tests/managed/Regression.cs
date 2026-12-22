@@ -5,6 +5,23 @@ using System.Text.Json;
 using Loathe.Bridge;
 
 // Just enough of Godot's controls for GodotMenu to build one row.
+// Unity's text forms: components in the player's culture, and a prefix on colors.
+namespace UnityEngine
+{
+    public struct Vector3
+    {
+        public float x, y, z;
+        public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
+        public override string ToString() => $"({x}, {y}, {z})";
+    }
+    public struct Color
+    {
+        public float r, g, b, a;
+        public Color(float r, float g, float b, float a) { this.r = r; this.g = g; this.b = b; this.a = a; }
+        public override string ToString() => $"RGBA({r}, {g}, {b}, {a})";
+    }
+}
+
 namespace Godot
 {
     public class HBoxContainer
@@ -138,6 +155,8 @@ class Regression
 
     public static ulong Big;
     public static decimal Money = 12.5m;
+    public static UnityEngine.Vector3 Spot = new UnityEngine.Vector3(1.5f, 2, 3);
+    public static UnityEngine.Color Tint = new UnityEngine.Color(1, 0.5f, 0, 1);
     public static string Hit(int amount) => "int";
     public static string Hit(float amount) => "float";
 
@@ -164,6 +183,13 @@ class Regression
         System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
         var shown = Row("t:" + typeof(Regression).AssemblyQualifiedName, "Money")["value"];
         if (Json.Write(shown) != "12.5") throw new Exception("A decimal reads as " + Json.Write(shown));
+        foreach (var pair in new[] { new[] { "Spot", "1.5, 2, 3" }, new[] { "Tint", "1, 0.5, 0, 1" } })
+        {
+            var id = "t:" + typeof(Regression).AssemblyQualifiedName;
+            var text = (string)Row(id, pair[0])["value"];
+            if (text != pair[1]) throw new Exception(pair[0] + " reads as " + text);
+            Explorer.Set(J.Obj("id", id, "member", pair[0], "value", text));
+        }
         System.Globalization.CultureInfo.CurrentCulture = culture;
         Structs();
         Overloads();

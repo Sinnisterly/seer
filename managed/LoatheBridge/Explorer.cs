@@ -383,11 +383,25 @@ namespace Loathe.Bridge
             var t = v.GetType();
             if (t.IsEnum) return v.ToString();
             if (t.IsPrimitive || v is string || v is decimal) return v;
-            if (Unity.IsVector(t)) return v.ToString().Trim('(', ')');
+            if (Unity.IsVector(t)) return Components(v, t);
             if (Unity.IsUnityObject(v) || GodotApi.IsObject(v)) return Unity.Alive(v) ? Unity.Name(v) + " (" + t.Name + ")" : "(destroyed)";
             var col = v as ICollection;
             if (col != null) return Unity.Friendly(t) + " (" + col.Count + ")";
             return Unity.Friendly(t);
+        }
+
+        // "1.5, 2, 3": the engines' own ToString follows the player's culture and prefixes colors.
+        static string Components(object v, Type t)
+        {
+            var parts = new List<string>();
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase;
+            foreach (var name in new[] { "x", "y", "z", "w", "r", "g", "b", "a" })
+            {
+                var f = t.GetField(name, flags);
+                var part = f != null ? f.GetValue(v) : t.GetProperty(name, flags)?.GetValue(v, null);
+                if (part != null) parts.Add(Convert.ToString(part, System.Globalization.CultureInfo.InvariantCulture));
+            }
+            return string.Join(", ", parts.ToArray());
         }
 
         static bool StopAt(Type t)
