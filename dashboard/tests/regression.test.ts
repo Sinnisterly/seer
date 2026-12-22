@@ -154,3 +154,19 @@ test("editing a clamp feature moves the bounds the game uses", () => {
   assert.throws(() => rangePatch(def, { ...shown, min: "95" }), /above/);
   assert.throws(() => rangePatch(def, { ...shown, min: "" }), /not a number/);
 });
+
+import { hotkeyFrom } from "../src/lib/hotkey";
+
+test("captured hotkeys are ones the game can parse", () => {
+  const press = (key: string, code: string, shiftKey = false) => hotkeyFrom({ key, code, shiftKey, ctrlKey: false, altKey: false });
+  assert.equal(press("!", "Digit1", true), "Shift+1");
+  assert.equal(press("a", "KeyQ"), "A");
+  assert.equal(press("\u0444", "KeyA"), "A");
+  assert.equal(press("7", "Numpad7"), "Num7");
+  assert.equal(press("Home", "Numpad7"), "Home");
+  assert.equal(press("ArrowUp", "ArrowUp"), "Up");
+  assert.equal(press("F24", "F24"), "F24");
+  assert.equal(press("Shift", "ShiftLeft", true), undefined);
+  for (const [key, code] of [["-", "Minus"], ["`", "Backquote"], ["CapsLock", "CapsLock"], ["+", "NumpadAdd"], ["F25", "F25"]])
+    assert.equal(press(key, code), null, key);
+});

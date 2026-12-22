@@ -3,6 +3,7 @@ import type { Status } from "../protocol";
 import { Icon } from "./Icon";
 import { Tip } from "./Tooltip";
 import { useToast } from "./Toast";
+import { hotkeyFrom } from "../lib/hotkey";
 
 export function Switch({ checked, onChange, label, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
   return <button type="button" role="switch" aria-checked={checked} aria-label={label} className="switch" disabled={disabled} onClick={() => onChange(!checked)} />;
@@ -59,6 +60,7 @@ export function Kbd({ children }: { children: ReactNode }) {
 // Captures a key combo like "Ctrl+Shift+F5". Escape cancels, Backspace clears.
 export function HotkeyInput({ value, onChange, size = "sm" }: { value: string; onChange: (v: string) => void; size?: "sm" | "md" }) {
   const [listening, setListening] = useState(false);
+  const toast = useToast();
   const label = listening ? "Press a key..." : value || "Set hotkey";
   return (
     <Tip content={listening ? "Press the key combo. Esc cancels, Backspace clears." : "Click, then press a key combo. Works while the game window is focused."}>
@@ -70,6 +72,8 @@ export function HotkeyInput({ value, onChange, size = "sm" }: { value: string; o
         onBlur={() => setListening(false)}
         onKeyDown={(e) => {
           if (!listening) return;
+          // Tab always moves focus, so it is never captured. Leaving the button stops listening.
+          if (e.key === "Tab") return;
           e.preventDefault();
           e.stopPropagation();
           if (e.key === "Escape") return setListening(false);
@@ -77,12 +81,10 @@ export function HotkeyInput({ value, onChange, size = "sm" }: { value: string; o
             onChange("");
             return setListening(false);
           }
-          if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
-          let k = e.key.length === 1 ? e.key.toUpperCase() : e.key;
-          if (e.code.startsWith("Numpad") && /\d/.test(e.code.slice(6))) k = "Num" + e.code.slice(6);
-          const map: Record<string, string> = { " ": "Space", ARROWUP: "Up", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right" };
-          k = map[k] ?? k;
-          onChange((e.ctrlKey ? "Ctrl+" : "") + (e.shiftKey ? "Shift+" : "") + (e.altKey ? "Alt+" : "") + k);
+          const k = hotkeyFrom(e);
+          if (k === undefined) return;
+          if (k === null) return toast("warn", `${e.key} can not be a hotkey`, "Use a letter, a number, F1 to F24, a numpad number, Space, Enter, Insert, Home, End, Page Up, Page Down or an arrow key.");
+          onChange(k);
           setListening(false);
         }}
       >
