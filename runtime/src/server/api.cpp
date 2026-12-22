@@ -591,7 +591,7 @@ std::map<std::string, Handler>& table()
             return json{ { "ok", true } };
         };
 
-        h["features.list"] = [](const json&) { return json{ { "features", feature_views() }, { "defs", features::list_json() }, { "revision", features::revision() } }; };
+        h["features.list"] = [](const json&) { return json{ { "features", feature_views() }, { "defs", features::list_json() }, { "revision", features::revision() }, { "saveFailed", detail::feature_save_failed() } }; };
         h["features.add"] = [](const json& a) { return features::add(a.value("feature", json::object())); };
         h["features.update"] = [](const json& a) { return features::update(arg_str(a, "id"), a.value("patch", json::object())); };
         h["features.remove"] = [](const json& a) { if (!features::remove(arg_str(a, "id"))) throw Fail("Could not remove or save this feature. Refresh the list and check the log."); return json{ { "ok", true } }; };

@@ -114,5 +114,7 @@ int main(int argc, char** argv)
         if (!balanced || !balanced()) return 9;
     }
     DestroyWindow(wnd);
+    // With exit.flag present a value changes and the process ends at once.
+    if (set && GetFileAttributesW(L"exit.flag") != INVALID_FILE_ATTRIBUTES) set("polled", 123);
     return 0;
 }

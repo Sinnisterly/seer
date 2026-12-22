@@ -29,13 +29,18 @@ std::optional<std::string> read(const fs::path& path)
     return out;
 }
 
-bool write_atomic(const fs::path& path, std::string_view data)
+bool write_atomic(const fs::path& path, std::string_view data, bool quiet)
 {
     fs::path tmp = path;
     tmp += L".tmp";
     HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // At process exit a thread that was stopped mid-write still has the temporary file open.
+    if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION) {
+        tmp += L"2";
+        h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
     if (h == INVALID_HANDLE_VALUE) {
-        log::warn("Files", "Could not write {} (error {})", util::narrow(path.filename().wstring()), GetLastError());
+        if (!quiet) log::warn("Files", "Could not write {} (error {})", util::narrow(path.filename().wstring()), GetLastError());
         return false;
     }
     DWORD wrote = 0;
@@ -45,7 +50,7 @@ bool write_atomic(const fs::path& path, std::string_view data)
     if (ok) ok = MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
     if (!ok) {
         DeleteFileW(tmp.c_str());
-        log::warn("Files", "Could not save {} (error {})", util::narrow(path.filename().wstring()), GetLastError());
+        if (!quiet) log::warn("Files", "Could not save {} (error {})", util::narrow(path.filename().wstring()), GetLastError());
     }
     return ok;
 }

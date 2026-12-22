@@ -74,6 +74,105 @@ void changed()
     detail::emit("features", json{ { "revision", g_rev.load() } });
 }
 
+// Saving. A change puts a fresh copy of what goes on disk in g_pending while it holds
+// g_mutex, and the saver thread writes that copy a moment later. Writing never needs
+// g_mutex, and every write takes the newest copy, so an older one cannot replace it.
+// Lock order: g_mutex, g_file_mutex, g_pending_mutex.
+const char* kPlayerFile = "seer_player.json";
+constexpr ULONGLONG kSaveDelay = 300;  // ms, so quick changes become one write
+std::mutex g_file_mutex, g_pending_mutex;
+json& g_pending = *new json;
+uint64_t g_version = 0;             // of g_pending, guarded by g_pending_mutex
+ULONGLONG g_pending_since = 0;      // oldest change nobody has tried to write yet, same
+uint64_t g_written = 0;             // on disk, guarded by g_file_mutex
+std::atomic<bool> g_save_failed{ false };
+std::thread& g_saver = *new std::thread;
+
+// What goes on disk: each def plus whether it was on. Runtime state such as
+// "available" and "reason" is worked out again on every load. An exported menu only
+// keeps the player's choices.
+json file_doc()
+{
+    json doc = { { "version", 1 }, { "features", json::array() } };
+    std::lock_guard lock(g_mutex);
+    if (detail::player()) {
+        doc["features"] = json::object();
+        for (auto& id : g_order) {
+            auto& st = g_items[id];
+            doc["features"][id] = { { "enabled", st.enabled }, { "value", st.def.value("value", json(0.0)) }, { "hotkey", hotkey::format(st.key) } };
+        }
+        return doc;
+    }
+    for (auto& id : g_order) {
+        json f = g_items[id].def;
+        f["enabled"] = g_items[id].enabled;
+        doc["features"].push_back(f);
+    }
+    return doc;
+}
+
+// Called with g_mutex held, after a change.
+void queue_save()
+{
+    json doc = file_doc();
+    std::lock_guard lock(g_pending_mutex);
+    g_pending = std::move(doc);
+    g_version++;
+    if (!g_pending_since) g_pending_since = GetTickCount64();
+}
+
+// Writes the newest copy unless it is on disk already. The caller holds g_file_mutex,
+// except at process exit, when whoever held a lock is gone. keep_trying is false for
+// a change that will be rolled back if it cannot be written.
+bool write_pending(bool at_exit, bool keep_trying = true)
+{
+    json doc;
+    uint64_t version;
+    {
+        std::unique_lock lock(g_pending_mutex, std::defer_lock);
+        if (at_exit) (void)lock.try_lock();
+        else lock.lock();
+        version = g_version;
+        if (version == g_written) return true;
+        doc = g_pending;
+        g_pending_since = 0;  // a failed write waits for the next change
+    }
+    const bool quiet = keep_trying && g_save_failed;  // logged once
+    const auto path = paths::file(detail::player() ? kPlayerFile : kFile);
+    const bool ok = files::write_atomic(path, doc.dump(2), quiet);
+    if (ok) {
+        g_written = version;
+        if (!detail::player()) files::keep_backup(path);
+    }
+    if (ok) {
+        if (g_save_failed.exchange(false)) log::info("Features", "Feature changes are saved again");
+    } else if (keep_trying && !g_save_failed.exchange(true)) {
+        log::warn("Features", "Feature changes are active in the game but not saved. Seer tries again after the next change and on exit.");
+    }
+    return ok;
+}
+
+void saver()
+{
+    while (g_run) {
+        Sleep(50);
+        try {
+            {
+                std::lock_guard lock(g_pending_mutex);
+                if (!g_pending_since || GetTickCount64() - g_pending_since < kSaveDelay) continue;
+            }
+            const bool failed = g_save_failed;
+            {
+                std::lock_guard lock(g_file_mutex);
+                write_pending(false);
+            }
+            if (g_save_failed != failed) changed();  // the Features tab shows or clears its warning
+        } catch (const std::exception& e) {
+            log::warn("Features", "Save failed: {}", e.what());
+        }
+    }
+}
+
 std::string kind_of(const State& s) { return s.def.value("kind", ""); }
 bool is_action(const std::string& k) { return k == "call" || k == "set"; }
 const json& ref_of(const State& s)
@@ -526,20 +625,12 @@ bool valid(const json& f, std::string& why)
     return true;
 }
 
-// Turns a feature on or off and saves that. Called with g_mutex held and s marked busy.
-bool switch_to(const std::string& id, State& s, bool on)
+// Turns a feature on or off and queues the save. Called with g_mutex held and s marked busy.
+bool switch_to(State& s, bool on)
 {
-    bool was = s.enabled;
-    if (was == on) return true;
-    const bool waited = s.waiting;
+    if (s.enabled == on) return true;
     if (!apply_enabled(s, on)) return false;
-    if (!save()) {
-        if (!(was ? resume(s, waited) : apply_enabled(s, false))) {
-            log::warn("Features", "Save and rollback failed for {}", id);
-            changed();
-        }
-        return false;
-    }
+    queue_save();
     changed();
     return true;
 }
@@ -550,7 +641,7 @@ void settle(const std::string& id, State& s)
     if (s.busy > 1 || !s.asked) return;
     const bool on = *s.asked;
     s.asked.reset();
-    if (!switch_to(id, s, on)) log::warn("Features", "{} could not be turned {}", s.def.value("name", id), on ? "on" : "off");
+    if (!switch_to(s, on)) log::warn("Features", "{} could not be turned {}", s.def.value("name", id), on ? "on" : "off");
 }
 
 // For log messages about entries whose name may be missing or not text.
@@ -596,8 +687,8 @@ void loop()
                 try {
                     if (s.key.valid() && s.watch.pressed(s.key)) {
                         if (is_action(kind_of(s))) run_action(s);
-                        else if (!switch_to(id, s, !s.enabled))
-                            log::warn("Features", "Hotkey change could not be saved");
+                        else if (!switch_to(s, !s.enabled))
+                            log::warn("Features", "{} could not be switched by its hotkey", s.def.value("name", id));
                         changed();
                     }
                     tick(s);
@@ -683,7 +774,7 @@ bool set_enabled(const std::string& id, bool on)
         return true;
     }
     Busy busy(s);
-    const bool ok = switch_to(id, s, on);
+    const bool ok = switch_to(s, on);
     settle(id, s);
     return ok;
 }
@@ -704,6 +795,22 @@ bool set_value(const std::string& id, double value)
 
 }
 
+bool loathe::detail::feature_save_failed() { return features::g_save_failed; }
+
+void loathe::detail::flush_feature_saves(bool at_exit)
+{
+    using namespace features;
+    try {
+        std::unique_lock lock(g_file_mutex, std::defer_lock);
+        // At process exit the saver may have been stopped while holding it.
+        if (at_exit) (void)lock.try_lock();
+        else lock.lock();
+        write_pending(at_exit);
+    } catch (const std::exception& e) {
+        log::warn("Features", "Save failed: {}", e.what());
+    }
+}
+
 // The dashboard's way in: the number keeps its JSON type, so 64-bit integers stay exact.
 bool loathe::detail::set_feature_value(const std::string& id, const json& value)
 {
@@ -713,14 +820,10 @@ bool loathe::detail::set_feature_value(const std::string& id, const json& value)
     if (it == g_items.end() || !value.is_number() || !std::isfinite(value.get<double>())) return false;
     // Only this key: the caller may be inside an engine call that is reading the rest of def.
     auto& def = it->second.def;
-    const bool had = def.contains("value");
-    const json previous = had ? def["value"] : json();
+    // Same type too: 5 and 5.0 are saved differently.
+    if (def.contains("value") && def["value"].type() == value.type() && def["value"] == value) return true;
     def["value"] = value;
-    if (!save()) {
-        if (had) def["value"] = previous;
-        else def.erase("value");
-        return false;
-    }
+    queue_save();
     changed();
     return true;
 }
@@ -735,16 +838,11 @@ bool set_hotkey(const std::string& id, const std::string& key)
     auto k = hotkey::parse(key);
     if (!key.empty() && !k.valid()) return false;
     auto& def = it->second.def;
-    const bool had = def.contains("hotkey");
-    const json previous = had ? def["hotkey"] : json();
-    def["hotkey"] = hotkey::format(k);
-    const auto old = std::exchange(it->second.key, k);  // an exported menu saves this, not def
-    if (!save()) {
-        it->second.key = old;
-        if (had) def["hotkey"] = previous;
-        else def.erase("hotkey");
-        return false;
-    }
+    const std::string name = hotkey::format(k);
+    if (def.contains("hotkey") && def["hotkey"] == name && hotkey::format(it->second.key) == name) return true;
+    def["hotkey"] = name;
+    it->second.key = k;  // an exported menu saves this, not def
+    queue_save();
     changed();
     return true;
 }
@@ -760,12 +858,8 @@ bool trigger(const std::string& id)
     return ok;
 }
 
-json file_doc();
-
 // Player mode: features come from the pack. The player's own choices (on or off, value,
 // hotkey) are kept in seer_player.json, so deleting that file only resets them.
-const char* kPlayerFile = "seer_player.json";
-
 void load_player()
 {
     json choices = json::object();
@@ -827,12 +921,15 @@ void start()
 {
     if (g_run.exchange(true)) return;
     g_thread = std::thread(loop);
+    g_saver = std::thread(saver);
 }
 
 void stop()
 {
     if (!g_run.exchange(false)) return;
     if (g_thread.joinable()) g_thread.join();
+    if (g_saver.joinable()) g_saver.join();
+    loathe::detail::flush_feature_saves(false);
 }
 
 json list_json()
@@ -870,6 +967,7 @@ json add(const json& def)
     } catch (...) {
         std::erase(g_order, id);
         g_items.erase(id);
+        queue_save();
         throw;
     }
     log::info("Features", "Added feature \"{}\"", def.value("name", "?"));
@@ -915,8 +1013,10 @@ json update(const std::string& id, const json& patch)
         s = std::move(previous);
         if (was && !resume(s, waited)) {
             changed();
+            queue_save();
             throw std::runtime_error("Rollback restored the definition but could not reactivate it.");
         }
+        queue_save();
         throw;
     }
     changed();
@@ -940,6 +1040,7 @@ bool remove(const std::string& id)
     g_order.erase(std::remove(g_order.begin(), g_order.end(), id), g_order.end());
     if (!save()) {
         g_order.swap(order);
+        queue_save();
         if (was && !resume(it->second, waited)) {
             log::warn("Features", "Could not reactivate {} after failed deletion", id);
             changed();
@@ -951,38 +1052,15 @@ bool remove(const std::string& id)
     return true;
 }
 
-// What goes on disk: each def plus whether it was on. Runtime state such as
-// "available" and "reason" is worked out again on every load.
-json file_doc()
-{
-    json doc = { { "version", 1 }, { "features", json::array() } };
-    std::lock_guard lock(g_mutex);
-    for (auto& id : g_order) {
-        json f = g_items[id].def;
-        f["enabled"] = g_items[id].enabled;
-        doc["features"].push_back(f);
-    }
-    return doc;
-}
-
+// Writes now and says whether it worked, for add, edit and delete.
 bool save() try
 {
-    std::lock_guard transaction(g_mutex);
-    if (detail::player()) {
-        json choices = json::object();
-        {
-            std::lock_guard lock(g_mutex);
-            for (auto& id : g_order) {
-                auto& st = g_items[id];
-                choices[id] = { { "enabled", st.enabled }, { "value", st.def.value("value", json(0.0)) }, { "hotkey", hotkey::format(st.key) } };
-            }
-        }
-        return files::write_atomic(paths::file(kPlayerFile), json{ { "version", 1 }, { "features", choices } }.dump(2));
-    }
-    json doc = file_doc();
-    auto path = paths::file(kFile);
-    bool ok = files::write_atomic(path, doc.dump(2));
-    if (ok) files::keep_backup(path);
+    std::lock_guard lock(g_mutex);
+    queue_save();
+    std::lock_guard file(g_file_mutex);
+    const bool ok = write_pending(false, false);
+    // The caller rolls back and queues what is left, so this copy must not be written later.
+    if (!ok) g_written = g_version;
     return ok;
 } catch (const std::exception& e) {
     log::warn("Features", "Save failed: {}", e.what());

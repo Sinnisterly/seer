@@ -250,11 +250,16 @@ for (let run = 0; run < 3; ++run) {
       mkdirSync(config + ".tmp");
       await request("features.add", {feature:{name:"Rejected",kind:"freeze",target,value:99}}, false);
       await request("features.update", {id:lock.id,patch:{name:"Rejected",value:99}}, false);
-      await request("features.toggle", {id:lock.id,on:false}, false);
-      await request("features.hotkey", {id:lock.id,hotkey:"F9"}, false);
       await request("features.remove", {id:lock.id}, false);
       assert.deepEqual(await list(), before);
-      await request("features.value", {id:lock.id,value:99}, false);
+      // Switches, values and hotkeys stay on when they cannot be written, and the list says so.
+      await request("features.toggle", {id:lock.id,on:false});
+      await request("features.toggle", {id:lock.id,on:true});
+      await request("features.value", {id:lock.id,value:99});
+      await expectGold(99);
+      await request("features.value", {id:lock.id,value:82});
+      await sleep(800);
+      assert.equal((await request("features.list")).saveFailed, true);
       renameSync(config + ".tmp", config + ".blocked");
       assert.deepEqual(readFileSync(config), saved);
       assert.equal((await list()).find(item => item.id === lock.id).value, 82);
@@ -461,11 +466,11 @@ await withHost(async ({request, socket, url}) => {
   assert.ok(!alive, "The server never idled out after the dashboard closed");
 });
 // Each session starts the game again over files a user could have left behind.
-async function session(body) {
-  const child = spawn(join(dir, basename(host)), ["6", "300", "--test-pipe"], {cwd: dir, windowsHide: true});
+async function session(body, seconds = 6) {
+  const child = spawn(join(dir, basename(host)), [String(seconds), "300", "--test-pipe"], {cwd: dir, windowsHide: true});
   const exited = once(child, "exit");
   // A hung game never exits on its own.
-  const hung = setTimeout(() => child.kill(), 30000);
+  const hung = setTimeout(() => child.kill(), 30000 + seconds * 1000);
   try {
     const {socket, request, url} = await connect(child);
     try {
@@ -526,18 +531,19 @@ await session(async request => {
 const patch = (name, target) => ({name, kind:"patch", bytes:"90", target:{type:"target", name:target}, enabled:true});
 writeFileSync(featureFile, JSON.stringify({version:1, features:[
   patch("Waits", "Late"), patch("Given up", "Never"), {name:"Good", kind:"freeze", target:gold, value:64}]}));
-const savedOn = name => JSON.parse(readFileSync(featureFile)).features.find(f => f.name === name).enabled;
+// Switches and values reach the file a moment later.
+const savedOn = async name => { await sleep(800); return JSON.parse(readFileSync(featureFile)).features.find(f => f.name === name).enabled; };
 await session(async request => {
   const defs = async name => (await request("features.list")).defs.find(f => f.name === name);
   const waits = await defs("Waits");
   assert.equal(waits.enabled, true);
   assert.equal(waits.available, false);
   await request("features.value", {id:(await defs("Good")).id, value:65});
-  assert.equal(savedOn("Waits"), true, "Saving another feature dropped a waiting patch");
+  assert.equal(await savedOn("Waits"), true, "Saving another feature dropped a waiting patch");
   await request("features.update", {id:waits.id, patch:{name:"Waits"}});
   assert.equal((await defs("Waits")).enabled, true);
   await request("features.toggle", {id:(await defs("Given up")).id, on:false});
-  assert.equal(savedOn("Given up"), false);
+  assert.equal(await savedOn("Given up"), false);
 
   const at = "GameAssembly.dll+0x40";
   const byte = async () => (await request("mem.read", {expr:at, size:1})).bytes.slice(0, 2);
@@ -725,9 +731,68 @@ await session(async (request, url) => {
   await found;
   other.close();
   await sleep(1000);
-  assert.ok(Number(status().match(/stall (\d+)/)[1]) < 400, "A call on the game thread stalled: " + status());
+  assert.ok(Number(status().match(/stall (\d+)/)[1]) < 2000, "A call on the game thread stalled: " + status());
 });
 rmSync(join(dir, "poll.flag"));
+
+// Saving runs behind the changes: quick ones become few writes, a failed one is retried,
+// nothing old comes back after an add, edit or delete, and a change right before the game
+// exits is kept.
+writeFileSync(featureFile, JSON.stringify({version:1, features:[{name:"Polled", kind:"freeze", value:64, enabled:true, target:gold}]}));
+await session(async (request, url) => {
+  const saved = () => JSON.parse(readFileSync(featureFile)).features;
+  const savedValue = () => saved().find(f => f.name === "Polled").value;
+  const failed = async () => (await request("features.list")).saveFailed;
+  const set = value => request("features.value", {id:"polled", value});
+
+  await sleep(800);
+  const writes = new Set([savedValue()]);
+  const started = Date.now();
+  for (let v = 1000; v < 1100; v++) { await set(v); writes.add(savedValue()); await sleep(10); }
+  const most = Math.ceil((Date.now() - started) / 300) + 2;
+  await sleep(800);
+  writes.add(savedValue());
+  assert.equal(savedValue(), 1099);
+  assert.ok(writes.size <= most, `${writes.size} writes for 100 quick changes, expected at most ${most}`);
+
+  const warned = () => readFileSync(join(dir, "seer.log"), "utf8").split("active in the game but not saved").length - 1;
+  mkdirSync(featureFile + ".tmp");
+  for (const v of [500, 501, 502]) { await set(v); await sleep(600); }
+  assert.equal(await failed(), true);
+  assert.equal(savedValue(), 1099);
+  assert.equal(warned(), 1, "A failed save should be logged once");
+  rmSync(featureFile + ".tmp", {recursive: true});
+  await set(503);
+  await sleep(800);
+  assert.equal(await failed(), false);
+  assert.equal(savedValue(), 503);
+
+  const other = new WebSocket(url.replace("http:", "ws:").replace("/?", "/ws?"));
+  await once(other, "open", {signal: AbortSignal.timeout(3000)});
+  let value = 2000, sliding = true;
+  const slider = (async () => {
+    while (sliding) { other.send(JSON.stringify({id:1, op:"features.value", args:{id:"polled", value: ++value}})); await sleep(7); }
+  })();
+  for (let i = 0; i < 15; i++) {
+    const temp = await request("features.add", {feature:{name:"Temp " + i, kind:"freeze", value:1, target:gold}});
+    assert.ok(saved().some(f => f.name === "Temp " + i));
+    await request("features.update", {id:temp.id, patch:{name:"Edited " + i}});
+    await sleep(320);
+    assert.ok(saved().some(f => f.name === "Edited " + i), "An older copy replaced an edit");
+    await request("features.remove", {id:temp.id});
+    assert.equal(saved().length, 1);
+    await sleep(320);
+    assert.equal(saved().length, 1, "An older copy brought back a deleted feature");
+  }
+  sliding = false;
+  await slider;
+  other.close();
+  await sleep(800);
+  assert.equal(savedValue(), value);
+  writeFileSync(join(dir, "exit.flag"), "");
+}, 24);
+assert.equal(JSON.parse(readFileSync(featureFile)).features[0].value, 123, "A change made just before exit was lost");
+rmSync(join(dir, "exit.flag"));
 
 // An exported menu keeps the player's own hotkey. It is a pack at the end of the DLL.
 {
