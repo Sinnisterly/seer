@@ -115,6 +115,12 @@ if(MSVC AND NOT CMAKE_CROSSCOMPILING)
 endif()
 
 if(MSVC AND NOT CMAKE_CROSSCOMPILING)
+  add_executable(seer_save_retry_test save_retry.cpp)
+  target_link_libraries(seer_save_retry_test PRIVATE loathe_runtime)
+  add_test(NAME seer.save_retry COMMAND seer_save_retry_test)
+endif()
+
+if(MSVC AND NOT CMAKE_CROSSCOMPILING)
   add_executable(seer_overflow_test overflow.cpp)
   target_link_libraries(seer_overflow_test PRIVATE loathe_runtime)
   add_test(NAME seer.overflow COMMAND seer_overflow_test)

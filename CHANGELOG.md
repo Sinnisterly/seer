@@ -15,6 +15,7 @@ New:
 
 Menu and dashboard fixes:
 
+- A save that an antivirus or another program blocks for a moment is retried right away instead of waiting for your next change.
 - Changing a feature while the in-game menu is open no longer freezes games that draw on their own render thread, such as Valheim. `menu::resolved()` and the Self-found tab header no longer wait for the game.
 - Pressing Enter in a value box sends only what you typed.
 - Editing a clamp feature changes the limits it uses.

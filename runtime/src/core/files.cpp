@@ -46,11 +46,18 @@ bool write_atomic(const fs::path& path, std::string_view data, bool quiet)
     DWORD wrote = 0;
     bool ok = WriteFile(h, data.data(), (DWORD)data.size(), &wrote, nullptr) && wrote == data.size();
     ok = FlushFileBuffers(h) && ok;
+    DWORD error = ok ? 0 : GetLastError();
     CloseHandle(h);
-    if (ok) ok = MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    // A reader or antivirus can hold the old file for a moment, so the swap is tried for 200 ms.
+    for (const ULONGLONG until = GetTickCount64() + 200; ok;) {
+        if (MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) break;
+        error = GetLastError();
+        ok = (error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION) && GetTickCount64() < until;
+        if (ok) Sleep(10);
+    }
     if (!ok) {
         DeleteFileW(tmp.c_str());
-        if (!quiet) log::warn("Files", "Could not save {} (error {})", util::narrow(path.filename().wstring()), GetLastError());
+        if (!quiet) log::warn("Files", "Could not save {} (error {})", util::narrow(path.filename().wstring()), error);
     }
     return ok;
 }
