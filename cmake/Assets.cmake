@@ -1,5 +1,6 @@
 # Shared pieces that go inside every mod DLL, built once per build tree:
 #   LOATHE_DASHBOARD_GZ  the web dashboard as one gzipped HTML file
+#   LOATHE_DASHBOARD_CSP the Content Security Policy that goes with that file
 #   LOATHE_BRIDGE_DLL    LoatheBridge.dll, the C# side for Unity Mono games
 #   LOATHE_BRIDGE_NET_DLL LoatheBridgeNet.dll, the same code built for .NET games (Godot C# and others)
 #   LOATHE_HARMONY_DLL   0Harmony.dll (from Deps.cmake)
@@ -10,23 +11,24 @@ get_filename_component(LOATHE_SDK_DIR ${LOATHE_SDK_DIR} ABSOLUTE)
 if(LOATHE_WITH_DASHBOARD)
   set(_dash ${LOATHE_SDK_DIR}/dashboard)
   set(LOATHE_DASHBOARD_GZ ${_dash}/dist/dashboard.html.gz)
+  set(LOATHE_DASHBOARD_CSP ${_dash}/dist/dashboard.csp)
   find_program(NPM_EXE NAMES npm npm.cmd)
   file(GLOB_RECURSE _dash_src CONFIGURE_DEPENDS
     ${_dash}/src/*.ts ${_dash}/src/*.tsx ${_dash}/src/*.css ${_dash}/src/*.svg)
   list(APPEND _dash_src ${_dash}/index.html ${_dash}/package.json ${_dash}/vite.config.ts
-    ${_dash}/package-lock.json ${_dash}/tsconfig.json ${_dash}/scripts/embed.mjs)
+    ${_dash}/package-lock.json ${_dash}/tsconfig.json ${_dash}/scripts/embed.mjs ${_dash}/scripts/csp.mjs)
   if(NPM_EXE)
     add_custom_command(
-      OUTPUT ${LOATHE_DASHBOARD_GZ}
+      OUTPUT ${LOATHE_DASHBOARD_GZ} ${LOATHE_DASHBOARD_CSP}
       COMMAND ${NPM_EXE} run build:embed
       WORKING_DIRECTORY ${_dash}
       DEPENDS ${_dash_src}
       COMMENT "Building the web dashboard"
       VERBATIM)
-  elseif(NOT EXISTS ${LOATHE_DASHBOARD_GZ})
+  elseif(NOT EXISTS ${LOATHE_DASHBOARD_GZ} OR NOT EXISTS ${LOATHE_DASHBOARD_CSP})
     message(FATAL_ERROR "npm was not found and ${LOATHE_DASHBOARD_GZ} does not exist. Install Node 20+ or set LOATHE_WITH_DASHBOARD=OFF.")
   endif()
-  add_custom_target(loathe_dashboard DEPENDS ${LOATHE_DASHBOARD_GZ})
+  add_custom_target(loathe_dashboard DEPENDS ${LOATHE_DASHBOARD_GZ} ${LOATHE_DASHBOARD_CSP})
 endif()
 
 if(LOATHE_WITH_MANAGED)

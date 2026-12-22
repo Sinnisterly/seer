@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import { MockBackend } from "../src/mock/backend.ts";
+import { csp } from "../scripts/csp.mjs";
 import type { Request } from "../src/protocol.ts";
 
 const port = Number(process.env.PORT ?? 7777);
@@ -40,7 +41,7 @@ const server = createServer((req, res) => {
     return void res
       .writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy": "default-src 'self' 'unsafe-inline' data: ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:",
+        "Content-Security-Policy": csp(page.toString("utf8")),
         "Cache-Control": "no-store",
       })
       .end(page);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { WsTransport } from "../src/transport/client";
 import { MockBackend } from "../src/mock/backend";
+import { csp } from "../scripts/csp.mjs";
 
 test("expired and closed requests cannot reach the socket", async () => {
   let expire!: () => void;
@@ -81,4 +82,12 @@ test("blank and non-finite input never becomes a number", () => {
   assert.equal(parseFor("Int32", " 25 "), 25);
   assert.equal(parseFor("Single", "-1.5"), -1.5);
   assert.equal(parseFor("String", ""), "");
+});
+
+test("the page policy lists each inline script by hash and allows no other", () => {
+  const policy = csp('<script>a()</script><script type="module">b()\r\n</script>');
+  // sha256 of "a()" and of "b()\n", as a browser computes them.
+  assert.match(policy, /script-src 'sha256-[^']+' 'sha256-[^']+';/);
+  assert.equal(policy, csp('<script>a()</script><script type="module">b()\n</script>'));
+  assert.doesNotMatch(policy.match(/default-src ([^;]*)/)![1], /unsafe-inline/);
 });

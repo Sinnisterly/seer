@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
 import net from "node:net";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { copyFileSync, existsSync, renameSync, mkdirSync, mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -59,7 +60,13 @@ async function connect(child, previous) {
   assert.equal(page.status, 200);
   assert.equal(page.headers.get("cache-control"), "no-store");
   assert.equal(page.headers.get("x-frame-options"), "DENY");
-  await page.arrayBuffer();
+  // Only the page's own inline scripts may run: each is listed by hash, nothing else is.
+  const policy = page.headers.get("content-security-policy");
+  const scripts = [...(await page.text()).matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)]
+    .map(m => `'sha256-${createHash("sha256").update(m[1].replace(/\r\n?/g, "\n")).digest("base64")}'`);
+  assert.ok(scripts.length, "The page has no script");
+  assert.equal(policy.match(/script-src ([^;]*)/)?.[1], scripts.join(" "));
+  assert.doesNotMatch(policy.match(/default-src ([^;]*)/)[1], /unsafe-inline/);
   const socket = new WebSocket(url.replace("http:", "ws:").replace("/?", "/ws?"));
   await once(socket, "open", {signal: AbortSignal.timeout(3000)});
   let id = 0;

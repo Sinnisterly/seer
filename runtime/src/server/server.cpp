@@ -56,6 +56,7 @@ std::thread& g_watchdog = *new std::thread;
 std::map<SOCKET, std::shared_ptr<Client>> g_clients;
 std::atomic<ULONGLONG> g_last_activity{ 0 };
 std::string g_page;  // gzipped dashboard
+std::string g_csp;   // its Content Security Policy, made by the dashboard build
 
 std::string random_token()
 {
@@ -337,12 +338,12 @@ void serve_one(const std::shared_ptr<Client>& c)
                 http_reply(c->s, "403 Forbidden", "text/html; charset=utf-8",
                            "<!doctype html><meta charset=utf-8><title>Dashboard</title><body style=\"font:15px system-ui;background:#0f1218;color:#e6e9ef;padding:40px\">"
                            "<h2>This link needs its key</h2><p>Open the dashboard from the game (default Ctrl+F8).</p>");
-            } else if (g_page.empty()) {
+            } else if (g_page.empty() || g_csp.empty()) {
                 http_reply(c->s, "404 Not Found", "text/plain", "This build has no dashboard.");
             } else {
                 touch();
                 http_reply(c->s, "200 OK", "text/html; charset=utf-8", g_page,
-                           "Content-Encoding: gzip\r\nContent-Security-Policy: frame-ancestors 'none'; base-uri 'none'; object-src 'none'; default-src 'self' 'unsafe-inline' data: ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:\r\n");
+                           ("Content-Encoding: gzip\r\nContent-Security-Policy: " + g_csp + "\r\n").c_str());
             }
         } else if (route == "/export") {
             // The exported menu DLL. Needs the key, and only the dashboard page itself may ask:
@@ -467,6 +468,8 @@ bool start()
     if (!detail::mod().dashboard) return false;
     if (g_page.empty())
         if (auto p = detail::resource("DASHBOARD")) g_page = std::move(*p);
+    if (g_csp.empty())
+        if (auto p = detail::resource("DASHBOARD_CSP")) g_csp = std::move(*p);
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
         g_error = "Windows networking did not start";
