@@ -712,6 +712,7 @@ API void il2cpp_thread_detach(void* thread) {
     worker_attached = false;
     InterlockedDecrement(&workers);
 }
+API int fake_attaches() { return total; }
 API int fake_balanced() { return total > 0 && !workers && !invalid_detach; }
 API void** il2cpp_domain_get_assemblies(void*, size_t* n)
 {

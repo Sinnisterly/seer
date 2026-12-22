@@ -115,6 +115,19 @@ try {
     await request("features.toggle", {id: freeze.id, on: true});
     for (let i = 0; i < 40 && await value("health") !== 55; i++) await new Promise(r => setTimeout(r, 50));
     assert.equal(await value("health"), 55);
+
+    // When a game closes, IL2CPP waits for every time a thread was ever attached. A frozen
+    // value writes 20 times a second, so it must not attach, and Discover only once.
+    const attached = async () => {
+      await new Promise(r => setTimeout(r, 700));  // the game writes the file twice a second
+      return +readFileSync(join(dir, "status.txt"), "utf8").match(/attached (\d+)/)[1];
+    };
+    const before = await attached();
+    await value("health");
+    assert.ok((await request("discover")).scanned > 3);
+    const more = await attached() - before;
+    assert.ok(more < 8, `A frozen value and one Discover attached ${more} times`);
+
     await request("targets.rescan", {name: ""});
     assert.equal((await target("Player.Health")).status, "ok", "A rescan forgot the approval");
     await request("features.toggle", {id: freeze.id, on: false});

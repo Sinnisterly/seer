@@ -60,7 +60,7 @@ json menu_now();
 
 // ---- search and discover for engines without their own (discover.cpp) ----
 json search_generic(Engine& e, const json& args);
-json discover_generic(Engine& e, const json& args);
+json discover_generic(Engine& e, const json& args, size_t keep = 10);
 
 // One class member for Discover to judge by its name. extra is merged into the row it makes.
 struct Candidate
@@ -74,6 +74,6 @@ struct Candidate
 };
 // "m_maxHealth" to {"max", "health"}
 std::vector<std::string> words_of(const std::string& name);
-json discover_rank(const std::vector<Candidate>& list, int scanned);
+json discover_rank(const std::vector<Candidate>& list, int scanned, size_t keep = 10);
 
 }

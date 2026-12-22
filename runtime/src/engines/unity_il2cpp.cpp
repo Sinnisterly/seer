@@ -419,6 +419,7 @@ public:
         need();
         load_images();
         std::string f = util::lower(a.value("filter", ""));
+        const size_t limit = a.value("limit", size_t(500));
         json out = json::array();
         for (size_t i : image_order()) {
             void* img = m_images[i];
@@ -426,7 +427,7 @@ public:
                 std::string n = class_label(k);
                 if (!f.empty() && util::lower(n).find(f) == std::string::npos) continue;
                 out.push_back({ { "id", cls_id(k) }, { "name", n }, { "ns", safe(m_api.class_get_namespace(k)) }, { "assembly", safe(m_api.image_get_name(img)) } });
-                if (out.size() >= 500) return { { "classes", out } };
+                if (out.size() >= limit) return { { "classes", out } };
             }
         }
         return { { "classes", out } };
@@ -453,7 +454,11 @@ public:
 
     json search(const json& a) override
     {
-        json r = self::search_generic(*this, a);
+        json r;
+        {
+            Attached once(*this);
+            r = self::search_generic(*this, a);
+        }
         std::string q = util::lower(util::trim(a.value("query", "")));
         Operation lock(*this);
         if (!attach()) return r;
@@ -487,23 +492,33 @@ public:
     // Name based like the generic version, then given refs and live values so the rows can be used right away.
     json discover(const json& a) override
     {
-        json r = self::discover_generic(*this, a);
+        // More than are shown, so that members of live objects can move up before the list is cut.
+        json r;
+        {
+            Attached once(*this);
+            r = self::discover_generic(*this, a, 40);
+        }
         Operation lock(*this);
         if (!attach() || !r.contains("categories")) return r;
         std::unordered_map<std::string, bool> live;
+        std::vector<std::string> todo;  // the best of every category first
+        for (size_t i = 0; i < 40; i++)
+            for (auto& cat : r["categories"])
+                if (i < cat["items"].size())
+                    if (std::string cid = cat["items"][i].value("classId", ""); live.emplace(cid, false).second) todo.push_back(cid);
         try {
-            on_main([&] {
-                int tried = 0;
-                for (auto& cat : r["categories"])
-                    for (auto& it : cat["items"]) {
-                        std::string cid = it.value("classId", "");
-                        if (live.count(cid) || tried >= 40) continue;
-                        tried++;
+            // Short turns on the game's thread, so the game keeps running in between.
+            const auto deadline = GetTickCount64() + 4000;
+            for (size_t next = 0; next < todo.size() && GetTickCount64() < deadline;)
+                on_main([&] {
+                    const auto stop = GetTickCount64() + 15;
+                    do {
+                        const auto& cid = todo[next++];
                         void* k = cls_from_id(cid);
                         live[cid] = k && find_instance(k, true) != 0;
-                    }
-                return json();
-            }, 6000);
+                    } while (next < todo.size() && GetTickCount64() < stop);
+                    return json();
+                }, 6000);
         } catch (const std::exception&) {
         }
         for (auto& cat : r["categories"]) {
@@ -549,6 +564,7 @@ public:
                 keep.push_back(it);
             }
             std::stable_sort(keep.begin(), keep.end(), [](const json& x, const json& y) { return x.value("score", 0) > y.value("score", 0); });
+            if (keep.size() > 10) keep.erase(keep.begin() + 10, keep.end());
             cat["items"] = keep;
         }
         try {
@@ -707,15 +723,30 @@ public:
     // ref: {"engine":"unity","ns":"","class":"PlayerHealth","field":"current","instance":"static|first"}
     //  field may also be "property" or "method". {"binding":"Player.Health"} uses the mod_offsets.json entry.
 
+    // Features do this many times a second, so it runs on the game's thread, which IL2CPP already knows.
+    // Attaching a worker each time makes the game slow to close: IL2CPP then waits for every one of them.
     json read_ref(const json& r) override
     {
         Operation lock(*this);
-        if (!attach()) return nullptr;
-        load_images();
+        json out;
+        auto fast_read = [&](const json& ref) {
+            auto fast = fast_field(ref);
+            if (fast) out = value_of(fast->first.type, fast->second + (fast->first.is_static ? 0 : fast->first.offset), fast->first.is_static ? &fast->first : nullptr);
+            return fast.has_value();
+        };
         try {
-            json ref = expand(r);
-            if (auto fast = fast_field(ref)) return value_of(fast->first.type, fast->second + (fast->first.is_static ? 0 : fast->first.offset), fast->first.is_static ? &fast->first : nullptr);
-            return on_main([&] { return read_ref_main(ref); }, 1000);
+            if (main_thread::run([&] {
+                    if (!attach()) return;
+                    load_images();
+                    json ref = expand(r);
+                    if (!fast_read(ref)) out = read_ref_main(ref);
+                }, 1000))
+                return out;
+            // The game is loading or paused. A plain field can still be read from here.
+            if (!attach()) return nullptr;
+            load_images();
+            fast_read(expand(r));
+            return out;
         } catch (const std::exception&) {
             return nullptr;
         }
@@ -724,10 +755,10 @@ public:
     json ref_owner(const json& r) override
     {
         Operation lock(*this);
-        if (!attach()) return "";
         auto ref = expand(r);
         if (ref.value("instance", "") == "static") return "static";
         return on_main([&]() -> json {
+            if (!attach()) return "";
             auto k = find_class(ref);
             if (!k) return "";
             if (ref.contains("field")) {
@@ -749,13 +780,10 @@ public:
     {
         Operation lock(*this);
         json out = json::array();
-        if (!attach()) {
-            for (size_t i = 0; i < refs.size(); i++) out.push_back(nullptr);
-            return out;
-        }
-        load_images();
         try {
             return on_main([&] {
+                need();
+                load_images();
                 json vals = json::array();
                 for (auto& r : refs) {
                     try { vals.push_back(read_ref_main(expand(r))); } catch (const std::exception&) { vals.push_back(nullptr); }
@@ -771,12 +799,17 @@ public:
     bool write_ref(const json& r, const json& v) override
     {
         Operation lock(*this);
-        if (!attach()) return false;
-        load_images();
-        try {
-            json ref = expand(r);
+        auto fast_write = [&](const json& ref) -> std::optional<bool> {
             if (auto fast = fast_field(ref)) return write_field(fast->first, fast->first.is_static ? 0 : fast->second, v);
-            return on_main([&] {
+            return {};
+        };
+        try {
+            json done;
+            const bool ran = main_thread::run([&] { done = [&] {
+                if (!attach()) return json(false);
+                load_images();
+                json ref = expand(r);
+                if (auto ok = fast_write(ref)) return json(*ok);
                 void* k = find_class(ref);
                 if (!k) return json(false);
                 bool st = ref.value("instance", "") == "static";
@@ -793,7 +826,12 @@ public:
                 uintptr_t o = f->is_static || st ? 0 : instance_for(ref, k);
                 if (!f->is_static && !o) return json(false);
                 return json(write_field(*f, o, v));
-            }, 500).get<bool>();
+            }(); }, 500);
+            if (ran) return done.get<bool>();
+            // The game is loading or paused. A plain field can still be written from here.
+            if (!attach()) return false;
+            load_images();
+            return fast_write(expand(r)).value_or(false);
         } catch (const std::exception&) {
             return false;
         }
@@ -802,11 +840,11 @@ public:
     json call_ref(const json& r, const json& args) override
     {
         Operation lock(*this);
-        if (!attach()) return nullptr;
-        load_images();
         json ref = expand(r);
         json list = args.is_array() ? args : json::array();
         return on_main([&]() -> json {
+            if (!attach()) return nullptr;
+            load_images();
             void* k = find_class(ref);
             if (!k) throw std::runtime_error("class " + ref.value("class", "") + " not found");
             void* m = method_for(ref, (int)list.size(), r.contains("binding"));
@@ -951,6 +989,20 @@ private:
             engine.owned_thread = nullptr;
             if (!detail::shutting_down())
                 guarded([&] { engine.m_api.thread_detach(thread); });
+        }
+    };
+
+    // Keeps this thread attached over many operations, without holding the lock in between.
+    struct Attached {
+        Il2cppEngine& engine;
+        void* thread = nullptr;
+        explicit Attached(Il2cppEngine& e) : engine(e) {
+            auto& api = e.m_api;
+            if (!e.m_ok || !e.m_domain || !api.thread_current || !api.thread_detach || detail::shutting_down() || detail::unity_closing()) return;
+            guarded([&] { if (!api.thread_current()) thread = api.thread_attach(e.m_domain); });
+        }
+        ~Attached() {
+            if (thread && !detail::shutting_down()) guarded([&] { engine.m_api.thread_detach(thread); });
         }
     };
 

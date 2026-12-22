@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <map>
 #include <set>
 
@@ -104,10 +105,10 @@ bool numeric(const std::string& t)
     return false;
 }
 
-json class_list(Engine& e, const std::string& filter)
+json class_list(Engine& e, const std::string& filter, size_t limit = 500)
 {
     try {
-        json r = e.classes({ { "filter", filter } });
+        json r = e.classes({ { "filter", filter }, { "limit", limit } });
         return r.is_object() && r.contains("classes") ? r["classes"] : json::array();
     } catch (...) {
         return json::array();
@@ -155,16 +156,20 @@ json search_generic(Engine& e, const json& a)
              { "note", "This engine searches class names, and members of player and game classes. Objects are not searched." } };
 }
 
-json discover_generic(Engine& e, const json&)
+json discover_generic(Engine& e, const json&, size_t keep)
 {
     std::vector<Candidate> list;
     std::set<std::string> seen;
     int scanned = 0;
+    // shortcut: stops reading after 10 seconds, raise it if a game is too big to finish.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     for (auto* f : { "Player", "Character", "Pawn", "Hero", "Health", "Stats", "Attribute", "Inventory", "Wallet", "Currency",
                      "Movement", "Weapon", "Cheat", "Debug", "Time", "Weather" }) {
-        for (auto& c : class_list(e, f)) {
+        for (auto& c : class_list(e, f, 100000)) {
             std::string id = c.value("id", ""), cname = c.value("name", "");
-            if (!seen.insert(id).second || seen.size() > 160) continue;
+            // "<" marks classes the compiler made, like Player.<>c__DisplayClass5_0.
+            if (cname.find('<') != std::string::npos || !seen.insert(id).second) continue;
+            if (std::chrono::steady_clock::now() > deadline) break;
             json info;
             try { info = e.class_info({ { "id", id } }); } catch (...) { continue; }
             scanned++;
@@ -174,10 +179,10 @@ json discover_generic(Engine& e, const json&)
                 for (auto& m : info["methods"]) list.push_back({ cname, id, m, true });
         }
     }
-    return discover_rank(list, scanned);
+    return discover_rank(list, scanned, keep);
 }
 
-json discover_rank(const std::vector<Candidate>& list, int scanned)
+json discover_rank(const std::vector<Candidate>& list, int scanned, size_t keep)
 {
     struct Item
     {
@@ -223,7 +228,7 @@ json discover_rank(const std::vector<Candidate>& list, int scanned)
         auto& list = found[cat.id];
         std::sort(list.begin(), list.end(), [](auto& x, auto& y) { return x.score > y.score; });
         json items = json::array();
-        for (size_t i = 0; i < list.size() && i < 10; i++) items.push_back(list[i].row);
+        for (size_t i = 0; i < list.size() && i < keep; i++) items.push_back(list[i].row);
         out.push_back({ { "id", cat.id }, { "label", cat.label }, { "hint", cat.hint }, { "items", items } });
     }
     return { { "categories", out }, { "scanned", scanned }, { "partial", true },

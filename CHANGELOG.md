@@ -15,6 +15,8 @@ New:
 
 Menu and dashboard fixes:
 
+- Unity IL2CPP: games close quickly again after using Seer. A frozen value or a Discover scan could keep the game from closing for a minute, longer the more you played.
+- Unity IL2CPP: Discover reads every class with a matching name. It used to stop after 160 and could miss the player. Values that are live in the game are listed first.
 - A save that an antivirus or another program blocks for a moment is retried right away instead of waiting for your next change.
 - Changing a feature while the in-game menu is open no longer freezes games that draw on their own render thread, such as Valheim. `menu::resolved()` and the Self-found tab header no longer wait for the game.
 - Pressing Enter in a value box sends only what you typed.

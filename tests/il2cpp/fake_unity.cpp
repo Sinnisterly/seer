@@ -71,6 +71,7 @@ int main(int argc, char** argv)
     auto count = reinterpret_cast<int (*)()>(GetProcAddress(seer, "Loathe_FeatureCount"));
     auto set = reinterpret_cast<int (*)(const char*, double)>(GetProcAddress(seer, "Loathe_SetFeatureValue"));
     const bool poll = testing && count && set && GetFileAttributesW(L"poll.flag") != INVALID_FILE_ATTRIBUTES;
+    auto attaches = reinterpret_cast<int (*)()>(GetProcAddress(ga, "fake_attaches"));
     ULONGLONG nextPoll = 0, stall = 0;
     // With render.flag present a second thread draws the menu as the overlay does in a game
     // with a render thread: the main thread waits for it every frame.
@@ -143,7 +144,7 @@ int main(int argc, char** argv)
             char buf[512];
             status(buf, sizeof buf);
             if (FILE* f = fopen("status.txt", "w")) {
-                fprintf(f, "%s stall %llu ", buf, stall);
+                fprintf(f, "%s stall %llu attached %d ", buf, stall, attaches ? attaches() : -1);
                 if (draw) fprintf(f, "frame %llu copies %d shown %.0f sent %.0f ", frame, copies.load(), shown.load(), sent.load());
                 fclose(f);
             }
