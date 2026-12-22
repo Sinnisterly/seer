@@ -105,6 +105,12 @@ if(MSVC AND NOT CMAKE_CROSSCOMPILING)
   add_test(NAME seer.unreachable COMMAND seer_unreachable_test)
 endif()
 
+if(MSVC AND NOT CMAKE_CROSSCOMPILING)
+  add_executable(seer_overflow_test overflow.cpp)
+  target_link_libraries(seer_overflow_test PRIVATE loathe_runtime)
+  add_test(NAME seer.overflow COMMAND seer_overflow_test)
+endif()
+
 # Builds a separate project that includes Seer the documented way.
 if(NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD)
   set(_plat)
