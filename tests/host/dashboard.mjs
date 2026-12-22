@@ -333,3 +333,15 @@ await withHost(async ({request, socket, url}) => {
   assert.ok(snapshots().length < times.length / 2, `Old snapshots piled up: ${snapshots().length} of ${times.length}`);
   slow.socket.destroy();
 });
+
+// Address expressions may nest as deeply as a request can hold.
+await withHost(async ({request}) => {
+  const at = async expr => BigInt((await request("mem.resolve", {expr})).address);
+  assert.equal(await at("0x30 - 0x10+0x5"), 0x25n);
+  const header = Buffer.from((await request("mem.read", {expr: "GameAssembly.dll", size: 8})).bytes.replaceAll(" ", ""), "hex").readBigUInt64LE();
+  assert.equal(await at("[ [GameAssembly.dll+8-8]-[GameAssembly.dll] + GameAssembly.dll ] + 0x10-8"), header + 8n);
+  for (const bad of ["[1", "1]", "[]", "[1]"]) await request("mem.resolve", {expr: bad}, false);
+  const depth = 400000;
+  await request("mem.resolve", {expr: "[".repeat(depth) + "1" + "]".repeat(depth)}, false);
+  await request("ping");
+});

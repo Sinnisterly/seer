@@ -29,6 +29,7 @@
 #include <regex>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 
 namespace loathe::api {
 
@@ -58,17 +59,6 @@ struct Expr
 
     uintptr_t term()
     {
-        ws();
-        if (i < s.size() && s[i] == '[') {
-            i++;
-            uintptr_t inner = expr();
-            ws();
-            if (i >= s.size() || s[i] != ']') throw Fail("missing ]");
-            i++;
-            auto p = mem::read_ptr(inner);
-            if (!p) throw Fail(std::format("could not read a pointer at {}", util::hex(inner)));
-            return *p;
-        }
         size_t start = i;
         while (i < s.size() && s[i] != '+' && s[i] != '-' && s[i] != ']' && !isspace((unsigned char)s[i])) i++;
         std::string tok = s.substr(start, i - start);
@@ -90,15 +80,35 @@ struct Expr
 
     uintptr_t expr()
     {
-        uintptr_t v = term();
+        // What each open [ interrupted, kept on the heap so deep nesting cannot overflow the stack.
+        std::vector<std::pair<uintptr_t, char>> open;
+        uintptr_t v = 0;
+        char op = '+';
         while (true) {
             ws();
-            if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
-                char op = s[i++];
-                uintptr_t r = term();
+            if (i < s.size() && s[i] == '[') {
+                i++;
+                open.emplace_back(v, op);
+                v = 0;
+                op = '+';
+                continue;
+            }
+            uintptr_t r = term();
+            while (true) {
                 v = op == '+' ? v + r : v - r;
-            } else {
-                return v;
+                ws();
+                if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
+                    op = s[i++];
+                    break;
+                }
+                if (open.empty()) return v;
+                if (i >= s.size() || s[i] != ']') throw Fail("missing ]");
+                i++;
+                auto p = mem::read_ptr(v);
+                if (!p) throw Fail(std::format("could not read a pointer at {}", util::hex(v)));
+                r = *p;
+                std::tie(v, op) = open.back();
+                open.pop_back();
             }
         }
     }
