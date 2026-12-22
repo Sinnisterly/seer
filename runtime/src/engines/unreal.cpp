@@ -1344,6 +1344,7 @@ private:
                 cand.votes = 1;
                 cand.strong = true;
                 cand.rva = hit->offset;
+                cand.entry = entry;
                 t.candidates.push_back(cand);
             } else {
                 t.reason = "property " + pname + " not found on " + cname;

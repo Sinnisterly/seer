@@ -2415,6 +2415,7 @@ private:
             c.note = t.reason;
             c.votes = 1;
             c.strong = true;
+            c.entry = entry;
             t.candidates.push_back(c);
         } else {
             t.reason = want + " not found on " + full_name(k);

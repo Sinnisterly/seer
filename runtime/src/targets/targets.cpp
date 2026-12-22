@@ -282,6 +282,9 @@ Target resolve_code(const json& t)
         r.seen = hex32(t["seen"], "site");
         if (!r.seen) r.seen = hex32(t["seen"], "func");
     }
+    // Set when the user picked the saved match: the anchors that found it then.
+    json approved;
+    if (r.seen && t["seen"].contains("approved") && t["seen"]["approved"].is_array()) approved = t["seen"]["approved"];
     auto img = image_for(r.module);
     if (!img) {
         r.reason = std::format("module {} is not loaded", r.module.empty() ? "exe" : r.module);
@@ -335,6 +338,7 @@ Target resolve_code(const json& t)
         r.address = *first_pick;
         r.rva = img->rva(*first_pick);
         r.via = first_via;
+        if (!approved.is_null()) r.extra["approved"] = approved;
         return r;
     }
 
@@ -370,6 +374,24 @@ Target resolve_code(const json& t)
         }
     }
 
+    // The user's choice stands while one of its anchors still finds it there. Once
+    // none does, ask again instead of healing to something they did not pick.
+    bool choice_gone = false;
+    if (!approved.is_null() && !cands.empty()) {
+        for (auto& [addr, c] : cands) {
+            if (c.rva != *r.seen || std::none_of(c.sources.begin(), c.sources.end(), [&](const std::string& s) {
+                    return std::find(approved.begin(), approved.end(), s) != approved.end();
+                })) continue;
+            r.status = Status::Ok;
+            r.address = c.address;
+            r.rva = c.rva;
+            r.via = "approved by you";
+            r.extra["approved"] = approved;
+            return r;
+        }
+        choice_gone = true;
+    }
+
     for (auto& [addr, c] : cands) {
         bool near_seen = r.seen && std::llabs((long long)c.rva - (long long)*r.seen) < (long long)(img->module().size / 20);
         c.strong = c.votes >= 2 || (c.verified && cands.size() == 1) || (cands.size() == 1 && near_seen && !c.note.empty());
@@ -386,6 +408,9 @@ Target resolve_code(const json& t)
     if (r.candidates.empty()) {
         r.status = Status::Broken;
         r.reason = "no anchor found a match";
+    } else if (choice_gone) {
+        r.status = Status::Pending;
+        r.reason = "the match you approved is no longer there, pick again";
     } else if (strong == 1 && g_policy == Policy::Auto) {
         auto& c = r.candidates.front();
         r.status = Status::Healed;
@@ -627,6 +652,7 @@ bool approve(const std::string& name, uint32_t rva, int index)
         } else {
             t.address = c.address;
             t.rva = c.rva;
+            t.extra["approved"] = c.sources;
             t.reason = std::format("you picked {}", util::hex(c.rva));
             log::info("Targets", "{} set to {} by the user", name, util::hex(c.rva));
         }
@@ -693,13 +719,20 @@ json document()
             t["seen"] = json{ { "build", build }, { "site", util::hex(r.rva) } };
             if (auto img = image_for(r.module); img && r.address)
                 if (auto f = img->func_of(r.address)) t["seen"]["func"] = util::hex(img->rva(*f));
+            if (r.extra.contains("approved")) t["seen"]["approved"] = r.extra["approved"];
         }
     }
     // Engine bindings keep their own "seen" in extra.
     for (auto& [n, r] : g_targets) {
         if (r.section == "targets" || r.section == "rvas") continue;
-        if ((r.status == Status::Ok || r.status == Status::Healed) && r.extra.contains("entry") && doc.contains(r.section))
-            doc[r.section][n] = r.extra["entry"];
+        if ((r.status != Status::Ok && r.status != Status::Healed) || !r.extra.contains("entry") || !doc.contains(r.section)) continue;
+        json entry = r.extra["entry"];
+        if (r.extra.contains("approved"))
+            entry["seen"] = json{ { "build", build }, { "site", util::hex(r.rva) }, { "approved", r.extra["approved"] } };
+        // Unreal keeps its property bindings one level down.
+        json* at = &doc[r.section];
+        if (at->contains("bindings") && (*at)["bindings"].contains(n)) at = &(*at)["bindings"];
+        (*at)[n] = entry;
     }
     return doc;
 }
@@ -785,11 +818,12 @@ Target resolve_def(const std::string& section, const std::string& name, const js
     } else {
         r = contained(name, "targets", [&] { return resolve_code(t); });
         r.section = section;
-        if (r.status == Status::Ok || r.status == Status::Healed) {
-            json entry = def;
+        // Kept while pending too, so an approval has something to be saved into.
+        json entry = def;
+        if (r.status == Status::Ok || r.status == Status::Healed)
             entry["seen"] = json{ { "build", detail::game_build() }, { "site", util::hex(r.rva) } };
-            r.extra["entry"] = entry;
-        }
+        if (r.extra.contains("approved")) entry["seen"]["approved"] = r.extra["approved"];
+        r.extra["entry"] = entry;
     }
     g_targets[name] = r;
     if (r.status == Status::Healed) g_unsaved = true;

@@ -521,3 +521,35 @@ await session(async () => {
   for (const file of earlier) assert.equal(readFileSync(file, "utf8"), "kept earlier");
   assert.ok(readdirSync(dir).some(n => n.startsWith("mod_features.broken.") && readFileSync(join(dir, n), "utf8") === garbled));
 });
+
+// An approved match is remembered across restarts, and asked about again once it is gone.
+const offsetFile = join(dir, "mod_offsets.json");
+writeFileSync(featureFile, JSON.stringify({version:1, features:[]}));
+writeFileSync(join(dir, "seer.ini"), "repair_policy=ask\r\n");
+writeFileSync(offsetFile, JSON.stringify({
+  targets:[{name:"Pick", module:"GameAssembly.dll", anchors:[{kind:"rva", rva:"0x40"}, {kind:"rva", rva:"0x80"}], seen:{site:"0x100"}}],
+  unity:{"Purse":{ns:"Game", class:"Player", field:"glod"}}}));
+const found = async (request, name) => (await request("targets.list")).targets.find(t => t.name === name);
+await session(async request => {
+  for (const [name, wanted] of [["Pick", c => Number(c.rva) === 0x80], ["Purse", () => true]]) {
+    const target = await found(request, name);
+    assert.equal(target.status, "pending");
+    const index = target.candidates.findIndex(wanted);
+    await request("targets.approve", {name, rva:target.candidates[index].rva, index});
+  }
+  await request("targets.save");
+});
+await session(async request => {
+  const pick = await found(request, "Pick");
+  assert.equal(pick.status, "ok", "The approved match was forgotten");
+  assert.equal(Number(pick.rva), 0x80);
+  assert.equal((await found(request, "Purse")).status, "ok", "The approved binding was not saved");
+});
+const saved = JSON.parse(readFileSync(offsetFile));
+saved.targets.find(t => t.name === "Pick").anchors[1].rva = "0x90";
+writeFileSync(offsetFile, JSON.stringify(saved));
+await session(async request => {
+  assert.equal((await found(request, "Pick")).status, "pending");
+});
+rmSync(offsetFile);
+rmSync(join(dir, "seer.ini"));
