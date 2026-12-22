@@ -2419,7 +2419,7 @@ private:
             t.status = targets::Status::Ok;
             t.via = "il2cpp metadata";
         } else if (std::string guess = closest(want, names); !guess.empty()) {
-            t.status = targets::policy() == targets::Policy::Auto ? targets::Status::Healed : targets::Status::Pending;
+            t.status = targets::Status::Pending;  // a similar name is one clue, so the user decides
             t.reason = "renamed: " + want + " -> " + guess;
             t.via = "closest name";
             entry[kind] = guess;

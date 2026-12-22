@@ -1,4 +1,5 @@
 // The name rules of Discover for IL2CPP, Unreal and GDScript, without a game.
+#include "engines/common.hpp"
 #include "self/self.hpp"
 
 #include <cstdio>
@@ -42,6 +43,19 @@ int main()
     for (auto* n : { "DebugLog", "DebugBreak", "DebugDraw", "DisplayDebug", "DebugPrintInfo" }) expect(method(n, "void"), false);
     for (auto* n : { "IsGodMode", "CanFly", "HasCheat", "GetDebugDrawState", "get_IsFlyCheat", "is_god" }) expect(method(n, "Boolean"), false);
     expect(method("CanFly", "void"), true);  // returns nothing, so it does something
+
+    // Renamed members: no one letter guesses, no opposites.
+    auto guess = [&](const char* want, const char* have, const char* expected) {
+        const auto got = engines::closest(want, std::vector<std::string>{ have });
+        if (got != expected) std::printf("%s -> %s gave '%s'\n", want, have, got.c_str()), failed++;
+    };
+    guess("godMode", "e", "");
+    guess("hp", "x", "");
+    guess("GetMaxHp", "SetMaxHp", "");
+    guess("set_Speed", "get_Speed", "");
+    guess("maxSpeed", "minSpeed", "");
+    guess("Healt", "Health", "Health");
+    guess("GetGold", "GetGolds", "GetGolds");
 
     if (!failed) std::printf("discover name rules passed\n");
     return failed ? 1 : 0;

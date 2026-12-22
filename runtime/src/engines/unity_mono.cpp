@@ -245,7 +245,7 @@ private:
         if (sec.empty()) return;
         json res;
         try {
-            res = call("bindings", { { "bindings", sec }, { "auto", targets::policy() == targets::Policy::Auto } });
+            res = call("bindings", { { "bindings", sec } });
         } catch (const std::exception& e) {
             log::error("Unity", "binding check failed: {}", e.what());
             return;

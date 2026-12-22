@@ -1676,7 +1676,7 @@ private:
             for (auto& p : props)
                 if (p.name == guess) hit = &p;
             if (hit) {
-                t.status = targets::policy() == targets::Policy::Auto ? targets::Status::Healed : targets::Status::Pending;
+                t.status = targets::Status::Pending;  // a similar name is one clue, so the user decides
                 t.reason = "renamed property: " + pname + " -> " + guess;
                 t.via = "closest name";
                 entry["property"] = guess;

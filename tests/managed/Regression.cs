@@ -197,7 +197,9 @@ class Regression
         GodotMenuSteps();
         Check("\"field\":\"Health\",\"type\":\"Int32\"", "ok");
         Check("\"field\":\"Health\",\"type\":\"String\"", "broken");
-        Check("\"field\":\"Healt\",\"type\":\"Int32\"", "healed");
+        Check("\"field\":\"Healt\",\"type\":\"Int32\"", "pending");
+        foreach (var pair in new[] { "godMode|e", "GetMaxHp|SetMaxHp", "maxSpeed|minSpeed" })
+            if (Unity.Closest(pair.Split('|')[0], new[] { pair.Split('|')[1] }) != null) throw new Exception("Guessed " + pair);
         Check("\"method\":\"Heal\",\"params\":2", "broken");
         Check("\"method\":\"Heall\",\"params\":2", "broken");
         var r = new System.Collections.Generic.Dictionary<string, object> {

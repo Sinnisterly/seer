@@ -123,6 +123,17 @@ inline json raw_rows(uintptr_t addr, size_t bytes)
     return rows;
 }
 
+// Pairs that read as alike but do the opposite job.
+inline bool opposite(const std::string& a, const std::string& b)
+{
+    auto swapped = [](const std::string& x, const std::string& y) {
+        if (x.starts_with("get") && y.starts_with("set")) return true;
+        return x.find("max") != std::string::npos && x.find("min") == std::string::npos &&
+               y.find("min") != std::string::npos && y.find("max") == std::string::npos;
+    };
+    return swapped(a, b) || swapped(b, a);
+}
+
 // Picks the closest name for a renamed member. Empty when nothing is close enough
 // or when two names are equally close. A long shared prefix counts as close.
 template <class Names> std::string closest(const std::string& want, const Names& names)
@@ -136,6 +147,8 @@ template <class Names> std::string closest(const std::string& want, const Names&
         if (std::find(seen.begin(), seen.end(), n) != seen.end()) continue;
         seen.push_back(n);
         auto ln = util::lower(n);
+        // A one letter (obfuscated) name is inside almost any other, and nobody would approve it.
+        if ((ln.size() < 2 && lw.size() > 1) || opposite(lw, ln)) continue;
         size_t d = util::edit_distance(lw, ln);
         if (ln.find(lw) != std::string::npos || lw.find(ln) != std::string::npos) d = std::min<size_t>(d, 1);
         size_t p = 0;

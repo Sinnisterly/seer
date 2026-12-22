@@ -175,8 +175,8 @@ In Unity games the tree starts with **Objects in the scene** (GameObjects and th
 ## Offsets & Log
 
 - Every target with its status: **ok**, **healed**, **pending** (needs you) or **broken**.
-- **Rescan** runs the anchors again. **Pending** targets list their candidates; click **Approve** on the right one.
-- **Repair policy:** *One strong match* applies a repair when the match is clearly right. *Always ask* waits for you.
+- **Rescan** runs the anchors again. **Pending** targets list their candidates; click **Use this** on the right one.
+- **Repair policy:** *One strong match* applies a repair when the match is clearly right. *Always ask* waits for you. A renamed Unity, .NET or Unreal member is only a guess from its name, so it always waits for you.
 - **Dump** downloads the current offsets. **Save** writes `mod_offsets.json`.
 - Watches, hooks (turn any hook on or off) and the live log are below.
 
@@ -212,7 +212,7 @@ Everything you saved from the Explorer, Discover or Find a value. **Add custom**
 | patch | Writes bytes, puts the original back when turned off |
 | call | Calls a function or method (a button) |
 
-If a feature's target breaks after an update, the runtime tries to heal it. If that fails, only that feature turns off and shows why.
+If a feature's target breaks after an update, the runtime tries to heal it. If that fails, only that feature turns off and shows why. If it asks for your approval, open Offsets & Log and pick the match.
 
 The same features show up in your in-game menu's Self-found tab. See [menu-integration.md](menu-integration.md).
 

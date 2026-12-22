@@ -1,7 +1,7 @@
 // Checks the Unreal engine against a fake game with the memory layout of each engine version.
 // node tests/unreal/run.mjs path/to/FakeUE-Win64-Shipping.exe path/to/linked/version.dll [case...]
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { play } from "../live.mjs";
@@ -12,6 +12,7 @@ const cases = only.length ? only : ["4.18", "4.20", "4.24", "4.27", "5.2", "5.3"
 async function check(version) {
   const dir = mkdtempSync(join(tmpdir(), "seer-ue-"));
   copyFileSync(exe, join(dir, basename(exe)));
+  if (version === "5.3") writeFileSync(join(dir, "mod_offsets.json"), JSON.stringify({ unreal: { bindings: { "Player.Health": { class: "Pawn", property: "Helth" } } } }));
   const g = await play(join(dir, basename(exe)), dll, [version]);
   const done = [];
   const test = async (name, f) => {
@@ -30,6 +31,13 @@ async function check(version) {
     let hero, page;
     const row = (name, p = page) => p.sections.flatMap((s) => s.members).find((m) => m.name === name);
     const find = async (name) => (await g.ask("explorer.search", { engine, query: name })).objects?.find((o) => o.name === name);
+    if (version === "5.3") await test("a renamed binding waits for approval", async () => {
+      const target = async () => (await g.ask("targets.list")).targets.find((t) => t.name === "Player.Health");
+      await g.until("The binding", async () => (await target())?.status === "pending", 25);
+      await g.ask("targets.approve", { name: "Player.Health", index: 0, rva: "" });
+      await g.ask("targets.rescan", { name: "" });
+      assert.equal((await target()).status, "ok");
+    });
     await test("classes", async () => {
       const list = await g.ask("explorer.classes", { engine, filter: "Pawn" });
       assert.deepEqual(list.classes.map((c) => c.name), ["Pawn"]);
@@ -132,7 +140,8 @@ async function check(version) {
       assert.match(at("unresolved.txt"), /No unresolved/);
     });
     await test("a table that is only late is not an error", async () => {
-      assert.doesNotMatch(g.log(), /is broken|Wrote mod_offsets/);
+      // A pending binding also writes a dump, so 5.3 only checks for errors.
+      assert.doesNotMatch(g.log(), version === "5.3" ? /is broken/ : /is broken|Wrote mod_offsets/);
     });
     assert.ok(g.alive(), "the game is still running");
     return `${version}: ${done.length} checks passed. ${g.log().match(/Measured the.*/)[0].trim()}`;
