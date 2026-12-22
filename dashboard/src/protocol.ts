@@ -98,7 +98,7 @@ export interface FeatureView {
   available: boolean;
   reason: string;
   hasValue: boolean;
-  value: number;
+  value: number | string;  // a string is a 64-bit value too large for a double
   min: number;
   max: number;
   step: number;
@@ -114,7 +114,7 @@ export interface FeatureDef {
   group?: string;
   kind: FeatureKind;
   value_type?: string;
-  value?: number;
+  value?: number | bigint | string;
   min?: number;
   max?: number;
   step?: number;
@@ -169,7 +169,7 @@ export interface MenuStatus {
 export interface Hint { visible: boolean; key: string; hideKey: string; text: string; tip: string; state: "ready" | "not-ready" | "error" | "off"; color: string }
 export interface ResolvedItem {
   type: MenuItemType; id?: string; text?: string; style?: string; tip?: string; enabled?: boolean; available?: boolean; reason?: string;
-  hasValue?: boolean; value?: number; min?: number; max?: number; step?: number; hotkey?: string; isAction?: boolean; group?: string;
+  hasValue?: boolean; value?: number | string; min?: number; max?: number; step?: number; hotkey?: string; isAction?: boolean; group?: string;
 }
 export interface ResolvedMenu { title: string; hotkey: string; accent: string; width: number; tabs: { name: string; items: ResolvedItem[] }[] }
 

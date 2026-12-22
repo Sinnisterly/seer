@@ -34,3 +34,17 @@ export function parseFor(type: string, text: string): Json {
   if (/^(u?int(8|16|32|64)?|u?intptr|s?byte|u?short|u?long|float|double|single|decimal)(property)?$/.test(t)) return parseValue(text);
   return text;
 }
+
+// The feature value box. A string is a 64-bit value too large for a double.
+export const showValue = (v: number | bigint | string): string =>
+  typeof v === "number" && !Number.isInteger(v) ? String(Math.round(v * 1000) / 1000) : String(v);
+
+// What to save after the box loses focus: nothing unless the text holds a different number.
+export function typedValue(text: string, current: number | string): number | bigint | undefined {
+  if (text === showValue(current) || !text.trim() || !Number.isFinite(Number(text))) return undefined;
+  const v = parseValue(text);
+  return String(v) === String(current) ? undefined : v;
+}
+
+// The +/- buttons on a large value. The range is stored as doubles, so it is not applied.
+export const stepValue = (current: string, delta: number): bigint => BigInt(current) + BigInt(Math.round(delta));

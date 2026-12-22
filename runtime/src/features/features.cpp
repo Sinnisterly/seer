@@ -179,11 +179,14 @@ std::optional<double> read_num(State& s, std::string& why)
     return std::nullopt;
 }
 
-bool write_num(State& s, double value, std::string& why)
+bool write_num(State& s, const json& number, std::string& why)
 {
     const json& ref = ref_of(s);
     auto t = value_type(s);
-    json v = (t == symbols::Type::F32 || t == symbols::Type::F64) ? json(value) : t == symbols::Type::Bool ? json(value != 0) : json((int64_t)std::llround(value));
+    // A saved 64-bit integer goes through as it is. A double would round it.
+    const bool exact = (t == symbols::Type::I64 || t == symbols::Type::U64) && number.is_number_integer();
+    const double value = number.get<double>();
+    json v = exact ? number : (t == symbols::Type::F32 || t == symbols::Type::F64) ? json(value) : t == symbols::Type::Bool ? json(value != 0) : json((int64_t)std::llround(value));
     if (auto* e = engine_of(ref)) {
         if (e->write_ref(guarded_ref(s), v)) return true;
         why = "the engine could not write it";
@@ -427,7 +430,7 @@ void tick(State& s)
         // "hold": keep writing the on value, for games that reset it (respawn, level load).
         if (s.def.value("hold", false) && !calls_method(s) && !write_num(s, s.def.value("on_value", 1.0), why)) fail();
     } else if (k == "freeze") {
-        if (!write_num(s, s.def.value("value", 0.0), why)) fail();
+        if (!write_num(s, s.def.value("value", json(0.0)), why)) fail();
         else if (!s.available) check(s);
     } else if (k == "scale") {
         auto cur = read_num(s, why);
@@ -454,7 +457,7 @@ bool run_action(State& s)
     std::string k = kind_of(s), why;
     if (!check(s)) return false;
     if (k == "set") {
-        bool ok = write_num(s, s.def.value("value", 0.0), why);
+        bool ok = write_num(s, s.def.value("value", json(0.0)), why);
         log::info("Features", "{}: {}", s.def.value("name", "?"), ok ? "set" : why);
         return ok;
     }
@@ -678,9 +681,18 @@ bool toggle(const std::string& id)
 
 bool set_value(const std::string& id, double value)
 {
+    return detail::set_feature_value(id, value);
+}
+
+}
+
+// The dashboard's way in: the number keeps its JSON type, so 64-bit integers stay exact.
+bool loathe::detail::set_feature_value(const std::string& id, const json& value)
+{
+    using namespace features;
     std::lock_guard lock(g_mutex);
     auto it = g_items.find(id);
-    if (it == g_items.end() || !std::isfinite(value)) return false;
+    if (it == g_items.end() || !value.is_number() || !std::isfinite(value.get<double>())) return false;
     // Only this key: the caller may be inside an engine call that is reading the rest of def.
     auto& def = it->second.def;
     const bool had = def.contains("value");
@@ -694,6 +706,8 @@ bool set_value(const std::string& id, double value)
     changed();
     return true;
 }
+
+namespace loathe::features {
 
 bool set_hotkey(const std::string& id, const std::string& key)
 {
@@ -940,7 +954,7 @@ bool save() try
             std::lock_guard lock(g_mutex);
             for (auto& id : g_order) {
                 auto& st = g_items[id];
-                choices[id] = { { "enabled", st.enabled }, { "value", st.def.value("value", 0.0) }, { "hotkey", hotkey::format(st.key) } };
+                choices[id] = { { "enabled", st.enabled }, { "value", st.def.value("value", json(0.0)) }, { "hotkey", hotkey::format(st.key) } };
             }
         }
         return files::write_atomic(paths::file(kPlayerFile), json{ { "version", 1 }, { "features", choices } }.dump(2));

@@ -13,13 +13,13 @@ export interface Picked {
   pin?: { section: string; name: string; entry: Record<string, Json> };
 }
 
-const unityType: Record<string, string> = { Single: "float", Double: "double", Int32: "int32", UInt32: "uint32", Int64: "int64", Int16: "int16", Byte: "uint8", Boolean: "bool", float: "float", int32: "int32", bool: "bool" };
-const ueType: Record<string, string> = { FloatProperty: "float", DoubleProperty: "double", IntProperty: "int32", UInt32Property: "uint32", Int64Property: "int64", ByteProperty: "uint8", BoolProperty: "bool", Int16Property: "int16" };
+const unityType: Record<string, string> = { Single: "float", Double: "double", Int32: "int32", UInt32: "uint32", Int64: "int64", long: "int64", UInt64: "uint64", ulong: "uint64", Int16: "int16", Byte: "uint8", Boolean: "bool", float: "float", int32: "int32", bool: "bool" };
+const ueType: Record<string, string> = { FloatProperty: "float", DoubleProperty: "double", IntProperty: "int32", UInt32Property: "uint32", Int64Property: "int64", UInt64Property: "uint64", ByteProperty: "uint8", BoolProperty: "bool", Int16Property: "int16" };
 
 export function valueTypeOf(engine: EngineId, type: string) {
   if (engine === "unity" || engine === "dotnet") return unityType[type] ?? "float";
   if (engine === "unreal") return ueType[type] ?? "float";
-  return ["float", "double", "int32", "uint32", "int64", "int16", "int8", "uint8", "bool"].includes(type) ? type : "float";
+  return ["float", "double", "int32", "uint32", "int64", "uint64", "int16", "int8", "uint8", "bool"].includes(type) ? type : "float";
 }
 
 export function pickMember(engine: EngineId, insp: Inspection, m: Member): Picked | null {

@@ -178,7 +178,7 @@ void* box(Class* c, const void* data, size_t n)
     return o;
 }
 
-Class *g_object, *g_string, *g_int, *g_float, *g_bool, *g_void, *g_type, *g_exception, *g_intptr;
+Class *g_object, *g_string, *g_int, *g_float, *g_bool, *g_void, *g_type, *g_exception, *g_intptr, *g_long;
 Class *u_object, *u_component, *u_transform, *u_go, *u_behaviour, *u_mono, *u_vec3, *u_app, *u_sysinfo, *u_gdt;
 Class *p_player, *p_team, *p_stats, *p_manager, *p_globals, *p_nested;
 Field* f_cached;
@@ -313,6 +313,12 @@ void build()
     g_float->size = H + 4;
     g_bool->size = H + 1;
     g_intptr->size = H + P;
+    g_long = cls(core, "System", "Int64", g_object, 0x0A);
+    g_long->size = H + 8;
+    g_long->valuetype = true;
+    Class* g_ulong = cls(core, "System", "UInt64", g_object, 0x0B);
+    g_ulong->size = H + 8;
+    g_ulong->valuetype = true;
     field(g_type, "_impl", g_intptr, P, 1);
     field(g_exception, "_message", g_string, P, 1);
 
@@ -430,6 +436,8 @@ void build()
     pf_team = field(p_player, "team", p_team, 4);
     pf_spawn = field(p_player, "spawn", u_vec3, 12);
     pf_stats = field(p_player, "stats", p_stats, P);
+    field(p_player, "xp", g_long, 8);  // 64-bit fields for the dashboard test
+    field(p_player, "coins", g_ulong, 8);
     pf_speed = field(p_player, "<Speed>k__BackingField", g_float, 4, 1);
     Method* gs = method(p_player, "get_Speed", g_float, {}, [](void* s, void**) { return box(g_float, (uint8_t*)s + pf_speed->offset, 4); }, false, false, 0x800);
     Method* ss = method(p_player, "set_Speed", g_void, { { g_float, "value" } }, [](void* s, void** a) { at<float>(s, pf_speed->offset) = *(float*)a[0]; return (void*)nullptr; }, false, false, 0x800);
@@ -568,12 +576,11 @@ void build()
     static Class* v2;
     static Class* v3;
     static Class* v5;
-    static Class* g_long;
+
     static Class* g_double;
-    g_long = cls(core, "System", "Int64", g_object, 0x0A);
     g_double = cls(core, "System", "Double", g_object, 0x0D);
-    g_long->size = g_double->size = H + 8;
-    g_long->valuetype = g_double->valuetype = true;
+    g_double->size = H + 8;
+    g_double->valuetype = true;
     auto vector = [&](const char* name, int fields) {
         auto* c = cls(game, "Game", name, g_object, 0x11);
         c->valuetype = true;

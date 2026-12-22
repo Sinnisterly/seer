@@ -43,6 +43,9 @@ std::string build_export(std::string& why);  // empty on failure
 // Resolves a native ref (address, module+rva or target, with a pointer chain). features.cpp.
 std::optional<uintptr_t> native_ref_address(const json& ref, std::string& why);
 
+// features::set_value for the dashboard: keeps a 64-bit integer exact. features.cpp.
+bool set_feature_value(const std::string& id, const json& value);
+
 // Runtime lifecycle (runtime.cpp).
 void attach(void* self);
 void detach(bool process_exit);

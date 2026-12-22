@@ -95,10 +95,10 @@ export function MenuPreview({ title, hotkey, accent, width, tabs, onAct, onClose
               {it.hasValue && !off && (
                 <input type="range" className="ig-slider" min={it.min ?? 0} max={it.max ?? 100} step={it.step || "any"} value={val} aria-label={`${it.text} value`}
                   onChange={(e) => setDrag((d) => ({ ...d, [it.id ?? ""]: Number(e.target.value) }))}
-                  onPointerUp={() => { onAct({ op: "value", id: it.id, value: val }); setDrag((d) => { const n = { ...d }; delete n[it.id ?? ""]; return n; }); }}
-                  onKeyUp={() => { onAct({ op: "value", id: it.id, value: val }); }} />
+                  onPointerUp={() => { if ((it.id ?? "") in drag) onAct({ op: "value", id: it.id, value: val }); setDrag((d) => { const n = { ...d }; delete n[it.id ?? ""]; return n; }); }}
+                  onKeyUp={() => { if ((it.id ?? "") in drag) onAct({ op: "value", id: it.id, value: val }); }} />
               )}
-              {it.hasValue && !off && <span className="ig-val">{Math.round(val * 100) / 100}</span>}
+              {it.hasValue && !off && <span className="ig-val">{typeof val === "string" ? val : Math.round(val * 100) / 100}</span>}
               {hk}
             </div>
           );

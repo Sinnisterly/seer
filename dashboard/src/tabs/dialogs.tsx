@@ -58,7 +58,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
     const v = picked.value;
     setValue(digits ? String(v) : typeof v === "boolean" ? (v ? "1" : "0") : "0");
     setMin("0");
-    setMax(typeof v === "number" && v > 100 ? String(Math.ceil(v * 2)) : "100");
+    setMax(digits && Number(v) > 100 ? String(Math.ceil(Number(v) * 2)) : "100");
     setBytes(picked.bytes ?? "90 90 90 90 90");
     setHotkey("");
   }, [picked]);
@@ -98,7 +98,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
     if (!picked) return;
     const def: FeatureDef = { name: name.trim(), group: group.trim(), kind, value_type: valueType, hotkey, target: picked.ref };
     try {
-      if (hasValue) Object.assign(def, { value: parseNumber(value), min: parseNumber(min), max: parseNumber(max), step: valueType.includes("int") ? 1 : kind === "scale" ? 0.1 : 0.5 });
+      if (hasValue) Object.assign(def, { value: parseValue(value), min: parseNumber(min), max: parseNumber(max), step: valueType.includes("int") ? 1 : kind === "scale" ? 0.1 : 0.5 });
       if (kind === "clamp") Object.assign(def, { clamp_min: parseNumber(min), clamp_max: parseNumber(max) });
       if (kind === "toggle" && !isMethod) Object.assign(def, { on_value: Number(num(onValue)), off_value: Number(num(offValue)), hold });
     } catch (e) {

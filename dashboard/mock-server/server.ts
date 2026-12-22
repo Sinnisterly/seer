@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import { MockBackend } from "../src/mock/backend.ts";
+import { decodeWire, encodeWire } from "../src/lib/num.ts";
 import { csp } from "../scripts/csp.mjs";
 import type { Request } from "../src/protocol.ts";
 
@@ -78,12 +79,12 @@ server.on("upgrade", (req, socket, head) => {
     ws.on("message", (raw) => {
       let r: Request;
       try {
-        r = JSON.parse(String(raw));
+        r = decodeWire(String(raw)) as typeof r;  // 64-bit integers stay exact, as in the game
       } catch {
         return;
       }
       if (tooDeep(r)) return ws.send(JSON.stringify({ id: typeof r.id === "number" ? r.id : undefined, ok: false, error: "the request is nested more than 256 levels deep" }));
-      ws.send(JSON.stringify(backend.handle(r)));
+      ws.send(encodeWire(backend.handle(r)));
     });
   });
 });

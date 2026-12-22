@@ -251,7 +251,7 @@ export class MockBackend {
     const hasValue = ["set", "freeze", "scale", "clamp"].includes(d.kind);
     return {
       id: d.id, name: d.name, description: d.description ?? "", group: d.group ?? "", kind: d.kind, valueType: d.value_type ?? "float",
-      enabled: f.enabled, available: f.available, reason: f.reason, hasValue, value: d.value ?? 0, min: d.min ?? 0, max: d.max ?? (d.kind === "scale" ? 10 : 100),
+      enabled: f.enabled, available: f.available, reason: f.reason, hasValue, value: (d.value ?? 0) as number | string, min: d.min ?? 0, max: d.max ?? (d.kind === "scale" ? 10 : 100),
       step: d.step ?? (d.kind === "scale" ? 0.1 : 1), hotkey: d.hotkey ?? "", isAction: d.kind === "call" || d.kind === "set",
     };
   }
@@ -285,7 +285,7 @@ export class MockBackend {
     if (d.kind === "toggle" && d.hold && !ref.method) eng.write(ref, d.on_value ?? 1);
     if (d.kind === "scale" && f.base != null) {
       const cur = Number(eng.read(ref));
-      if (!Number.isNaN(cur) && cur < f.base * (d.value ?? 1)) eng.write(ref, Math.min(100, cur * 1.02));
+      if (!Number.isNaN(cur) && cur < f.base * Number(d.value ?? 1)) eng.write(ref, Math.min(100, cur * 1.02));
     }
   }
 
@@ -564,7 +564,8 @@ export class MockBackend {
       case "features.value": {
         const f = this.features.find((x) => x.def.id === a.id);
         if (!f) return { ok: false };
-        f.def.value = Number(a.value);
+        // Values too large for a double stay as their digits.
+        f.def.value = typeof a.value === "string" ? a.value : Number(a.value);
         this.featuresChanged();
         return { ok: true };
       }

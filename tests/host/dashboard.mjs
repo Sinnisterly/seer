@@ -147,6 +147,36 @@ for (let run = 0; run < 3; ++run) {
     const before = await health();
     await request("explorer.invoke", {engine: "unity", id: hero.id, member: "Heal", args: [1.5], signature: ["Single amount"]});
     assert.equal(await health(), before + 1.5);
+    // Freeze and set keep 64-bit values exact, in the game and in the saved file.
+    const player = name => ({engine: "unity", ns: "Game", class: "Player", instance: "first", field: name});
+    const holds = async (name, want) => {
+      let value;
+      for (let i = 0; i < 40 && value !== want; i++) {
+        if (i) await sleep(50);
+        value = (await request("ref.read", {ref: player(name)})).value;
+      }
+      assert.equal(value, want, name);
+    };
+    const kept = "81985529216486899", most = "18446744073709551615";
+    const saved64 = async name => (await request("features.list")).defs.find(item => item.name === name);
+    if (run === 0) {
+      const xp = await request("features.add", {feature: {kind: "freeze", name: "Hold xp", value_type: "int64", value: raw("81985529216486897"), target: player("xp")}});
+      await request("features.toggle", {id: xp.id, on: true});
+      await holds("xp", "81985529216486897");
+      await request("features.value", {id: xp.id, value: raw(kept)});
+      await holds("xp", kept);
+      const coins = await request("features.add", {feature: {kind: "set", name: "Fill coins", value_type: "uint64", value: raw(most), target: player("coins")}});
+      await request("features.trigger", {id: coins.id});
+      await holds("coins", most);
+    } else if (run === 1) {
+      const xp = await saved64("Hold xp"), coins = await saved64("Fill coins");
+      assert.equal(xp.value, kept);
+      assert.equal(coins.value, most);
+      await holds("xp", kept);
+      await request("features.trigger", {id: coins.id});
+      await holds("coins", most);
+      for (const id of [xp.id, coins.id]) await request("features.remove", {id});
+    }
     const list = async () => (await request("features.list")).defs;
     const target = {engine:"unity", ns:"Game", class:"Player", instance:"first", field:"gold"};
     if (!run) {

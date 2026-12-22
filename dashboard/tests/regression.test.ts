@@ -93,7 +93,8 @@ test("the page policy lists each inline script by hash and allows no other", () 
   assert.doesNotMatch(policy.match(/default-src ([^;]*)/)![1], /unsafe-inline/);
 });
 
-import { decodeWire, encodeWire } from "../src/lib/num";
+import { decodeWire, encodeWire, showValue, stepValue, typedValue } from "../src/lib/num";
+import { valueTypeOf } from "../src/lib/refs";
 
 test("64-bit integers cross the wire digit for digit", () => {
   const reply = decodeWire('{"a":76561198000000001,"b":-9223372036854775808,"c":1.2345678901234567,"s":"id 76561198000000001","q":"\\"12345678901234567","n":42,"e":1e300}') as any;
@@ -114,4 +115,20 @@ test("only numeric type names are read as numbers", () => {
   for (const type of ["PaintMode", "PointKind", "NameProperty", "ObjectProperty", "Sprint"]) assert.equal(parseFor(type, "Red"), "Red", type);
   for (const type of ["int", "Int32", "uint", "UInt16", "long", "ulong", "short", "byte", "SByte", "float", "Single", "Double", "Decimal", "IntPtr", "IntProperty", "UInt32Property", "ByteProperty", "FloatProperty"])
     assert.equal(parseFor(type, "7"), 7, type);
+});
+
+test("the feature value box keeps large values exact and only saves edits", () => {
+  const big = "81985529216486895";
+  assert.equal(showValue(big), big);
+  assert.equal(showValue(2.5), "2.5");
+  for (const [text, current] of [[big, big], ["", big], ["abc", 5], ["0.333", 0.3333333], ["5.0", 5]] as const)
+    assert.equal(typedValue(text, current), undefined, `${text} over ${current}`);
+  assert.equal(typedValue("81985529216486897", big), 81985529216486897n);
+  assert.equal(typedValue("7", big), 7);
+  assert.equal(stepValue(big, -1), 81985529216486894n);
+});
+
+test("64-bit member types keep their type in a saved feature", () => {
+  for (const [engine, type, want] of [["unity", "Int64", "int64"], ["unity", "long", "int64"], ["unity", "UInt64", "uint64"], ["unity", "ulong", "uint64"], ["dotnet", "UInt64", "uint64"], ["unreal", "UInt64Property", "uint64"], ["native", "uint64", "uint64"]] as const)
+    assert.equal(valueTypeOf(engine, type), want, `${engine} ${type}`);
 });

@@ -8,7 +8,7 @@ import { Icon } from "../ui/Icon";
 import { Empty, HotkeyInput, IconBtn, Slider, Switch } from "../ui/controls";
 import { CustomTargetDialog, FeatureDialog } from "./dialogs";
 import type { Picked } from "../lib/refs";
-import { parseNumber } from "../lib/num";
+import { parseNumber, showValue, stepValue, typedValue } from "../lib/num";
 import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
 
@@ -34,24 +34,28 @@ function describe(target: Record<string, unknown>): string {
   return `${target.address}${offs}`;
 }
 
-const fmt = (n: number) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 1000) / 1000));
+const fmt = showValue;
 
-function ValueSlider({ f, onCommit }: { f: FeatureView; onCommit: (v: number) => void }) {
-  const [v, setV] = useState(f.value);
-  const [text, setText] = useState(fmt(f.value));
+function ValueSlider({ f, onCommit }: { f: FeatureView; onCommit: (v: number | bigint) => void }) {
+  // v only places the slider, so it may be rounded. The box shows the exact value.
+  const current = f.value ?? 0;
+  const [v, setV] = useState(Number(current));
+  const [text, setText] = useState(fmt(current));
   const dragging = useRef(false);
   useEffect(() => {
     if (dragging.current) return;
-    setV(f.value);
-    setText(fmt(f.value));
-  }, [f.value]);
+    setV(Number(current));
+    setText(fmt(current));
+  }, [current]);
   const step = f.step || 1;
-  const commit = (x: number) => {
+  const commit = (x: number | bigint) => {
     dragging.current = false;
+    setV(Number(x));
     setText(fmt(x));
-    if (x !== f.value) onCommit(x);
+    if (x !== current) onCommit(x);
   };
   const nudge = (dir: number) => {
+    if (typeof current === "string") return commit(stepValue(current, dir * step));
     const x = Math.min(f.max, Math.max(f.min, Math.round((v + dir * step) / step) * step));
     setV(x);
     commit(Number(x.toFixed(6)));
@@ -70,9 +74,8 @@ function ValueSlider({ f, onCommit }: { f: FeatureView; onCommit: (v: number) =>
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()}
             onBlur={() => {
-              const x = Number(text);
-              if (text.trim() === "" || !Number.isFinite(x)) return setText(fmt(v));
-              setV(x);
+              const x = typedValue(text, current);
+              if (x === undefined) return setText(fmt(current));
               commit(x);
             }}
             disabled={!f.available}
@@ -89,7 +92,7 @@ function ValueSlider({ f, onCommit }: { f: FeatureView; onCommit: (v: number) =>
         valueText={fmt(v)}
         disabled={!f.available}
         onChange={(x) => { dragging.current = true; setV(x); setText(fmt(x)); }}
-        onCommit={commit}
+        onCommit={(x) => { if (dragging.current) commit(x); }}
       />
       <div className="vs-scale" aria-hidden="true"><span>{fmt(f.min)}</span><span>{fmt(f.max)}</span></div>
     </div>
@@ -122,7 +125,9 @@ function EditDialog({ def, onClose }: { def: FeatureDef | null; onClose: () => v
               const { id, target, ...patch } = form;
               void target;
               if (hasValue) Object.assign(patch, { min: parseNumber(range.min), max: parseNumber(range.max), step: parseNumber(range.step) });
-              await t.request("features.update", { id, patch });
+              // Only what changed: a large value arrives as text and must not be saved back that way.
+              const changed = Object.fromEntries(Object.entries(patch).filter(([k, v]) => v !== def?.[k as keyof FeatureDef]));
+              await t.request("features.update", { id, patch: changed });
               toast("success", `Updated "${form.name}"`);
               onClose();
             } catch (e) { toast("error", "Could not update", errText(e)); }
