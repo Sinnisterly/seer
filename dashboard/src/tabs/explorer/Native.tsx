@@ -80,18 +80,27 @@ function MemoryTool({ expr, setExpr, onFeature, onPin, onWatch }: ToolProps) {
               <IconBtn icon="chevron" tip="Back 0x100" onClick={() => setExpr(hx(Math.max(0, base - 0x100)))} />
               <IconBtn icon="refresh" tip="Read again" onClick={() => load()} />
             </div>
-            <div className="hex" role="grid" aria-label="Memory bytes">
+            {/* One tab stop: arrows, Home and End move the selected byte. */}
+            <div className="hex" role="listbox" aria-label="Memory bytes" tabIndex={0} aria-activedescendant={data.rows[sel >> 4] ? `byte-${sel}` : undefined}
+              onKeyDown={(e) => {
+                const step = ({ ArrowLeft: -1, ArrowRight: 1, ArrowUp: -16, ArrowDown: 16, Home: -(sel % 16), End: 15 - (sel % 16) } as Record<string, number>)[e.key];
+                if (step === undefined || e.altKey || e.ctrlKey || e.metaKey) return;
+                e.preventDefault();
+                const next = Math.max(0, Math.min(data.rows.length * 16 - 1, sel + step));
+                setSel(next);
+                document.getElementById(`byte-${next}`)?.scrollIntoView({ block: "nearest" });
+              }}>
               {data.rows.map((ok, r) => {
                 const row = bytes.slice(r * 16, r * 16 + 16);
                 return [
-                  <span key={"a" + r} className="addr">{hx(base + r * 16).slice(2).padStart(12, "0")}</span>,
-                  <span key={"b" + r} className="bytes">
+                  <span key={"a" + r} className="addr" aria-hidden="true">{hx(base + r * 16).slice(2).padStart(12, "0")}</span>,
+                  <span key={"b" + r} className="bytes" role="presentation">
                     {ok ? row.map((b, i) => {
                       const off = r * 16 + i;
-                      return <span key={i} className={`${b === "00" ? "z" : ""} ${off === sel ? "sel" : ""}`} onClick={() => setSel(off)}>{b}</span>;
+                      return <span key={i} id={`byte-${off}`} role="option" aria-selected={off === sel} aria-label={`${b} at offset 0x${off.toString(16)}`} className={`${b === "00" ? "z" : ""} ${off === sel ? "sel" : ""}`} onClick={() => setSel(off)}>{b}</span>;
                     }) : <span className="faint" style={{ width: "auto" }}>?? unreadable</span>}
                   </span>,
-                  <span key={"c" + r} className="ascii">{ok ? row.map((b) => { const c = parseInt(b, 16); return c >= 32 && c < 127 ? String.fromCharCode(c) : "."; }).join("") : ""}</span>,
+                  <span key={"c" + r} className="ascii" aria-hidden="true">{ok ? row.map((b) => { const c = parseInt(b, 16); return c >= 32 && c < 127 ? String.fromCharCode(c) : "."; }).join("") : ""}</span>,
                 ];
               })}
             </div>

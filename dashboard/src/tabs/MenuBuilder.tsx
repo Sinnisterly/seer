@@ -249,7 +249,7 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
             <label className="field"><span>Accent</span>
               <div className="row">
                 <input type="color" value={/^#[0-9a-f]{6}$/i.test(layout.accent) ? layout.accent : "#FE0F24"} aria-label="Menu accent picker" onChange={(e) => edit((l) => ({ ...l, accent: e.target.value.toUpperCase() }))} style={{ width: 36, height: 32, padding: 2, border: "1px solid var(--line-2)", borderRadius: 8, background: "var(--panel-2)" }} />
-                <input className="input mono grow" value={layout.accent} placeholder="Same as the dashboard" maxLength={7} onChange={(e) => edit((l) => ({ ...l, accent: e.target.value }))} />
+                <input className="input mono grow" value={layout.accent} aria-label="Menu accent hex code" placeholder="Same as the dashboard" maxLength={7} onChange={(e) => edit((l) => ({ ...l, accent: e.target.value }))} />
               </div>
             </label>
             <label className="field"><span>Width</span><Slider min={260} max={640} step={10} value={layout.width} label="Menu width" valueText={`${layout.width} px`} onChange={(v) => edit((l) => ({ ...l, width: v }))} /><small>{layout.width} px</small></label>
