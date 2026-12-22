@@ -215,7 +215,6 @@ bool godot_ui()
     return e && e->label().find("Godot") != std::string::npos;
 }
 
-// Decides who draws. Called when the layout or the game's state changes.
 // The last finished copy of what the menu draws. The worker loop builds it, so a thread
 // that draws never waits for the features. The lock is never held during other work.
 std::mutex g_copy_mutex;
@@ -236,6 +235,7 @@ void publish()
     g_drawn_rev = rev;
 }
 
+// Decides who draws. Called when the layout or the game's state changes.
 void pick_renderer()
 {
     json l = menu::layout();
