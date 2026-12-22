@@ -488,6 +488,32 @@ void build()
     auto session = alloc(sessionClass);
     at<void*>(session, mainCharacters->offset) = characters;
     memcpy(field(globals, "Core", sessionClass, P, 0x16)->sdata, &session, P);
+    // A plain C# singleton and a Unity object that the game replaces while it runs.
+    static Class* p_run;
+    static Field *run_current, *run_turns, *boss_hp;
+    static void* boss;
+    p_run = cls(game, "Game", "Run", g_object);
+    run_current = field(p_run, "Current", p_run, P, 0x10 | 6);
+    run_turns = field(p_run, "turns", g_int, 4);
+    auto new_run = [](int turns) {
+        void* run = alloc(p_run);
+        at<int>(run, run_turns->offset) = turns;
+        memcpy(run_current->sdata, &run, P);
+    };
+    new_run(1);
+    method(p_run, "NewGame", g_void, {}, [new_run](void*, void**) { new_run(2); return (void*)nullptr; }, true);
+    static Class* p_boss;
+    p_boss = cls(game, "Game", "Boss", u_mono);
+    boss_hp = field(p_boss, "hp", g_int, 4);
+    boss = add_comp(make_go("Boss", nullptr), p_boss);
+    at<int>(boss, boss_hp->offset) = 300;
+    method(p_boss, "Respawn", g_void, {}, [](void*, void**) {
+        std::erase(g_objects, boss);
+        at<void*>(boss, f_cached->offset) = nullptr;  // destroyed, but still in memory
+        boss = add_comp(make_go("Boss", nullptr), p_boss);
+        at<int>(boss, boss_hp->offset) = 450;
+        return (void*)nullptr;
+    }, true);
     g_manager = alloc(p_manager);
     at<int>(g_manager, mf_day->offset) = 3;
     memcpy(gf_manager->sdata, &g_manager, P);

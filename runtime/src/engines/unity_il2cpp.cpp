@@ -841,7 +841,9 @@ private:
     std::recursive_mutex m_mutex;
     std::vector<void*> m_images;
     std::unordered_map<uintptr_t, mem::Patch> m_skips;
-    std::unordered_map<void*, uintptr_t> m_inst_cache;
+    // field is the static the object came from, or null for one from Unity's object list.
+    struct Cached { uintptr_t obj; void* field; };
+    std::unordered_map<void*, Cached> m_inst_cache;
     std::map<std::string, void*> m_unity;
     std::map<std::tuple<void*, std::string, int>, void*> m_method_cache;
     std::vector<void*> m_roots;
@@ -1884,14 +1886,23 @@ private:
         if (!f) return std::nullopt;
         if (f->is_static) return std::make_pair(*f, (uintptr_t)0);
         if (ref.contains("address")) return std::make_pair(*f, (uintptr_t)jnum(ref, "address", 0));
+        uintptr_t o = cached_instance(k);
+        if (!o) return std::nullopt;
+        return std::make_pair(*f, o);
+    }
+
+    // The last instance of k, only while its source still holds it and Unity has not destroyed it.
+    uintptr_t cached_instance(void* k)
+    {
         auto it = m_inst_cache.find(k);
-        if (it == m_inst_cache.end()) return std::nullopt;
+        if (it == m_inst_cache.end()) return 0;
+        auto [o, field] = it->second;
         void* kk = nullptr;
-        if (!guarded([&] { kk = m_api.object_get_class((void*)it->second); }).ok || kk != k) {
-            m_inst_cache.erase(it);
-            return std::nullopt;
-        }
-        return std::make_pair(*f, it->second);
+        if (field ? static_object(field, k) == o
+                  : guarded([&] { kk = m_api.object_get_class((void*)o); }).ok && kk == k && alive(o))
+            return o;
+        m_inst_cache.erase(it);
+        return 0;
     }
 
     json read_ref_main(const json& ref)
@@ -2242,12 +2253,10 @@ private:
     uintptr_t find_instance(void* k, bool use_cache)
     {
         if (use_cache)
-            if (auto it = m_inst_cache.find(k); it != m_inst_cache.end()) {
-                void* kk = nullptr;
-                if (guarded([&] { kk = m_api.object_get_class((void*)it->second); }).ok && kk == k && alive(it->second)) return it->second;
-                m_inst_cache.erase(it);
-            }
+            if (uintptr_t o = cached_instance(k)) return o;
         uintptr_t hit = 0;
+        void* source = nullptr;
+        bool from_getter = false;  // only the getter knows when it changes, so ask it every time
         // Could a field or property of type t hold a k?
         auto may_hold = [&](void* t) {
             if (!t || m_api.type_get_type(t) != T_CLASS || !m_api.class_from_type) return false;
@@ -2255,14 +2264,17 @@ private:
             return fk && is_a(k, fk);
         };
         for (auto& f : fields_of(k))
-            if (f.is_static && !(f.flags & FIELD_LITERAL) && may_hold(f.type) && (hit = static_object(f.f, k))) break;
+            if (f.is_static && !(f.flags & FIELD_LITERAL) && may_hold(f.type) && (hit = static_object(f.f, k))) {
+                source = f.f;
+                break;
+            }
         if (!hit)
             for (auto& p : props_of(k, false))
                 if (p.is_static && p.get && may_hold(p.type)) {
                     try {
                         if (void* r = invoke(p.get, nullptr, nullptr)) {
                             void* rk = m_api.object_get_class(r);
-                            if (rk && is_a(rk, k) && alive((uintptr_t)r)) { hit = (uintptr_t)r; break; }
+                            if (rk && is_a(rk, k) && alive((uintptr_t)r)) { hit = (uintptr_t)r; from_getter = true; break; }
                         }
                     } catch (const std::exception&) {}
                 }
@@ -2277,9 +2289,9 @@ private:
             for (void* c = k; c && !hit; c = m_api.class_get_parent(c))
                 if (auto it = m_holders.find(c); it != m_holders.end())
                     for (void* f : it->second)
-                        if ((hit = static_object(f, k))) break;
+                        if ((hit = static_object(f, k))) { source = f; break; }
         }
-        if (hit) m_inst_cache[k] = hit;
+        if (hit && !from_getter) m_inst_cache[k] = { hit, source };
         return hit;
     }
 

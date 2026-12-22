@@ -119,6 +119,14 @@ for (let run = 0; run < 3; ++run) {
       const player = values.find(v => v.ref?.instance === "static:Game.GM::Core._mainCharacters[0]" && v.member === "_currentHp");
       assert.ok(player, "Missing the character stored under GM.Core");
       assert.equal((await request("ref.read", {ref:{engine:"unity", ...player.ref}})).value, 37.5);
+      // Objects the game replaces must be looked up again, not read from the cache.
+      for (const [type, field, action, before, after] of [["Run","turns","NewGame",1,2], ["Boss","hp","Respawn",300,450]]) {
+        const ref = {engine:"unity", ns:"Game", class:type, field};
+        assert.equal((await request("ref.read", {ref})).value, before);
+        assert.equal((await request("ref.read", {ref})).value, before);
+        await request("ref.call", {ref:{engine:"unity", ns:"Game", class:type, method:action}});
+        assert.equal((await request("ref.read", {ref})).value, after, type + " was read from a replaced object");
+      }
       for (const [route, expected] of [["Players[key:7]",83], ["Party[id:19]",49]]) {
         const instance = "static:Game.Roster::" + route;
         const hit = values.find(v => v.ref?.instance === instance && v.member === "health");
