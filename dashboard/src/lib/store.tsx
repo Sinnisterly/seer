@@ -48,7 +48,6 @@ export function StoreProvider({ t, children }: { t: Transport; children: ReactNo
   const [hello, setHello] = useState<Hello | null>(null);
   const [conn, setConn] = useState<ConnState>("connecting");
   const [settings, setLocal] = useState<Settings | null>(null);
-  const first = useRef(true);
 
   const refreshHello = useCallback(async () => {
     const h = await t.request<Hello>("hello");
@@ -57,11 +56,17 @@ export function StoreProvider({ t, children }: { t: Transport; children: ReactNo
     applyTheme(h.settings.theme, h.settings.accent);
   }, [t]);
 
-  useEffect(() => t.onState((s) => {
-    setConn(s);
-    if (s === "open") refreshHello().catch(() => {});
-    first.current = false;
-  }), [t, refreshHello]);
+  useEffect(() => t.onState(setConn), [t]);
+
+  // The game may be too busy to answer the first time: try until it does.
+  useEffect(() => {
+    if (conn !== "open") return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const run = () => refreshHello().catch(() => { if (alive) timer = setTimeout(run, 2000); });
+    run();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [conn, refreshHello]);
 
   // Another tab changed the theme.
   useEffect(() => {
