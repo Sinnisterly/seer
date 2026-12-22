@@ -43,8 +43,9 @@ function ValueSlider({ f, onCommit }: { f: FeatureView; onCommit: (v: number | b
   const [v, setV] = useState(Number(current));
   const [text, setText] = useState(fmt(current));
   const dragging = useRef(false);
+  const typing = useRef(false);   // a reload must not replace half typed text
   useEffect(() => {
-    if (dragging.current) return;
+    if (dragging.current || typing.current) return;
     setV(Number(current));
     setText(fmt(current));
   }, [current]);
@@ -73,9 +74,10 @@ function ValueSlider({ f, onCommit }: { f: FeatureView; onCommit: (v: number | b
             value={text}
             inputMode="decimal"
             aria-label={`${f.name} exact value`}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => { typing.current = true; setText(e.target.value); }}
             onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()}
             onBlur={() => {
+              typing.current = false;
               const x = typedValue(text, current);
               if (x === undefined) return setText(fmt(current));
               commit(x);
