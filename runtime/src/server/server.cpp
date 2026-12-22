@@ -265,9 +265,12 @@ void serve(std::shared_ptr<Client> c)
     } catch (...) {
         log::warn("Dashboard", "Connection dropped");
     }
+    // Forget it first: once closed, the handle value can be reused by the next connection.
+    {
+        std::lock_guard lock(g_mutex);
+        g_clients.erase(c->s);
+    }
     closesocket(c->s);
-    std::lock_guard lock(g_mutex);
-    g_clients.erase(c->s);
 }
 
 void serve_one(const std::shared_ptr<Client>& c)
