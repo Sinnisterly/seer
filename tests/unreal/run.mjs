@@ -76,6 +76,9 @@ async function check(version) {
       assert.equal(await value("Weapon", "Ammo", { object: "Rifle" }), 30);
       assert.equal(await value("Weapon", "Ammo", { object: "Pistol" }), 12);
     });
+    await test("templates are never the live object", async () => {
+      assert.equal(await value("MoveComp", "MaxSpeed"), 600);
+    });
     await test("calls", async () => {
       const call = async (member, args) => (await g.ask("explorer.invoke", { engine, id: hero.id, member, args })).result;
       assert.equal(await call("SetHealth", [42.5, true, "heal"]), 60);

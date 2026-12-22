@@ -609,7 +609,7 @@ public:
             if (!name.ends_with("ViewportClient") && !name.ends_with("Engine")) continue;
             const bool viewport = engine_class(cls, "GameViewportClient");
             if (!viewport && !engine_class(cls, "GameEngine")) continue;
-            if (name_of(o).starts_with("Default__") || !registered_object(o) || !roots.insert(name).second) continue;
+            if (name_of(o).starts_with("Default__") || is_template(o) || !registered_object(o) || !roots.insert(name).second) continue;
             // Follow the engine's player list so a menu camera or an NPC cannot win a class search.
             const std::string prefix = viewport ? "GameInstance.LocalPlayers[0].PlayerController." : "GamePlayers[0].Actor.";
             for (auto leaf : { "PlayerCameraManager.CameraCache.POV.FOV", "DesiredFOV", "CustomTimeDilation",
@@ -1523,6 +1523,17 @@ private:
         targets::report(t);
     }
 
+    // Default subobjects and Blueprint component templates are not the running game's objects,
+    // though only the default object itself is named Default__.
+    // shortcut: UE3 archetypes saved in content packages pass. Reading RF_ArchetypeObject would catch them.
+    bool is_template(uintptr_t o)
+    {
+        Walk seen;
+        for (uintptr_t x = outer_of(o); seen.visit(x); x = outer_of(x))
+            if (name_of(x).starts_with("Default__") || name_of(class_of(x)).ends_with("GeneratedClass")) return true;
+        return false;
+    }
+
     // Static functions live on a class's default object, so a call may fall back to that.
     uintptr_t find_object(const std::string& cname, const std::string& oname, bool or_default = false)
     {
@@ -1534,6 +1545,7 @@ private:
             if (!engine_class(class_of(x), cname)) continue;
             std::string n = name_of(x);
             if (n.starts_with("Default__")) { fallback = x; continue; }
+            if (is_template(x)) continue;
             if (oname.empty() || n == oname) return m_ref_cache[key] = x;
             // Features saved by 0.4.0 and older have names without the number at the end.
             if (!close && unnumbered(n) == oname) close = x;

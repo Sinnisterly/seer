@@ -345,8 +345,18 @@ static void world()
     U gvc = make_class("GameViewportClient", "Object", g_engine);
     refers(prop(gvc, "ObjectProperty", "GameInstance", b + 8, 8), gi);
     make_class("Level", "Object", g_engine), make_class("Crate", "Actor", g_game);
+    make_class("BlueprintGeneratedClass", "Class", g_engine);
+    prop(make_class("MoveComp", "Object", g_engine), "FloatProperty", "MaxSpeed", b, 4);
+    function(make_class("Turret", "Actor", g_game), "Fire", 0x04020400);
 
-    object("Pawn", "Default__Pawn", g_engine), object("MathLibrary", "Default__MathLibrary", g_game);
+    U default_pawn = object("Pawn", "Default__Pawn", g_engine);
+    object("MathLibrary", "Default__MathLibrary", g_game), object("Turret", "Default__Turret", g_game);
+    // Templates come before the live component: a default subobject and a Blueprint component template.
+    at<float>(object("MoveComp", "CharMoveComp", default_pawn), b) = 100;
+    U blueprint = alloc(0x300);
+    add(blueprint, C["BlueprintGeneratedClass"], "BP_Hero_C", package("/Game/BP_Hero"));
+    at<U>(blueprint, F.super) = C["Pawn"], at<int>(blueprint, F.size) = at<int>(C["Pawn"], F.size);
+    at<float>(object("MoveComp", "Move_GEN_VARIABLE", blueprint), b) = 200;
     U level = object("Level", "PersistentLevel", g_game);
     for (int i = 0; i < 70000; i++) object("Crate", "Crate", level, i);  // more than one chunk of objects
     U rifle = object("Weapon", "Rifle", level, 3), pistol = object("Weapon", "Pistol", level);
@@ -360,6 +370,7 @@ static void world()
     for (int i = 0; i < 3; i++)
         if (F.doubles) at<double>(p, b + 0x58 + i * 8) = 100.25 * (i + 1);
         else at<float>(p, b + 0x58 + i * 4) = 100.25f * (i + 1);
+    at<float>(object("MoveComp", "CharMoveComp", p), b) = 600;
     U data = alloc(64);
     at<int>(data, 0) = 11, at<int>(data, 4) = 22, at<int>(data, 8) = 33;
     at<U>(p, b + 0x70) = data, at<int>(p, b + 0x78) = 3, at<int>(p, b + 0x7C) = 8;
