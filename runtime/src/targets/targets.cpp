@@ -1,3 +1,4 @@
+#include "core/main_thread.hpp"
 #include "loathe/targets.hpp"
 
 #include <set>
@@ -31,7 +32,9 @@ namespace {
 const char* kFile = "mod_offsets.json";
 const char* kDictSections[] = { "rvas", "unity", "dotnet", "unreal", "godot", "structs" };
 
-std::recursive_mutex g_mutex;
+// Held while the engines resolve their bindings, which waits for the engine's own lock and
+// so for the game's thread.
+main_thread::Mutex g_mutex;
 json g_doc = json::object();       // merged defaults + mod_offsets.json
 json g_pins = json::object();      // section -> name -> entry, not saved yet
 std::map<std::string, Target> g_targets;

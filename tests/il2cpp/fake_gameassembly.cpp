@@ -447,6 +447,13 @@ void build()
     method(p_player, "Rename", g_void, { { g_string, "name" } }, [](void* s, void** a) { at<void*>(s, pf_name->offset) = a[0]; return (void*)nullptr; });
     method(p_player, "SetTeam", g_void, { { p_team, "team" } }, [](void* s, void** a) { at<int>(s, pf_team->offset) = *(int*)a[0]; return (void*)nullptr; });
     method(p_player, "ResetAll", g_void, {}, [](void*, void**) { return (void*)nullptr; }, true);
+    // Looks a target up after a moment, long enough for a rescan to have started.
+    method(p_player, "FindTarget", g_void, {}, [](void*, void**) {
+        Sleep(300);
+        const HMODULE seer = GetModuleHandleW(L"version.dll");
+        if (auto find = (uintptr_t (*)(const char*))GetProcAddress(seer, "Loathe_GetTarget")) find("Any");
+        return (void*)nullptr;
+    });
     // Turns off the "self-off" feature that is calling it, like a mod reacting from game code.
     method(p_player, "SelfOff", g_void, { { g_bool, "on" } }, [](void*, void** a) {
         if (*(uint8_t*)a[0]) { turn_off("self-off"); g_self_on++; }

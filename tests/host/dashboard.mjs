@@ -434,11 +434,11 @@ async function session(body) {
   // A hung game never exits on its own.
   const hung = setTimeout(() => child.kill(), 30000);
   try {
-    const {socket, request} = await connect(child);
+    const {socket, request, url} = await connect(child);
     try {
       // The fixture expects at least one engine call from a worker thread before it exits.
       assert.ok((await request("explorer.classes", {engine:"unity"})).classes.length);
-      await body(request);
+      await body(request, url);
       // A feature still ticking at exit would leave the fixture's thread attach unbalanced.
       for (const f of (await request("features.list")).defs)
         if (f.enabled) await request("features.toggle", {id:f.id, on:false});
@@ -622,7 +622,7 @@ writeFileSync(featureFile, JSON.stringify({version:1, features:[
   ...[1, 2, 3].map(n => ({name:"Speed " + n, kind:"freeze", value:9, enabled:true, target:{engine:"unity", ns:"Game", class:"Player", instance:"first", property:"Speed"}})),
   {name:"Self off", kind:"toggle", enabled:true, target:{engine:"unity", ns:"Game", class:"Player", instance:"first", method:"SelfOff"}}]}));
 writeFileSync(join(dir, "poll.flag"), "");
-await session(async request => {
+await session(async (request, url) => {
   const status = () => readFileSync(join(dir, "status.txt"), "utf8");
   const enabled = async () => (await request("features.list")).defs.find(f => f.name === "Self off").enabled;
   const restored = async times => {
@@ -639,6 +639,15 @@ await session(async request => {
   const cls = (await request("explorer.classes", {engine:"unity", filter:"Player"})).classes.find(c => c.name === "Player");
   const hero = (await request("explorer.invoke", {engine:"unity", id:cls.id, member:"__instances"})).result[0];
   for (let i = 0; i < 20; i++) await request("explorer.invoke", {engine:"unity", id:hero.id, member:"SelfOff", args:[true]});
+  // A rescan holds the target lock while it waits for the engine, and the engine is busy
+  // with a game method that is about to ask for a target.
+  const other = new WebSocket(url.replace("http:", "ws:").replace("/?", "/ws?"));
+  await once(other, "open", {signal: AbortSignal.timeout(3000)});
+  const found = request("explorer.invoke", {engine:"unity", id:hero.id, member:"FindTarget"});
+  await sleep(100);
+  other.send(JSON.stringify({id:1, op:"targets.rescan", args:{name:""}}));
+  await found;
+  other.close();
   await sleep(1000);
   assert.ok(Number(status().match(/stall (\d+)/)[1]) < 400, "A call on the game thread stalled: " + status());
 });
