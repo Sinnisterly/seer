@@ -2195,9 +2195,11 @@ private:
             auto root = k;
             if (sep != std::string::npos) {
                 auto type = name.substr(0, sep);
-                auto dot = type.rfind('.');
-                root = find_class({ { "ns", dot == std::string::npos ? "" : type.substr(0, dot) },
-                                    { "class", type.substr(dot + 1) } });
+                // Outer.Inner looks like Namespace.Class, so try each split from the right.
+                root = nullptr;
+                for (auto dot = type.rfind('.'); !root && dot != std::string::npos; dot = dot ? type.rfind('.', dot - 1) : std::string::npos)
+                    root = find_class({ { "ns", type.substr(0, dot) }, { "class", type.substr(dot + 1) } });
+                if (!root) root = find_class({ { "ns", "" }, { "class", type } });
                 name.erase(0, sep + 2);
             }
             if (!root) return 0;

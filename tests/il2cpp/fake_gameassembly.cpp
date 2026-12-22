@@ -574,6 +574,18 @@ void build()
     g_manager = alloc(p_manager);
     at<int>(g_manager, mf_day->offset) = 3;
     memcpy(gf_manager->sdata, &g_manager, P);
+    // A static root in a nested class. libil2cpp gives nested classes no namespace.
+    auto session_state = cls(game, "", "SessionState", g_object);
+    session_state->declaring = p_manager;
+    auto party = cls(game, "Game", "Party", g_object);
+    auto member = cls(game, "Game", "Member", g_object);
+    auto member_health = field(member, "health", g_int, 4);
+    void* nested_member = alloc(member);
+    at<int>(nested_member, member_health->offset) = 64;
+    Field* leader = field(party, "player", member, P);
+    void* nested_party = alloc(party);
+    at<void*>(nested_party, leader->offset) = nested_member;
+    memcpy(field(session_state, "state", party, P, 0x10 | 6)->sdata, &nested_party, P);
     // Reference fields of a base class, an interface, object and an array, and values to put in them.
     auto unit = cls(game, "Game", "Unit", g_object);
     auto target = cls(game, "Game", "ITarget", nullptr);

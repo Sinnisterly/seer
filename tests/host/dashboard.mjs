@@ -151,6 +151,9 @@ for (let run = 0; run < 3; ++run) {
         }
         await request("features.remove", {id:skip.id});
       }
+      const nested = values.find(v => v.ref?.instance === "static:GameManager.SessionState::state.player" && v.member === "health");
+      assert.ok(nested, "Missing the root held by a nested class");
+      assert.equal((await request("ref.read", {ref:{engine:"unity", ...nested.ref}})).value, 64);
       for (const [route, expected] of [["Players[key:7]",83], ["Party[id:19]",49]]) {
         const instance = "static:Game.Roster::" + route;
         const hit = values.find(v => v.ref?.instance === instance && v.member === "health");
