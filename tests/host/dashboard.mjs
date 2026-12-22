@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 // Exercise the built SDK against the bundled host only. Each run owns its files.
 import assert from "node:assert/strict";
+import net from "node:net";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { copyFileSync, existsSync, renameSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -237,3 +238,46 @@ for (let run = 0; run < 3; ++run) {
     renameSync(join(dir, "status.txt"), join(dir, "status-" + run + ".txt"));
   }
 }
+
+// Server robustness. Each case gets its own host, so a stalled client cannot disturb the checks above.
+async function withHost(body) {
+  const child = spawn(join(dir, basename(host)), ["150", "600", "--test-pipe"], {cwd: dir, windowsHide: true});
+  const exited = once(child, "exit");
+  let session;
+  try {
+    session = await connect(child);
+    await body(session);
+  } finally {
+    session?.socket.close();
+    child.kill();
+    await exited;
+  }
+}
+
+// Strangers that never finish their headers must not lock the key holder out.
+await withHost(async ({request, url}) => {
+  const current = new URL(url);
+  const held = [];
+  const started = Date.now();
+  for (let i = 0; i < 16; i++) {
+    const socket = net.connect(Number(current.port), "127.0.0.1");
+    socket.on("error", () => {}).resume();
+    const closed = new Promise(resolve => socket.on("close", () => resolve(Date.now() - started)));
+    await once(socket, "connect");
+    socket.write("G");
+    held.push({socket, closed});
+  }
+  const trickle = setInterval(() => held.forEach(h => h.socket.writable && h.socket.write("E")), 1000);
+  try {
+    const health = await fetch(current.origin + "/health" + current.search, {signal: AbortSignal.timeout(3000)});
+    assert.equal((await health.json()).ok, true);
+    await request("ping");
+    assert.ok(await Promise.race([held[0].closed, sleep(2000)]) < 5000, "The oldest stranger kept its slot");
+    const last = await Promise.race([held.at(-1).closed, sleep(14000)]);
+    assert.ok(last >= 9000 && last < 13000, "Headers need one ten second deadline, closed after " + last);
+    await request("ping");
+  } finally {
+    clearInterval(trickle);
+    held.forEach(h => h.socket.destroy());
+  }
+});

@@ -29,6 +29,10 @@ struct Client
     SOCKET s = INVALID_SOCKET;
     std::mutex send_mutex;
     bool ws = false;
+    // Guarded by g_mutex: what accept_loop may drop when the slots are full.
+    uint64_t age = 0;
+    bool keyed = false;
+    bool dropped = false;
 };
 
 std::mutex g_mutex;
@@ -53,6 +57,13 @@ std::string random_token()
     std::string out;
     for (auto x : b) out += std::format("{:02x}", x);
     return out;
+}
+
+// shutdown alone does not wake a thread already blocked in recv or send on Windows.
+void cut(SOCKET s)
+{
+    shutdown(s, SD_BOTH);
+    CancelIoEx(reinterpret_cast<HANDLE>(s), nullptr);
 }
 
 bool send_all(SOCKET s, const char* data, size_t n)
@@ -194,11 +205,15 @@ void serve(std::shared_ptr<Client> c)
 void serve_one(const std::shared_ptr<Client>& c)
 {
     // A client that connects and sends nothing must not hold a slot forever.
-    DWORD wait_ms = 10000;
-    setsockopt(c->s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&wait_ms, sizeof wait_ms);
+    // One deadline for all the headers: a byte now and then does not buy more time.
+    const ULONGLONG deadline = GetTickCount64() + 10000;
     std::string req;
     char buf[4096];
     while (req.find("\r\n\r\n") == std::string::npos && req.size() < 16384) {
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) break;
+        DWORD left = (DWORD)(deadline - now);
+        setsockopt(c->s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&left, sizeof left);
         int r = recv(c->s, buf, sizeof buf, 0);
         if (r <= 0) break;
         req.append(buf, r);
@@ -219,6 +234,10 @@ void serve_one(const std::shared_ptr<Client>& c)
         std::string path = parts[1];
         std::string route = path.substr(0, path.find('?'));
         bool token_ok = !g_token.empty() && query(path, "t") == g_token;
+        if (token_ok) {
+            std::lock_guard lock(g_mutex);
+            c->keyed = true;
+        }
         if (route == "/ws" && util::lower(header(req, "upgrade")) == "websocket") {
             if (!token_ok || !origin_ok(header(req, "origin"))) {
                 http_reply(c->s, "403 Forbidden", "text/plain", "Not allowed.");
@@ -274,14 +293,28 @@ void serve_one(const std::shared_ptr<Client>& c)
 
 void accept_loop()
 {
+    uint64_t age = 0;
     while (g_running) {
         SOCKET s = accept(g_listen, nullptr, nullptr);
         if (s == INVALID_SOCKET) break;
         auto c = std::make_shared<Client>();
         c->s = s;
+        c->age = ++age;
         {
             std::lock_guard lock(g_mutex);
-            if (g_clients.size() >= 16) { closesocket(s); continue; }
+            // Full: the oldest connection without the key makes room. One with it is never dropped.
+            size_t live = 0;
+            Client* stranger = nullptr;
+            for (auto& [_, o] : g_clients) {
+                if (o->dropped) continue;
+                live++;
+                if (!o->keyed && (!stranger || o->age < stranger->age)) stranger = o.get();
+            }
+            if (live >= 16) {
+                if (!stranger) { closesocket(s); continue; }
+                stranger->dropped = true;
+                cut(stranger->s);
+            }
             g_clients[s] = c;
         }
         std::thread(serve, c).detach();
