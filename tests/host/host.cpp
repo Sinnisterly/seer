@@ -90,6 +90,15 @@ int main(int argc, char** argv)
     g_world = &world;
     printf("host: player at %p, health %d\n", (void*)GetPlayer(), GetPlayer()->health);
 
+    // Some games and launchers load a proxy DLL themselves and free it again. It must
+    // stay: its threads and hooks still point into it. A second copy stands in for that.
+    if (!CopyFileW(path, L"freed.dll", FALSE)) return 2;
+    HMODULE copy = LoadLibraryW(L".\\freed.dll");
+    if (!copy) return 3;
+    FreeLibrary(copy);
+    printf("host: a freed proxy is %s\n", GetModuleHandleW(L"freed.dll") ? "still loaded" : "gone");
+    if (!GetModuleHandleW(L"freed.dll")) return 4;
+
     for (int i = 0; i < seconds * 10; i++) {
         Sleep(100);
         if (i % 10 == 0) {

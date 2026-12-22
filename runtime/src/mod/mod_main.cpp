@@ -146,7 +146,12 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved)
         }
         m.game = pick_game();
         // Unknown exe (launcher, crash reporter): just forward the exports.
-        if (m.game >= 0) loathe::detail::attach(module);
+        if (m.game >= 0) {
+            // Threads and hooks run inside this DLL, so a FreeLibrary must not unmap it.
+            HMODULE pinned = nullptr;
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&register_games), &pinned);
+            loathe::detail::attach(module);
+        }
     } else if (reason == DLL_PROCESS_DETACH) {
         if (loathe::detail::mod().game >= 0) loathe::detail::detach(reserved != nullptr);
     }
