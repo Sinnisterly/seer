@@ -1,0 +1,6 @@
+{
+  "id": "my-game",
+  "display": "My Game",
+  "engine": "native",
+  "exes": ["MyGame.exe", "MyGame-Win64-Shipping.exe"]
+}

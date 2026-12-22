@@ -43,6 +43,10 @@ Dashboard:
 - Unsaved menu edits survive switching sections, and typing in the struct view survives a refresh.
 - Memory scans find 64-bit whole numbers exactly, including values that cross the edge of a read block.
 
+Building:
+
+- A menu project that adds Seer with FetchContent or a submodule builds as the docs describe. It used to stop at missing packages, the C++ version or an empty dashboard file.
+
 Security:
 
 - The dashboard page only runs its own scripts.

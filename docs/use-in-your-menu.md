@@ -10,7 +10,7 @@ FetchContent:
 include(FetchContent)
 FetchContent_Declare(loathe
   GIT_REPOSITORY https://github.com/Sinnisterly/seer.git
-  GIT_TAG v0.4.0)
+  GIT_TAG main)   # or a commit. v0.4.0 itself does not build this way
 FetchContent_MakeAvailable(loathe)
 ```
 
@@ -38,6 +38,8 @@ loathe_add_mod(MyMenu
 
 The output is `version.dll` (or the proxy you picked). Your sources link against the runtime and can `#include <loathe/sdk.hpp>`.
 
+The first build also installs the dashboard's packages, so Node and an internet connection are needed once. [tests/consumer](../tests/consumer) is this page as a working project.
+
 Pick a proxy the game actually loads. `version` works for most games. Use `dxgi` or `d3d9` for games that load those but not `version.dll`.
 
 ## Options
@@ -46,7 +48,7 @@ Pick a proxy the game actually loads. `version` works for most games. Use `dxgi`
 | --- | --- | --- |
 | `LOATHE_HOOK_BACKEND` | `minhook` | `safetyhook` needs C++23 and x64 |
 | `LOATHE_WITH_MANAGED` | `OFF` | Builds the C# bridge and fetches Harmony |
-| `LOATHE_WITH_DASHBOARD` | `ON` | Needs Node 20.19 or 22.12+ the first time |
+| `LOATHE_WITH_DASHBOARD` | `ON` | Needs Node 20.19 or 22.12+ to build |
 
 ## Opening the dashboard from your menu
 

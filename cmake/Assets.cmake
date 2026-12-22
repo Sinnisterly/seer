@@ -4,37 +4,53 @@
 #   LOATHE_BRIDGE_DLL    LoatheBridge.dll, the C# side for Unity Mono games
 #   LOATHE_BRIDGE_NET_DLL LoatheBridgeNet.dll, the same code built for .NET games (Godot C# and others)
 #   LOATHE_HARMONY_DLL   0Harmony.dll (from Deps.cmake)
+# They are cached because loathe_add_mod() also runs in projects that include Seer,
+# where plain variables from this folder are not visible.
 
 set(LOATHE_SDK_DIR ${CMAKE_CURRENT_LIST_DIR}/.. CACHE INTERNAL "")
 get_filename_component(LOATHE_SDK_DIR ${LOATHE_SDK_DIR} ABSOLUTE)
 
 if(LOATHE_WITH_DASHBOARD)
   set(_dash ${LOATHE_SDK_DIR}/dashboard)
-  set(LOATHE_DASHBOARD_GZ ${_dash}/dist/dashboard.html.gz)
-  set(LOATHE_DASHBOARD_CSP ${_dash}/dist/dashboard.csp)
+  set(LOATHE_DASHBOARD_GZ ${_dash}/dist/dashboard.html.gz CACHE INTERNAL "")
+  set(LOATHE_DASHBOARD_CSP ${_dash}/dist/dashboard.csp CACHE INTERNAL "")
   find_program(NPM_EXE NAMES npm npm.cmd)
   file(GLOB_RECURSE _dash_src CONFIGURE_DEPENDS
     ${_dash}/src/*.ts ${_dash}/src/*.tsx ${_dash}/src/*.css ${_dash}/src/*.svg)
   list(APPEND _dash_src ${_dash}/index.html ${_dash}/package.json ${_dash}/vite.config.ts
     ${_dash}/package-lock.json ${_dash}/tsconfig.json ${_dash}/scripts/embed.mjs ${_dash}/scripts/csp.mjs)
   if(NPM_EXE)
+    # npm is a batch file on Windows. Run directly, it would end the build step before the next command.
+    set(_npm ${NPM_EXE})
+    if(CMAKE_HOST_WIN32)
+      set(_npm cmd /c ${NPM_EXE})
+    endif()
+    # npm writes this file last, so it is older than the lock file only when packages are missing or out of date.
+    set(_dash_modules ${_dash}/node_modules/.package-lock.json)
+    add_custom_command(
+      OUTPUT ${_dash_modules}
+      COMMAND ${_npm} ci --no-audit --no-fund
+      WORKING_DIRECTORY ${_dash}
+      DEPENDS ${_dash}/package-lock.json
+      COMMENT "Installing the dashboard's packages"
+      VERBATIM)
     add_custom_command(
       OUTPUT ${LOATHE_DASHBOARD_GZ} ${LOATHE_DASHBOARD_CSP}
-      COMMAND ${NPM_EXE} run build:embed
+      COMMAND ${_npm} run build:embed
       WORKING_DIRECTORY ${_dash}
-      DEPENDS ${_dash_src}
+      DEPENDS ${_dash_src} ${_dash_modules}
       COMMENT "Building the web dashboard"
       VERBATIM)
   elseif(NOT EXISTS ${LOATHE_DASHBOARD_GZ} OR NOT EXISTS ${LOATHE_DASHBOARD_CSP})
-    message(FATAL_ERROR "npm was not found and ${LOATHE_DASHBOARD_GZ} does not exist. Install Node 20+ or set LOATHE_WITH_DASHBOARD=OFF.")
+    message(FATAL_ERROR "npm was not found and ${LOATHE_DASHBOARD_GZ} does not exist. Install Node 20.19 or 22.12+, or set LOATHE_WITH_DASHBOARD=OFF.")
   endif()
   add_custom_target(loathe_dashboard DEPENDS ${LOATHE_DASHBOARD_GZ} ${LOATHE_DASHBOARD_CSP})
 endif()
 
 if(LOATHE_WITH_MANAGED)
   set(_mdir ${LOATHE_SDK_DIR}/managed/LoatheBridge)
-  set(LOATHE_BRIDGE_DLL ${CMAKE_BINARY_DIR}/loathe_assets/LoatheBridge.dll)
-  set(LOATHE_BRIDGE_NET_DLL ${CMAKE_BINARY_DIR}/loathe_assets/LoatheBridgeNet.dll)
+  set(LOATHE_BRIDGE_DLL ${CMAKE_BINARY_DIR}/loathe_assets/LoatheBridge.dll CACHE INTERNAL "")
+  set(LOATHE_BRIDGE_NET_DLL ${CMAKE_BINARY_DIR}/loathe_assets/LoatheBridgeNet.dll CACHE INTERNAL "")
   file(GLOB _cs CONFIGURE_DEPENDS ${_mdir}/*.cs)
   # The .NET build leaves out the Unity overlay and Harmony (SEER_DOTNET).
   set(_cs_net ${_cs})

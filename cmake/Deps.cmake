@@ -111,7 +111,7 @@ endif()
 if(LOATHE_WITH_MANAGED)
   set(_harmony_ver 2.4.1)
   set(_harmony_pkg ${CMAKE_BINARY_DIR}/_deps/lib.harmony.${_harmony_ver}.nupkg)
-  set(LOATHE_HARMONY_DLL ${CMAKE_BINARY_DIR}/_deps/harmony/lib/net472/0Harmony.dll)
+  set(LOATHE_HARMONY_DLL ${CMAKE_BINARY_DIR}/_deps/harmony/lib/net472/0Harmony.dll CACHE INTERNAL "")
   if(NOT EXISTS ${LOATHE_HARMONY_DLL})
     file(DOWNLOAD https://api.nuget.org/v3-flatcontainer/lib.harmony/${_harmony_ver}/lib.harmony.${_harmony_ver}.nupkg
       ${_harmony_pkg} EXPECTED_HASH SHA256=ff0183a1f27167f3543a0e095b4930a96c833ce783453e85a1e8a8ed33cd2f6d

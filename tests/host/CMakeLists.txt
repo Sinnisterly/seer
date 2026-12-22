@@ -85,3 +85,18 @@ target_compile_features(seer_sdk_test PRIVATE cxx_std_20)
 if(NOT CMAKE_CROSSCOMPILING)
   add_test(NAME seer.unreal_sdk COMMAND seer_sdk_test)
 endif()
+
+# Builds a separate project that includes Seer the documented way.
+if(NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD)
+  set(_plat)
+  if(CMAKE_GENERATOR_PLATFORM)
+    set(_plat --build-generator-platform ${CMAKE_GENERATOR_PLATFORM})
+  endif()
+  add_test(NAME seer.consumer COMMAND ${CMAKE_CTEST_COMMAND}
+    --build-and-test ${PROJECT_SOURCE_DIR}/tests/consumer ${CMAKE_BINARY_DIR}/tests/consumer
+    --build-generator ${CMAKE_GENERATOR} ${_plat} --build-config $<CONFIG> --build-noclean
+    --build-options -DSEER_DIR=${PROJECT_SOURCE_DIR} -DCMAKE_BUILD_TYPE=$<CONFIG>
+      -DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=${nlohmann_json_SOURCE_DIR} -DFETCHCONTENT_SOURCE_DIR_ZYDIS=${zydis_SOURCE_DIR}
+      -DFETCHCONTENT_SOURCE_DIR_MINHOOK=${minhook_SOURCE_DIR} -DFETCHCONTENT_SOURCE_DIR_IMGUI=${imgui_SOURCE_DIR})
+  set_tests_properties(seer.consumer PROPERTIES TIMEOUT 600)
+endif()

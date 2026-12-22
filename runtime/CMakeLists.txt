@@ -5,6 +5,8 @@ list(FILTER _src EXCLUDE REGEX "/src/mod/")
 
 add_library(loathe_runtime OBJECT ${_src})
 add_library(loathe::runtime ALIAS loathe_runtime)
+# PUBLIC, so a mod project that pulls Seer in does not have to set the standard itself.
+target_compile_features(loathe_runtime PUBLIC cxx_std_${CMAKE_CXX_STANDARD})
 target_include_directories(loathe_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(loathe_runtime PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS
   LOATHE_SDK_VERSION_STR="${LOATHE_SDK_VERSION}")
