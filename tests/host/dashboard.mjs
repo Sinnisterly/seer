@@ -553,3 +553,24 @@ await session(async request => {
 });
 rmSync(offsetFile);
 rmSync(join(dir, "seer.ini"));
+
+// A packed or protected module can have garbage headers: the dump must get through it.
+await session(async request => {
+  const u32 = async at => Buffer.from((await request("mem.read", {expr:at, size:4})).bytes.replace(/ /g, ""), "hex").readUInt32LE();
+  const exportDir = `GameAssembly.dll+0x${(await u32("GameAssembly.dll+0x3C") + 0x88).toString(16)}`;
+  const original = await u32(exportDir);
+  const dumpNative = async () => {
+    let state = await request("dump.run", {parts:["native"]});
+    for (let n = 0; state.busy && n < 200; n++) { await sleep(50); state = await request("dump.status"); }
+    assert.equal(state.busy, false);
+    assert.ok(state.files.includes("native/modules.txt"));
+  };
+  await dumpNative();
+  assert.match(readFileSync(join(dir, "dump", "native", "exports", "GameAssembly.dll.txt"), "utf8"), /0x[0-9A-F]{8} fake_setup/);
+  await request("mem.write", {address:exportDir, type:"uint32", value:0x7ffffff0});
+  try {
+    await dumpNative();
+  } finally {
+    await request("mem.write", {address:exportDir, type:"uint32", value:original});
+  }
+});

@@ -15,6 +15,7 @@
 #include "loathe/guard.hpp"
 #include "loathe/image.hpp"
 #include "loathe/log.hpp"
+#include "loathe/memory.hpp"
 #include "loathe/paths.hpp"
 #include "loathe/scan.hpp"
 #include "loathe/util.hpp"
@@ -67,20 +68,21 @@ std::string safe_file(std::string s)
 std::string exports_of(const scan::Module& m)
 {
     std::string out;
-    auto base = m.base;
-    auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return out;
-    auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-    auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
-    if (!dir.VirtualAddress || !dir.Size) return out;
-    auto* ex = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + dir.VirtualAddress);
-    auto* names = reinterpret_cast<const DWORD*>(base + ex->AddressOfNames);
-    auto* ords = reinterpret_cast<const WORD*>(base + ex->AddressOfNameOrdinals);
-    auto* funcs = reinterpret_cast<const DWORD*>(base + ex->AddressOfFunctions);
-    for (DWORD i = 0; i < ex->NumberOfNames && i < 200000; i++) {
-        DWORD rva = funcs[ords[i]];
+    // A packed or protected module can erase or garble its headers: every read is checked.
+    auto at = [&](uint64_t rva, auto& v) { return rva + sizeof v <= m.size && mem::read(m.base + static_cast<uintptr_t>(rva), &v, sizeof v); };
+    IMAGE_DOS_HEADER dos;
+    IMAGE_NT_HEADERS nt;
+    if (!at(0, dos) || dos.e_magic != IMAGE_DOS_SIGNATURE || !at(static_cast<DWORD>(dos.e_lfanew), nt) || nt.Signature != IMAGE_NT_SIGNATURE) return out;
+    const auto dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    IMAGE_EXPORT_DIRECTORY ex;
+    if (!dir.VirtualAddress || !dir.Size || !at(dir.VirtualAddress, ex)) return out;
+    for (DWORD i = 0; i < ex.NumberOfNames && i < 200000; i++) {
+        DWORD name = 0, rva = 0;
+        WORD ord = 0;
+        if (!at(ex.AddressOfNames + 4ull * i, name) || !at(ex.AddressOfNameOrdinals + 2ull * i, ord)) break;
+        if (ord >= ex.NumberOfFunctions || !at(ex.AddressOfFunctions + 4ull * ord, rva) || name >= m.size) continue;
         bool fwd = rva >= dir.VirtualAddress && rva < dir.VirtualAddress + dir.Size;
-        out += std::format("0x{:08X} {}{}\n", rva, reinterpret_cast<const char*>(base + names[i]), fwd ? " (forwarded)" : "");
+        out += std::format("0x{:08X} {}{}\n", rva, mem::read_cstr(m.base + name, 1024), fwd ? " (forwarded)" : "");
     }
     return out;
 }
