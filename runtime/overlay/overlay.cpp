@@ -553,6 +553,7 @@ void draw_dx12(IDXGISwapChain* sc)
 thread_local bool t_in_present = false;  // Present1 and Present can call each other inside DXGI
 
 ID3D12CommandQueue* queue_for(IDXGISwapChain* sc);
+void release_renderer();
 
 void init_dxgi(IDXGISwapChain* sc)
 {
@@ -581,6 +582,8 @@ void init_dxgi(IDXGISwapChain* sc)
     }
     g12.queue = q;
     if (!init_dx12(sc, d12)) {
+        g_backend = DX12;
+        release_renderer();  // held back buffers would make the game's next resize fail
         g_broken = true;
         log::warn("Overlay", "Could not set up ImGui on DirectX 12");
         return;
