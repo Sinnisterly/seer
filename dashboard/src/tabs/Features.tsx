@@ -8,6 +8,7 @@ import { Icon } from "../ui/Icon";
 import { Empty, HotkeyInput, IconBtn, Slider, Switch } from "../ui/controls";
 import { CustomTargetDialog, FeatureDialog } from "./dialogs";
 import type { Picked } from "../lib/refs";
+import { parseNumber } from "../lib/num";
 import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
 
@@ -99,7 +100,12 @@ function EditDialog({ def, onClose }: { def: FeatureDef | null; onClose: () => v
   const { t } = useStore();
   const toast = useToast();
   const [form, setForm] = useState<FeatureDef | null>(def);
-  useEffect(() => setForm(def), [def]);
+  // Held as text while typing: converting on every key turns "0." into 0 and "-" into NaN.
+  const [range, setRange] = useState({ min: "", max: "", step: "" });
+  useEffect(() => {
+    setForm(def);
+    setRange({ min: String(def?.min ?? 0), max: String(def?.max ?? 100), step: String(def?.step ?? 1) });
+  }, [def]);
   if (!form) return null;
   const set = (patch: Partial<FeatureDef>) => setForm({ ...form, ...patch });
   const hasValue = ["freeze", "set", "scale", "clamp"].includes(form.kind);
@@ -115,6 +121,7 @@ function EditDialog({ def, onClose }: { def: FeatureDef | null; onClose: () => v
             try {
               const { id, target, ...patch } = form;
               void target;
+              if (hasValue) Object.assign(patch, { min: parseNumber(range.min), max: parseNumber(range.max), step: parseNumber(range.step) });
               await t.request("features.update", { id, patch });
               toast("success", `Updated "${form.name}"`);
               onClose();
@@ -130,9 +137,9 @@ function EditDialog({ def, onClose }: { def: FeatureDef | null; onClose: () => v
       <label className="field"><span>Description (shown in menus)</span><input className="input" value={form.description ?? ""} onChange={(e) => set({ description: e.target.value })} /></label>
       {hasValue && (
         <div className="grid3">
-          <label className="field"><span>Min</span><input className="input mono" value={form.min ?? 0} onChange={(e) => set({ min: Number(e.target.value) })} /></label>
-          <label className="field"><span>Max</span><input className="input mono" value={form.max ?? 100} onChange={(e) => set({ max: Number(e.target.value) })} /></label>
-          <label className="field"><span>Step</span><input className="input mono" value={form.step ?? 1} onChange={(e) => set({ step: Number(e.target.value) })} /></label>
+          {(["min", "max", "step"] as const).map((k) => (
+            <label key={k} className="field"><span>{k[0].toUpperCase() + k.slice(1)}</span><input className="input mono" inputMode="decimal" value={range[k]} onChange={(e) => setRange({ ...range, [k]: e.target.value })} /></label>
+          ))}
         </div>
       )}
       {form.kind === "patch" && <label className="field"><span>Bytes</span><input className="input mono" value={form.bytes ?? ""} onChange={(e) => set({ bytes: e.target.value })} /></label>}
