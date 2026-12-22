@@ -137,6 +137,7 @@ class Regression
     }
 
     public static ulong Big;
+    public static decimal Money = 12.5m;
     public static string Hit(int amount) => "int";
     public static string Hit(float amount) => "float";
 
@@ -159,6 +160,11 @@ class Regression
     {
         Entry.Handle("{\"op\":\"set\",\"args\":{\"id\":\"t:" + typeof(Regression).AssemblyQualifiedName + "\",\"member\":\"Big\",\"value\":18446744073709551615}}");
         if (Big != ulong.MaxValue) throw new Exception("A large unsigned value arrived as " + Big);
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
+        var shown = Row("t:" + typeof(Regression).AssemblyQualifiedName, "Money")["value"];
+        if (Json.Write(shown) != "12.5") throw new Exception("A decimal reads as " + Json.Write(shown));
+        System.Globalization.CultureInfo.CurrentCulture = culture;
         Structs();
         Overloads();
         GodotMenuSteps();

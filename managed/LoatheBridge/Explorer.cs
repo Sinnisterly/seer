@@ -382,7 +382,7 @@ namespace Loathe.Bridge
             if (v == null) return null;
             var t = v.GetType();
             if (t.IsEnum) return v.ToString();
-            if (t.IsPrimitive || v is string) return v;
+            if (t.IsPrimitive || v is string || v is decimal) return v;
             if (Unity.IsVector(t)) return v.ToString().Trim('(', ')');
             if (Unity.IsUnityObject(v) || GodotApi.IsObject(v)) return Unity.Alive(v) ? Unity.Name(v) + " (" + t.Name + ")" : "(destroyed)";
             var col = v as ICollection;

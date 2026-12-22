@@ -125,7 +125,7 @@ namespace Loathe.Bridge
                 else sb.Append(d.ToString("R", CultureInfo.InvariantCulture));
                 return;
             }
-            if (v is int || v is long || v is short || v is byte || v is sbyte || v is uint || v is ulong || v is ushort)
+            if (v is int || v is long || v is short || v is byte || v is sbyte || v is uint || v is ulong || v is ushort || v is decimal)
             {
                 sb.Append(Convert.ToString(v, CultureInfo.InvariantCulture));
                 return;
