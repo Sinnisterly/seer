@@ -98,13 +98,13 @@ std::optional<uintptr_t> native_address(const json& ref, std::string& why)
         std::string name = ref.value("name", "");
         base = targets::address(name);
         if (!base) {
-            auto* t = targets::get(name);
+            auto t = targets::get(name);
             why = t ? std::format("target {} is {}", name, targets::status_name(t->status)) : std::format("target {} does not exist", name);
             return std::nullopt;
         }
         // RVA targets can carry their own chain.
         if (offsets.empty())
-            if (auto* t = targets::get(name); t && t->extra.contains("chain"))
+            if (auto t = targets::get(name); t && t->extra.contains("chain"))
                 for (auto& o : t->extra["chain"]) offsets.push_back((int64_t)util::parse_hex(o.get<std::string>()).value_or(0));
     } else if (type == "address") {
         base = (uintptr_t)util::parse_hex(ref.value("address", "")).value_or(0);

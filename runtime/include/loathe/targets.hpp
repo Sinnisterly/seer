@@ -51,7 +51,7 @@ void load();
 void resolve_all();
 bool rescan(const std::string& name);  // one target, or all when empty
 
-const Target* get(const std::string& name);
+std::optional<Target> get(const std::string& name);  // a copy: a rescan can replace the entry at any time
 uintptr_t address(const std::string& name);  // 0 when broken
 std::vector<Target> list();
 

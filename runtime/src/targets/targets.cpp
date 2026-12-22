@@ -584,11 +584,12 @@ bool rescan(const std::string& name)
     return g_targets.count(name) > 0;
 }
 
-const Target* get(const std::string& name)
+std::optional<Target> get(const std::string& name)
 {
     std::lock_guard lock(g_mutex);
     auto it = g_targets.find(name);
-    return it == g_targets.end() ? nullptr : &it->second;
+    if (it == g_targets.end()) return std::nullopt;
+    return it->second;
 }
 
 uintptr_t address(const std::string& name)

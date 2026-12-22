@@ -153,7 +153,7 @@ inline json expand_binding(const json& ref, const std::string& section_name)
     std::string name = ref["binding"].get<std::string>();
     json sec = targets::section(section_name);
     json out = sec.contains(name) && sec[name].is_object() ? sec[name] : json::object();
-    if (auto* t = targets::get(name); t && t->extra.contains("entry"))
+    if (auto t = targets::get(name); t && t->extra.contains("entry"))
         for (auto& [k, v] : t->extra["entry"].items()) out[k] = v;
     for (auto& [k, v] : ref.items())
         if (k != "binding") out[k] = v;

@@ -64,7 +64,7 @@ struct Expr
         std::string tok = s.substr(start, i - start);
         if (tok.empty()) throw Fail("empty address");
         if (tok.rfind("target:", 0) == 0) tok = tok.substr(7);
-        if (auto* t = targets::get(tok)) {
+        if (auto t = targets::get(tok)) {
             if (!t->address) throw Fail(std::format("target {} is {}", tok, targets::status_name(t->status)));
             return t->address;
         }

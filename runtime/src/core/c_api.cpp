@@ -44,7 +44,7 @@ LOATHE_C_API uintptr_t Loathe_GetTarget(const char* name) { return name ? target
 
 LOATHE_C_API int Loathe_TargetStatus(const char* name)
 {
-    auto* t = name ? targets::get(name) : nullptr;
+    auto t = name ? targets::get(name) : std::nullopt;
     return t ? static_cast<int>(t->status) : -1;
 }
 

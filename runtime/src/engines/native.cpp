@@ -61,7 +61,7 @@ public:
                      { "sections", json::array({ { { "name", "Module" }, { "members", rows } }, { { "name", "Sections" }, { "members", secs } } }) } };
         }
         if (id.rfind("tgt:", 0) == 0) {
-            auto* t = targets::get(id.substr(4));
+            auto t = targets::get(id.substr(4));
             if (!t) throw std::runtime_error("no such target");
             json rows = json::array();
             rows.push_back(member("status", "string", targets::status_name(t->status)));
