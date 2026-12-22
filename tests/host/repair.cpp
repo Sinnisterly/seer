@@ -19,6 +19,11 @@ FIX const unsigned char moved[] = { 0xB8, 1, 0, 0, 0, 0x81, 0xF1, 2, 0, 0, 0, 0x
 FIX const unsigned char updated[] = { 0xB8, 3, 0, 0, 0, 0x81, 0xF1, 4, 0, 0, 0, 0x29, 0xC8, 0xC3, 0xCC };
 FIX const unsigned char twin_right[] = { 0xB8, 3, 0, 0, 0, 0x81, 0xF1, 4, 0, 0, 0, 0x01, 0xC8, 0xC3, 0xCC };
 FIX const unsigned char twin_wrong[] = { 0xB8, 1, 0, 0, 0, 0x81, 0xF1, 2, 0, 0, 0, 0x01, 0xC8, 0xC3, 0xCC };
+// A wrapper at 0 that calls the function at 32.
+FIX const unsigned char wrapper[48] = {
+    0xB8, 5, 0, 0, 0, 0x81, 0xF1, 6, 0, 0, 0, 0xE8, 16, 0, 0, 0, 0x09, 0xC8, 0xC3, 0xCC,
+    0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
+    0x89, 0xD0, 0x21, 0xC8, 0xC3, 0xCC };
 // No immediates and short, so there is no looser form of its pattern.
 FIX const unsigned char plain[] = { 0x89, 0xD0, 0x29, 0xC8, 0x01, 0xC1, 0x31, 0xD2, 0xC3, 0xCC };
 FIX const unsigned char shared_a[] = { 0x89, 0xD0, 0x31, 0xC8, 0x21, 0xD1, 0x09, 0xD2, 0x01, 0xC2, 0xC3, 0xCC };
@@ -59,6 +64,9 @@ int main()
     check("twin", def({ aob(OLD "01 C8 C3") }), Status::Pending);
     auto both = targets::get("twin")->candidates;
     if (both.size() != 2 || both[0].rva + both[1].rva != rva(twin_right) + rva(twin_wrong)) failed++, printf("FAIL twin candidates\n");
+
+    json sig = { { "kind", "sig" }, { "pattern", OLD "E8 ?? ?? ?? ?? 09 C8 C3" }, { "hops", json::array({ { { "callees", 1 } } }) } };
+    check("hops", def({ sig }, rva(wrapper) - 0x40), Status::Healed, wrapper + 32);
 
     json tail = aob("21 D1 09 D2 01 C2 C3");
     tail["offset"] = -4;

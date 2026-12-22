@@ -163,7 +163,8 @@ std::vector<uintptr_t> apply_hops(Image& img, std::vector<uintptr_t> funcs, cons
 std::optional<uintptr_t> resolve_one(const std::string& name);
 
 // Returns function starts (or sites for aob) that one anchor points at.
-std::vector<uintptr_t> run_anchor(Image& img, const json& a, bool& yields_site)
+// raw: how many places a pattern matched, before owners and hops.
+std::vector<uintptr_t> run_anchor(Image& img, const json& a, bool& yields_site, size_t* raw = nullptr)
 {
     std::string k = a.value("kind", "");
     int off = a.value("offset", 0);
@@ -172,6 +173,7 @@ std::vector<uintptr_t> run_anchor(Image& img, const json& a, bool& yields_site)
     if (k == "aob" || k == "sig") {
         auto p = scan::Pattern::parse(a.value("pattern", ""));
         if (p) for (auto h : scan::find(*p, img.code(), 16)) base.push_back(h + off);
+        if (raw) *raw = base.size();
         std::string y = k == "sig" ? "func" : a.value("yields", "site");
         if (y == "owner") {
             std::set<uintptr_t> fs;
@@ -370,17 +372,23 @@ Target resolve_code(const json& t)
         auto p = scan::Pattern::parse(a.value("pattern", ""));
         if (!p) continue;
         for (auto& rp : relaxed(*p)) {
-            auto hits = scan::find(rp, img->code(), 8);
-            if (hits.empty() || hits.size() > 4) continue;
+            json loose = a;
+            loose["pattern"] = rp.str();
+            bool is_site = false;
+            size_t raw = 0;
+            std::vector<uintptr_t> hits;
+            try {
+                hits = run_anchor(*img, loose, is_site, &raw);  // same offset, yields and hops
+            } catch (const std::exception& e) {
+                log::warn("Targets", "{}: anchor {} failed: {}", r.name, i, e.what());
+            }
+            if (!raw || raw > 4) continue;
             for (auto h : hits) {
-                uintptr_t base = h + a.value("offset", 0);
-                if (k == "aob" && a.value("yields", "site") == "owner") if (auto f = img->func_of(base)) base = *f;
                 bool verified = false;
-                bool is_site = k == "aob" && a.value("yields", "site") == "site";
-                if (auto f = apply_site(*img, t, base, is_site, verified)) {
+                if (auto f = apply_site(*img, t, h, is_site, verified)) {
                     auto& c = vote(*f, std::format("relaxed {}#{} ({} bytes)", k, i, rp.fixed()), evidence(a), verified);
                     if (exact[*f].count(evidence(a))) confirmed.insert(*f);
-                    if (hits.size() == 1) c.note = "only match of the loosened pattern";
+                    if (raw == 1) c.note = "only match of the loosened pattern";
                 }
             }
             break;
