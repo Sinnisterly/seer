@@ -75,6 +75,7 @@ struct Class
     size_t size = H;  // instance size (header included)
     Class* element = nullptr;
     Class* declaring = nullptr;
+    std::vector<Class*> interfaces;
 };
 
 struct Image
@@ -573,6 +574,29 @@ void build()
     g_manager = alloc(p_manager);
     at<int>(g_manager, mf_day->offset) = 3;
     memcpy(gf_manager->sdata, &g_manager, P);
+    // Reference fields of a base class, an interface, object and an array, and values to put in them.
+    auto unit = cls(game, "Game", "Unit", g_object);
+    auto target = cls(game, "Game", "ITarget", nullptr);
+    target->flags |= 0x20;
+    auto soldier = cls(game, "Game", "Soldier", unit);
+    soldier->interfaces = { target };
+    auto holder = cls(game, "Game", "Holder", g_object);
+    auto keep = [&](const char* name, Class* type, void* value, int te = 0x12) {
+        Field* f = field(holder, name, type, P, 0x10 | 6);
+        static std::vector<Type*> types;
+        types.push_back(new Type{ te, type });
+        f->type = types.back();
+        memcpy(f->sdata, &value, P);
+    };
+    void* squad = array(soldier, { alloc(soldier) });
+    void* units = array(unit, {});
+    keep("soldier", soldier, alloc(soldier));
+    keep("squad", *(Class**)squad, squad, 0x1D);
+    keep("stranger", p_manager, g_manager);
+    keep("asUnit", unit, nullptr);
+    keep("asTarget", target, nullptr);
+    keep("asObject", g_object, nullptr, 0x1C);
+    keep("asUnits", *(Class**)units, nullptr, 0x1D);
 }
 
 size_t value_size(Type* t)
@@ -665,7 +689,16 @@ API int32_t il2cpp_class_value_size(void* k, uint32_t* align)
     return (int32_t)(((Class*)k)->size - H);
 }
 API int il2cpp_class_get_flags(void* k) { return ((Class*)k)->flags; }
-API bool il2cpp_class_is_interface(void*) { return false; }
+API bool il2cpp_class_is_interface(void* k) { return (((Class*)k)->flags & 0x20) != 0; }
+API bool il2cpp_class_is_assignable_from(void* to, void* from)
+{
+    auto* t = (Class*)to;
+    auto* f = (Class*)from;
+    if (t->element && f->element) return !f->element->valuetype && il2cpp_class_is_assignable_from(t->element, f->element);
+    for (auto* k = f; k; k = k->parent)
+        if (k == t || std::find(k->interfaces.begin(), k->interfaces.end(), t) != k->interfaces.end()) return true;
+    return t == g_object;
+}
 API void* il2cpp_class_get_element_class(void* k) { return ((Class*)k)->element; }
 // Like libil2cpp, this takes the element class. An array class is a reference, so it gets a pointer's size.
 API int il2cpp_class_array_element_size(void* k) { return ((Class*)k)->valuetype ? (int)(((Class*)k)->size - H) : (int)P; }

@@ -98,6 +98,7 @@ struct Api
     F(void*, class_get_declaring_type, void*)
     F(void*, class_get_element_class, void*)
     F(int, class_array_element_size, void*)
+    F(bool, class_is_assignable_from, void*, void*)
     F(const char*, field_get_name, void*)
     F(size_t, field_get_offset, void*)
     F(void*, field_get_type, void*)
@@ -167,7 +168,7 @@ public:
         L(image_get_class_count) L(image_get_class) L(class_get_name) L(class_get_namespace) L(class_get_parent)
         L(class_get_fields) L(class_get_methods) L(class_get_properties) L(class_from_name) L(class_get_type) L(class_from_type)
         L(class_is_enum) L(class_enum_basetype) L(class_is_valuetype) L(class_value_size) L(class_get_flags) L(class_is_interface)
-        L(class_get_declaring_type) L(class_get_element_class) L(class_array_element_size)
+        L(class_get_declaring_type) L(class_get_element_class) L(class_array_element_size) L(class_is_assignable_from)
         L(field_get_name) L(field_get_offset) L(field_get_type) L(field_get_flags) L(field_static_get_value)
         L(field_static_set_value) L(property_get_name) L(property_get_get_method) L(property_get_set_method)
         L(type_get_name) L(type_get_type) L(type_get_object) L(type_is_byref)
@@ -1411,10 +1412,26 @@ private:
         }
         if (v.is_null()) return;
         if (uintptr_t o = v.is_string() ? obj_from_id(v.get<std::string>()) : 0) {
+            void* k = class_of(o);  // throws when the object is gone
+            if (!assignable(t, k)) throw std::runtime_error(friendly(t) + " can not hold a " + class_label(k));
             ref = (void*)o;
             return;
         }
         throw std::runtime_error(friendly(t) + " takes an object id (obj:0x...) or null");
+    }
+
+    // Whether a reference of type t may point at an object of class k.
+    bool assignable(void* t, void* k)
+    {
+        void* target = m_api.class_from_type ? m_api.class_from_type(t) : nullptr;
+        if (!target) return true;
+        if (m_api.class_is_assignable_from) {
+            bool fits = false;
+            return guarded([&] { fits = m_api.class_is_assignable_from(target, k); }).ok && fits;
+        }
+        // Without the runtime's check, only a plain class can be judged. Let the rest through.
+        if (m_api.type_get_type(t) != T_CLASS || !m_api.class_is_interface || m_api.class_is_interface(target)) return true;
+        return is_a(k, target);
     }
 
     static bool truthy(const json& v)

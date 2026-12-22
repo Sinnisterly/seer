@@ -130,6 +130,16 @@ for (let run = 0; run < 3; ++run) {
       // A static reference field must receive the object itself.
       const title = {engine:"unity", ns:"Game", class:"Run", field:"title"};
       assert.equal((await request("ref.write", {ref:title, value:"Second run"})).value, "Second run");
+      // Reference fields take anything assignable and nothing else.
+      const held = field => ({engine:"unity", ns:"Game", class:"Holder", field});
+      const idOf = async field => (await request("ref.read", {ref:held(field)})).value;
+      const soldier = await idOf("soldier"), squad = await idOf("squad"), stranger = await idOf("stranger");
+      for (const [field, value] of [["asUnit",soldier], ["asTarget",soldier], ["asObject",stranger], ["asObject",squad], ["asUnits",squad], ["asUnit",null]])
+        assert.equal((await request("ref.write", {ref:held(field), value}).catch(e => { throw Error(field + " " + value + " " + e.message); })).value, value, field + " refused " + value);
+      for (const [field, value] of [["asUnit",stranger], ["asTarget",stranger], ["asUnits",soldier], ["asUnit","obj:0x1234"]]) {
+        await request("ref.write", {ref:held(field), value}, false).catch(e => { throw Error(field + " " + value + " " + e.message); });
+        assert.equal(await idOf(field), field === "asUnits" ? squad : field === "asTarget" ? soldier : null, field + " took " + value);
+      }
       // A skipped method returns zero of its own type, and runs again once switched off.
       for (const [method, real, skipped] of [["Float",7,0], ["Double",14,0], ["Long",30064771079,0], ["Two","7, 2","0, 0"],
           ["Three","7, 2, 3","0, 0, 0"], ["Five","7, 2, 3, 4, 5","0, 0, 0, 0, 0"], ["Ref",9,0]]) {
