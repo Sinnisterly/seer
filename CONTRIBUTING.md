@@ -86,6 +86,16 @@ Add `runtime/proxy/exports/<name>.txt` with one export per line (`tools/gen_expo
 
 One change per PR. Say what you tested and on which game or example. By contributing you agree your code is licensed under GPL-3.0.
 
+## Releases
+
+Releases are built by [.github/workflows/release.yml](.github/workflows/release.yml). The first tag must wait until the repository is public. MinGW builds are untested for this beta.
+
+1. Date the version's section in `CHANGELOG.md`.
+2. Set the version: `project(Seer VERSION ...)` and the suffix in `LOATHE_SDK_VERSION` in `CMakeLists.txt`, and `version` in `dashboard/package.json` and its lock file.
+3. Merge to `main`, wait for the build to pass, then tag that commit `v<version>` and push the tag.
+4. Check the draft release: two zips and `SHA256SUMS.txt`. Run `gh attestation verify` on a zip and on its DLL, and try the DLL in a game.
+5. Publish the draft.
+
 ## Regression tests
 
 From the repository root, run the dashboard tests with Node and the bridge tests with the .NET 8 SDK or later.
