@@ -66,10 +66,10 @@ namespace Loathe.Bridge
             else Button(row, (on ? "[on] " : "[off] ") + text, "op", "enabled", "id", id, "on", !on);
             if (J.Bool(item, "hasValue") && style != "toggle-only")
             {
-                double v = J.Num(item, "value"), step = J.Num(item, "step", 1);
-                Button(row, "-", "op", "value", "id", id, "value", Math.Max(J.Num(item, "min"), v - step));
-                Add(row, "Label", v.ToString("0.###"));
-                Button(row, "+", "op", "value", "id", id, "value", Math.Min(J.Num(item, "max", 100), v + step));
+                double v = J.Dbl(item, "value"), step = J.Dbl(item, "step", 1);
+                Button(row, "-", "op", "value", "id", id, "value", Math.Max(J.Dbl(item, "min"), v - step));
+                Add(row, "Label", v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+                Button(row, "+", "op", "value", "id", id, "value", Math.Min(J.Dbl(item, "max", 100), v + step));
             }
         }
 

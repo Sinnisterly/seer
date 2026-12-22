@@ -4,8 +4,39 @@ using System.Threading.Tasks;
 using System.Text.Json;
 using Loathe.Bridge;
 
+// Just enough of Godot's controls for GodotMenu to build one row.
+namespace Godot
+{
+    public class HBoxContainer
+    {
+        public readonly System.Collections.Generic.List<object> Children = new();
+        public void AddChild(object node, bool force = false, int mode = 0) => Children.Add(node);
+    }
+    public class Label : HBoxContainer { public string Text { get; set; } }
+    public class Button : Label
+    {
+        public event Action Pressed;
+        public void Press() => Pressed();
+    }
+}
+
 class Regression
 {
+    static void GodotMenuSteps()
+    {
+        var menu = typeof(Entry).Assembly.GetType("Loathe.Bridge.GodotMenu");
+        var box = new Godot.HBoxContainer();
+        menu.GetMethod("Item", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, new object[] { box,
+            J.Obj("type", "feature", "id", "speed", "text", "Speed", "hasValue", true, "value", 2.5, "step", 0.5, "min", 0.0, "max", 2.75) });
+        var row = ((Godot.HBoxContainer)box.Children[0]).Children;
+        var shown = ((Godot.Label)row[2]).Text;
+        ((Godot.Button)row[1]).Press();
+        ((Godot.Button)row[3]).Press();
+        var sent = Json.Write(menu.GetMethod("Poll").Invoke(null, null));
+        if (shown != "2.5" || !sent.Contains("\"value\":2}") || !sent.Contains("\"value\":2.75}"))
+            throw new Exception("Godot menu lost decimals: shows " + shown + ", sends " + sent);
+    }
+
     static void Check(string member, string expected)
     {
         var request = "{\"op\":\"bindings\",\"args\":{\"bindings\":{\"test\":{\"ns\":\"DotnetGame\",\"class\":\"Player\"," + member + "}}}}";
@@ -108,6 +139,7 @@ class Regression
     static void Main()
     {
         Structs();
+        GodotMenuSteps();
         Check("\"field\":\"Health\",\"type\":\"Int32\"", "ok");
         Check("\"field\":\"Health\",\"type\":\"String\"", "broken");
         Check("\"field\":\"Healt\",\"type\":\"Int32\"", "healed");

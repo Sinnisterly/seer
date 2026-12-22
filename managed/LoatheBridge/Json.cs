@@ -206,6 +206,13 @@ namespace Loathe.Bridge
             try { return Convert.ToInt64(v, CultureInfo.InvariantCulture); } catch { return fallback; }
         }
 
+        public static double Dbl(Dictionary<string, object> d, string key, double fallback = 0)
+        {
+            object v;
+            if (d == null || !d.TryGetValue(key, out v) || v == null) return fallback;
+            try { return Convert.ToDouble(v, CultureInfo.InvariantCulture); } catch { return fallback; }
+        }
+
         public static bool Bool(Dictionary<string, object> d, string key, bool fallback = false)
         {
             object v;
