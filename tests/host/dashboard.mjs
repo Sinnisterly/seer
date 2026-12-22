@@ -652,3 +652,19 @@ await session(async (request, url) => {
   assert.ok(Number(status().match(/stall (\d+)/)[1]) < 400, "A call on the game thread stalled: " + status());
 });
 rmSync(join(dir, "poll.flag"));
+
+// An exported menu keeps the player's own hotkey. It is a pack at the end of the DLL.
+{
+  const game = join(dir, "player");
+  mkdirSync(join(game, "FakeUnity_Data"), {recursive: true});
+  for (const path of [host, assembly]) copyFileSync(path, join(game, basename(path)));
+  const pack = Buffer.from(JSON.stringify({format:1, game:{id:"fake", exes:["FakeUnity.exe"]},
+    features:[{id:"rebind", name:"Rebind", kind:"freeze", value:1, hotkey:"F5", target:gold}]}));
+  const length = Buffer.alloc(8);
+  length.writeBigUInt64LE(BigInt(pack.length));
+  writeFileSync(join(game, "version.dll"), Buffer.concat([readFileSync(dll), pack, length, Buffer.from("SEERPAK1")]));
+  writeFileSync(join(game, "hotkey.flag"), "");
+  const child = spawn(join(game, basename(host)), ["3", "100"], {cwd: game, windowsHide: true});
+  assert.equal((await once(child, "exit", {signal: AbortSignal.timeout(20000)}))[0], 0);
+  assert.equal(JSON.parse(readFileSync(join(game, "seer_player.json"))).features.rebind.hotkey, "F6");
+}

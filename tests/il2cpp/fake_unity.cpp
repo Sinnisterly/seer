@@ -60,6 +60,10 @@ int main(int argc, char** argv)
     auto url = reinterpret_cast<size_t (*)(char*, size_t)>(
         GetProcAddress(GetModuleHandleW(L"version.dll"), "Loathe_DashboardUrl"));
     DWORD end = GetTickCount() + seconds * 1000, next = 0;
+    // With hotkey.flag present the game rebinds a feature, as an exported menu's player can.
+    auto rebind = reinterpret_cast<int (*)(const char*, const char*)>(
+        GetProcAddress(GetModuleHandleW(L"version.dll"), "Loathe_SetFeatureHotkey"));
+    bool rebinding = rebind && GetFileAttributesW(L"hotkey.flag") != INVALID_FILE_ATTRIBUTES;
     // With poll.flag present the main thread uses the feature API like a mod's own menu would.
     const HMODULE seer = GetModuleHandleW(L"version.dll");
     auto count = reinterpret_cast<int (*)()>(GetProcAddress(seer, "Loathe_FeatureCount"));
@@ -90,6 +94,7 @@ int main(int argc, char** argv)
             if (took > stall) stall = took;
             nextPoll = GetTickCount64() + 100;
         }
+        if (rebinding && rebind("rebind", "F6")) rebinding = false;
         if (GetTickCount() >= next) {
             char buf[512];
             status(buf, sizeof buf);

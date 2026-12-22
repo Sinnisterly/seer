@@ -706,12 +706,13 @@ bool set_hotkey(const std::string& id, const std::string& key)
     const bool had = def.contains("hotkey");
     const json previous = had ? def["hotkey"] : json();
     def["hotkey"] = hotkey::format(k);
+    const auto old = std::exchange(it->second.key, k);  // an exported menu saves this, not def
     if (!save()) {
+        it->second.key = old;
         if (had) def["hotkey"] = previous;
         else def.erase("hotkey");
         return false;
     }
-    it->second.key = k;
     changed();
     return true;
 }
