@@ -8,6 +8,7 @@ The dashboard can read and write game memory and call functions, so the server i
 - **GET only** for HTTP. Other methods get 405.
 - **Limits.** A connection has 10 seconds in total to send its headers. WebSocket frames over 1 MB close the connection. At most 16 connections at once. When all are taken, the oldest one without the key is dropped to make room, so other programs cannot lock you out.
 - **Content Security Policy** on the page: scripts only from the page itself, sockets only to localhost.
+- **Slow clients.** Messages to a dashboard are queued and sent on their own thread, so a tab that stops reading does not stall the game. While it is behind, it keeps the last 2000 log lines and the newest of each other update. It is dropped only after it takes nothing for five minutes.
 - **Crash safety.** Memory reads and writes check page access first. Calls and writes run under exception guards, so a bad address returns an error and the game keeps running. A bad request never takes down the server thread.
 - **Input checks.** Feature definitions, pins and settings are validated. Unknown sections, bad patch bytes and non-numeric values are rejected.
 - **Auto stop.** The server stops when the game exits or crashes, and after 10 minutes with no activity.

@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <format>
 #include <map>
 #include <memory>
@@ -27,8 +29,14 @@ namespace {
 struct Client
 {
     SOCKET s = INVALID_SOCKET;
-    std::mutex send_mutex;
     bool ws = false;
+    // Outgoing websocket frames, drained by write_loop so no caller ever waits on the network.
+    std::mutex out_mutex;
+    std::condition_variable out_changed;
+    std::deque<std::pair<std::string, std::string>> out;  // event name ("" for an answer), frame
+    size_t logs = 0;     // queued log events
+    size_t answers = 0;  // queued or sending answers
+    bool closed = false;
     // Guarded by g_mutex: what accept_loop may drop when the slots are full.
     uint64_t age = 0;
     bool keyed = false;
@@ -69,7 +77,7 @@ void cut(SOCKET s)
 bool send_all(SOCKET s, const char* data, size_t n)
 {
     while (n) {
-        int w = send(s, data, (int)std::min<size_t>(n, 1 << 20), 0);
+        int w = send(s, data, (int)std::min<size_t>(n, 1 << 16), 0);  // small pieces, so SO_SNDTIMEO measures progress
         if (w <= 0) return false;
         data += w;
         n -= w;
@@ -77,7 +85,7 @@ bool send_all(SOCKET s, const char* data, size_t n)
     return true;
 }
 
-void send_frame(Client& c, uint8_t opcode, const std::string& payload)
+std::string frame(uint8_t opcode, const std::string& payload)
 {
     std::string f;
     f += (char)(0x80 | opcode);
@@ -91,9 +99,69 @@ void send_frame(Client& c, uint8_t opcode, const std::string& payload)
         for (int i = 7; i >= 0; i--) f += (char)((uint64_t)payload.size() >> (i * 8) & 0xFF);
     }
     f += payload;
-    std::lock_guard lock(c.send_mutex);
-    send_all(c.s, f.data(), f.size());
+    return f;
 }
+
+// Queues a frame for this client. Memory stays bounded while it is not reading: it keeps as many log
+// lines as log::recent does, and only the newest of each other event, which all describe current state.
+void queue(Client& c, const std::string& event, std::string f)
+{
+    std::lock_guard lock(c.out_mutex);
+    if (c.closed) return;
+    if (event.empty()) c.answers++;
+    else if (event != "log") std::erase_if(c.out, [&](auto& m) { return m.first == event; });
+    else if (c.logs == 2000) c.out.erase(std::find_if(c.out.begin(), c.out.end(), [](auto& m) { return m.first == "log"; }));
+    else c.logs++;
+    c.out.emplace_back(event, std::move(f));
+    c.out_changed.notify_all();
+}
+
+// Sends an answer and waits for it to leave, so a client cannot make requests faster than it reads.
+void answer(Client& c, uint8_t opcode, const std::string& payload)
+{
+    queue(c, "", frame(opcode, payload));
+    std::unique_lock lock(c.out_mutex);
+    c.out_changed.wait(lock, [&] { return c.closed || !c.answers; });
+}
+
+// Nothing in here may log: a log line is queued on this same client.
+void write_loop(Client& c)
+{
+    std::unique_lock lock(c.out_mutex);
+    while (true) {
+        c.out_changed.wait(lock, [&] { return c.closed || !c.out.empty(); });
+        if (c.closed) return;
+        auto [event, f] = std::move(c.out.front());
+        c.out.pop_front();
+        if (event == "log") c.logs--;
+        lock.unlock();
+        bool sent = send_all(c.s, f.data(), f.size());
+        lock.lock();
+        if (event.empty()) c.answers--;
+        if (!sent) {
+            c.closed = true;
+            cut(c.s);  // wakes ws_loop
+        }
+        c.out_changed.notify_all();
+    }
+}
+
+// Runs write_loop for as long as ws_loop does, however that ends.
+struct Writer
+{
+    Client& c;
+    std::thread t{ write_loop, std::ref(c) };
+    ~Writer()
+    {
+        {
+            std::lock_guard lock(c.out_mutex);
+            c.closed = true;
+        }
+        c.out_changed.notify_all();
+        cut(c.s);  // a send that is stuck returns
+        t.join();
+    }
+};
 
 bool recv_exact(SOCKET s, char* out, size_t n)
 {
@@ -172,15 +240,15 @@ void ws_loop(std::shared_ptr<Client> c)
         std::string payload(len, '\0');
         if (len && !recv_exact(c->s, payload.data(), len)) break;
         for (size_t i = 0; i < len; i++) payload[i] ^= mask[i % 4];
-        if (op == 0x8) { send_frame(*c, 0x8, ""); break; }
-        if (op == 0x9) { send_frame(*c, 0xA, payload); continue; }
+        if (op == 0x8) { answer(*c, 0x8, ""); break; }
+        if (op == 0x9) { answer(*c, 0xA, payload); continue; }
         if (op != 0x1) continue;
         touch();
         json req = json::parse(payload, nullptr, false);
         json res;
         if (req.is_discarded()) res = { { "ok", false }, { "error", "not JSON" } };
         else res = api::handle(req);
-        send_frame(*c, 0x1, res.dump(-1, ' ', false, json::error_handler_t::replace));
+        answer(*c, 0x1, res.dump(-1, ' ', false, json::error_handler_t::replace));
     }
 }
 
@@ -247,9 +315,18 @@ void serve_one(const std::shared_ptr<Client>& c)
                 send_all(c->s, head.data(), head.size());
                 DWORD forever = 0;  // an open dashboard can be quiet for a long time
                 setsockopt(c->s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&forever, sizeof forever);
-                c->ws = true;
+                // Only a socket that takes nothing for five minutes is given up on.
+                DWORD stalled = 300000;
+                setsockopt(c->s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&stalled, sizeof stalled);
+                {
+                    std::lock_guard lock(g_mutex);
+                    c->ws = true;
+                }
                 log::info("Dashboard", "Dashboard connected");
-                ws_loop(c);
+                {
+                    Writer writer{ *c };
+                    ws_loop(c);
+                }
                 log::info("Dashboard", "Dashboard disconnected");
             }
         } else if (route == "/" || route == "/index.html") {
@@ -374,7 +451,7 @@ void broadcast(const std::string& event, const json& data)
         for (auto& [s, c] : g_clients)
             if (c->ws) list.push_back(c);
     }
-    for (auto& c : list) send_frame(*c, 0x1, msg);
+    for (auto& c : list) queue(*c, event, frame(0x1, msg));
 }
 
 }
@@ -438,17 +515,15 @@ bool start()
 
 void stop()
 {
-    std::vector<std::shared_ptr<Client>> clients;
     {
         std::lock_guard lock(g_mutex);
         if (!g_running.exchange(false)) return;
         detail::set_emitter(nullptr);
         closesocket(g_listen);
         g_listen = INVALID_SOCKET;
-        for (auto& [s, c] : g_clients) clients.push_back(c);
+        // serve() closes each socket itself once its read fails.
+        for (auto& [s, _] : g_clients) cut(s);
     }
-    // serve() closes each socket itself once its read fails.
-    for (auto& c : clients) shutdown(c->s, SD_BOTH);
     api::stop_watches();
     if (!detail::shutting_down()) {
         if (g_accept.joinable() && g_accept.get_id() != std::this_thread::get_id()) g_accept.join();

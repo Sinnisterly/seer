@@ -281,3 +281,55 @@ await withHost(async ({request, url}) => {
     held.forEach(h => h.socket.destroy());
   }
 });
+
+// A websocket the test reads by hand, so it can stop reading like a sleeping tab.
+async function rawDashboard(url) {
+  const current = new URL(url);
+  const socket = net.connect(Number(current.port), "127.0.0.1");
+  socket.on("error", () => {});
+  await once(socket, "connect");
+  socket.write(`GET /ws${current.search} HTTP/1.1\r\nHost: ${current.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: c2Vlcg==\r\n\r\n`);
+  const [head] = await once(socket, "data");
+  assert.ok(head.toString().startsWith("HTTP/1.1 101"));
+  socket.pause();
+  const messages = [];
+  let buffer = head.subarray(head.indexOf("\r\n\r\n") + 4);
+  const parse = chunk => {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length >= 2) {
+      let length = buffer[1] & 0x7f, at = 2;
+      if (length === 126) { if (buffer.length < 4) return; length = buffer.readUInt16BE(2); at = 4; }
+      else if (length === 127) { if (buffer.length < 10) return; length = Number(buffer.readBigUInt64BE(2)); at = 10; }
+      if (buffer.length < at + length) return;
+      messages.push(JSON.parse(buffer.subarray(at, at + length).toString()));
+      buffer = buffer.subarray(at + length);
+    }
+  };
+  return {socket, messages, read: () => socket.on("data", parse).resume()};
+}
+
+// A tab that stops reading must not hold up the game or the other dashboards, and must catch up later.
+await withHost(async ({request, socket, url}) => {
+  const slow = await rawDashboard(url);
+  // Many watches on a value that always moves (the Windows clock) fill its buffers quickly.
+  for (let i = 0; i < 4000; i++) await request("watches.add", {expr: "0x7FFE0008", type: "uint32"});
+  const times = [];
+  socket.addEventListener("message", event => {
+    const m = JSON.parse(event.data);
+    if (m.event === "watch") times.push(m.data.t);
+  });
+  await sleep(10000);
+  const seen = times.length;
+  await sleep(2000);
+  assert.ok(times.length - seen >= 4, "A stalled client stopped the events, got " + (times.length - seen));
+  await request("ping");
+  const newest = times.at(-1);
+  slow.read();
+  const snapshots = () => slow.messages.filter(m => m.event === "watch").map(m => m.data.t);
+  for (let i = 0; i < 100 && !(snapshots().at(-1) > newest); i++) await sleep(100);
+  assert.ok(snapshots().at(-1) > newest, "The slow client never caught up");
+  assert.ok(!slow.socket.destroyed && !slow.socket.readableEnded, "The slow client was dropped");
+  assert.deepEqual(snapshots(), [...snapshots()].sort((a, b) => a - b));
+  assert.ok(snapshots().length < times.length / 2, `Old snapshots piled up: ${snapshots().length} of ${times.length}`);
+  slow.socket.destroy();
+});
