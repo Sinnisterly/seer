@@ -2,7 +2,7 @@
 
 Seer is meant to sit inside your own mod menu repos. Your menu becomes the proxy DLL, with the runtime, dashboard and offsets built in.
 
-Seer is [GPL-3.0](../LICENSE). If you share a menu built on it, offer its source under the GPL too and include [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES.md).
+Seer is [GPL-3.0](../LICENSE). If you share a menu built on it, offer its source under the GPL too and include [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES.md). Please also keep the Seer credit in tools you make with it (a request, not a license term, and appreciated).
 
 ## Add the SDK
 

@@ -53,7 +53,7 @@ export function Credits() {
         <div className="card">
           <div className="card-head"><h2 className="grow">License</h2><span className="badge accent">GPL-3.0</span></div>
           <p style={{ margin: 0, padding: 14, fontSize: 13.5, lineHeight: 1.6 }} className="muted">
-            This SDK is free software under the GNU General Public License v3.0. If you ship a mod built on it, ship its source under the same license and keep this credit.
+            This SDK is free software under the GNU General Public License v3.0. If you share a mod built on it, share its source under the same license. Please keep the Seer credit in tools you make with it. It is a request, not a license term, and it is appreciated.
             It is an unofficial tool. It is not made, approved or supported by any game developer or publisher, and every game name and trademark belongs to its owner.
             Use it on single-player and offline games. Do not use it to cheat in online play or to break a game's terms.
           </p>
