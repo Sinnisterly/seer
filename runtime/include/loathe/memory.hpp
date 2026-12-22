@@ -31,6 +31,8 @@ std::string read_wstr(uintptr_t addr, size_t max = 256);  // UTF-16 to UTF-8
 std::optional<uintptr_t> chain(uintptr_t base, std::span<const int64_t> offsets, std::vector<uintptr_t>* steps = nullptr);
 
 // A byte patch that remembers the original bytes so it can be undone.
+// Patches may overlap. Memory always reads as the original bytes plus the patches still
+// on (the latest one wins a shared byte), and they can be turned off in any order.
 class Patch
 {
 public:
@@ -38,13 +40,13 @@ public:
     Patch(uintptr_t addr, std::vector<uint8_t> bytes) : m_addr(addr), m_new(std::move(bytes)) {}
     bool apply();
     bool restore();
-    bool applied() const { return m_applied; }
+    bool applied() const { return m_id != 0; }
     uintptr_t address() const { return m_addr; }
 
 private:
     uintptr_t m_addr = 0;
-    std::vector<uint8_t> m_new, m_old;
-    bool m_applied = false;
+    std::vector<uint8_t> m_new;
+    uint64_t m_id = 0;  // this patch's layer while it is on
 };
 
 }

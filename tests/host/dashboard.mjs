@@ -445,3 +445,24 @@ await session(async request => {
   await request("features.toggle", {id:waits.id, on:false});
   assert.equal(await byte(), original);
 });
+
+// Overlapping patches: the bytes are always the original plus whatever is still on, in any order.
+writeFileSync(featureFile, JSON.stringify({version:1, features:[]}));
+await session(async request => {
+  const rva = {type:"module", module:"GameAssembly.dll", rva:"0x40"};
+  const add = async (name, bytes, patch_offset) => (await request("features.add", {feature:{name, kind:"patch", bytes, patch_offset, target:rva}})).id;
+  const wide = await add("Wide", "90 90 90", 0), mid = await add("Mid", "CC", 1), tail = await add("Tail", "F4 F4", 2);
+  const read = async () => (await request("mem.read", {expr:"GameAssembly.dll+0x40", size:4})).bytes.replace(/ /g, "");
+  const o = (await read()).match(/../g);
+  const set = (id, on) => request("features.toggle", {id, on});
+  for (const order of [[wide, mid, tail], [tail, mid, wide], [mid, wide, tail]]) {
+    await set(wide, true); await set(mid, true); await set(tail, true);
+    assert.equal(await read(), "90CCF4F4");
+    for (const id of order) await set(id, false);
+    assert.equal(await read(), o.join(""));
+  }
+  await set(wide, true); await set(mid, true); await set(wide, false);
+  assert.equal(await read(), o[0] + "CC" + o[2] + o[3]);
+  await set(mid, false);
+  assert.equal(await read(), o.join(""));
+});

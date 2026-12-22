@@ -242,6 +242,7 @@ bool do_patch(State& s, bool on, std::string& why)
             if (!b || *b > 0xFF) { why = "bytes are not valid hex"; return false; }
             bytes.push_back((uint8_t)*b);
         }
+        s.patch.restore();  // one a failed tick left behind must not stay under the new one
         s.patch = mem::Patch(*a + s.def.value("patch_offset", 0), bytes);
         if (!s.patch.apply()) { why = "could not write the patch"; return false; }
         return true;
