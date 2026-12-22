@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useStore } from "../lib/store";
 import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
-import { Kbd } from "../ui/controls";
+import { download, Kbd } from "../ui/controls";
 import { useToast } from "../ui/Toast";
 
 interface ExportInfo { file: string; game: string; exe: string; features: number; title: string; hotkey: string; renderer: string; credit: string }
@@ -43,9 +43,9 @@ export function ExportDialog({ open, dirty, onSave, onClose }: { open: boolean; 
 
   async function run() {
     if (!info) return;
-    if (dirty && !(await onSave())) return;
-    setBusy(true);
+    setBusy(true);   // before the save, so a second click cannot start another export
     try {
+      if (dirty && !(await onSave())) return;
       const picker = (window as unknown as { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
       if (picker) {
         // Ask where first: the browser only shows the save dialog right after a click.
@@ -62,12 +62,7 @@ export function ExportDialog({ open, dirty, onSave, onClose }: { open: boolean; 
         toast("success", `Saved ${handle.name}`, `Put it next to ${info.exe}. Keep the name ${info.file}.`);
       } else {
         // Browsers without a save dialog download it to the usual downloads folder.
-        const a = document.createElement("a");
-        a.href = exportUrl();
-        a.download = info.file;
-        document.body.append(a);
-        a.click();
-        a.remove();
+        download(info.file, await fetchExport(), "application/octet-stream");
         toast("success", `Downloading ${info.file}`, `It goes to your downloads folder. Put it next to ${info.exe}.`);
       }
       onClose();

@@ -143,8 +143,8 @@ export function IconBtn({ icon, tip, onClick, disabled, danger, size = "sm", foc
   );
 }
 
-export function download(name: string, text: string, type = "application/json") {
-  const url = URL.createObjectURL(new Blob([text], { type }));
+export function download(name: string, data: string | Blob, type = "application/json") {
+  const url = URL.createObjectURL(new Blob([data], { type }));
   const a = document.createElement("a");
   a.href = url;
   a.download = name;
