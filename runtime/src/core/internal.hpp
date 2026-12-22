@@ -46,6 +46,9 @@ std::optional<uintptr_t> native_ref_address(const json& ref, std::string& why);
 
 // features::set_value for the dashboard: keeps a 64-bit integer exact. features.cpp.
 bool set_feature_value(const std::string& id, const json& value);
+// Feature changes are written a moment after they are made. This writes them now.
+void flush_feature_saves(bool at_exit);
+bool feature_save_failed();  // the last write did not work
 
 // Runtime lifecycle (runtime.cpp).
 void attach(void* self);

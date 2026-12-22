@@ -17,7 +17,7 @@ namespace loathe::files {
 namespace fs = std::filesystem;
 
 std::optional<std::string> read(const fs::path& path);
-bool write_atomic(const fs::path& path, std::string_view data);
+bool write_atomic(const fs::path& path, std::string_view data, bool quiet = false);  // quiet: no log line on failure
 
 // Copies path to path.bak when the contents differ.
 void keep_backup(const fs::path& path);

@@ -23,6 +23,7 @@ Menu and dashboard fixes:
 
 Things that work differently now:
 
+- Feature values, on and off, and hotkeys are saved about a third of a second after you change them, on a background thread. Slider changes from a mod or menu no longer stall the game. If the save fails, the change stays on and the Features tab says it is not saved.
 - `targets::get()` returns `std::optional<Target>` instead of a pointer. C++ mods that wrote `auto* t = targets::get(...)` need `auto t`. The C API is unchanged.
 - Unreal names in UE4.23 and later show their number, such as `Rifle_3`. Saved features with the short name still work.
 - Seer's DLL stays loaded until the game exits, so a `FreeLibrary` call can no longer unmap code that is still running.

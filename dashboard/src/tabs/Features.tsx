@@ -160,7 +160,7 @@ function EditDialog({ def, onClose }: { def: FeatureDef | null; onClose: () => v
 export function Features({ goExplorer }: { goExplorer: () => void }) {
   const { t } = useStore();
   const toast = useToast();
-  const { data, reload } = useRequest<{ features: FeatureView[]; defs: FeatureDef[]; revision: number }>("features.list", {});
+  const { data, reload } = useRequest<{ features: FeatureView[]; defs: FeatureDef[]; revision: number; saveFailed?: boolean }>("features.list", {});
   const [edit, setEdit] = useState<FeatureDef | null>(null);
   const [confirm, setConfirm] = useState<FeatureView | null>(null);
   const [custom, setCustom] = useState(false);
@@ -192,6 +192,7 @@ export function Features({ goExplorer }: { goExplorer: () => void }) {
         <Tip content="Type a class and member, or a memory address, and turn it into a feature"><button className="btn" onClick={() => setCustom(true)}><Icon name="edit" size={14} /> Add custom</button></Tip>
         <Tip content="Find a value in the Explorer, then press Feature on its row"><button className="btn primary" onClick={goExplorer}><Icon name="plus" size={14} /> New from Explorer</button></Tip>
       </div>
+      {data.saveFailed && <div className="banner error"><Icon name="alert" size={14} />Your latest feature changes work in the game but are not saved. Check that the game folder can be written to and the disk is not full. Seer tries again after your next change and when the game closes.</div>}
       {data.features.length === 0 ? (
         <div className="card">
           <Empty icon="features" title="No features yet" action={<button className="btn primary" onClick={goExplorer}><Icon name="explorer" size={14} /> Open the Explorer</button>}>

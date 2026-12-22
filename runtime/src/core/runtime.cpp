@@ -113,6 +113,7 @@ DWORD WINAPI worker(LPVOID)
     }
     if (g_unity_exit && !g_exiting) {
         log::info("Runtime", "Unity window destroyed, ending background work");
+        detail::flush_feature_saves(false);  // Unity may end the process without running atexit
         dashboard::stop();
         log::info("Runtime", "Runtime worker exiting");
     }
@@ -162,6 +163,7 @@ void detach(bool process_exit)
     if (once.exchange(true)) return;
     g_exiting = process_exit;
     g_stop = true;
+    detail::flush_feature_saves(process_exit);  // first: nothing below may keep it from running
     dashboard::stop();
     if (!process_exit) {
         self::menu_stop();
@@ -169,6 +171,7 @@ void detach(bool process_exit)
         hooks::remove_all();
         engines::stop();
         if (auto* g = current_game()) run_shutdown(g->id);
+        detail::flush_feature_saves(false);  // a shutdown callback may have changed something
     }
     log::shutdown();
 }
