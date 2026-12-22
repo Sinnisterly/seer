@@ -20,10 +20,13 @@ const exportUrl = () => {
   return u.toString();
 };
 
-async function fetchExport(): Promise<Blob> {
+export async function fetchExport(): Promise<Blob> {
   const r = await fetch(exportUrl(), { cache: "no-store" });
   if (!r.ok) throw new Error((await r.text()) || `the game answered ${r.status}`);
-  return r.blob();
+  const blob = await r.blob();
+  // A dev server answers any address with its page. Only a DLL (MZ header) is saved.
+  if ((await blob.slice(0, 2).text()) !== "MZ") throw new Error("That was not a DLL. Export from the dashboard that the game opens.");
+  return blob;
 }
 
 export function ExportDialog({ open, dirty, onSave, onClose }: { open: boolean; dirty: boolean; onSave: () => Promise<boolean>; onClose: () => void }) {

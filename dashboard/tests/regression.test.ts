@@ -170,3 +170,19 @@ test("captured hotkeys are ones the game can parse", () => {
   for (const [key, code] of [["-", "Minus"], ["`", "Backquote"], ["CapsLock", "CapsLock"], ["+", "NumpadAdd"], ["F25", "F25"]])
     assert.equal(press(key, code), null, key);
 });
+
+import { fetchExport } from "../src/tabs/ExportDialog";
+
+test("export refuses a response that is not a DLL", async () => {
+  const previous = globalThis.fetch;
+  Object.assign(globalThis, { location: { href: "http://127.0.0.1/" } });
+  try {
+    globalThis.fetch = async () => new Response("<!doctype html>");
+    await assert.rejects(fetchExport(), /not a DLL/);
+    globalThis.fetch = async () => new Response("MZ rest");
+    assert.equal((await fetchExport()).size, 7);
+  } finally {
+    globalThis.fetch = previous;
+    Reflect.deleteProperty(globalThis, "location");
+  }
+});
