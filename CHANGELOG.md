@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0-beta.1 (2026-12-22)
 
 Fixes from a full code and security review.
 
