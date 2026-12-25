@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+New:
+
+- Seer remembers each game. Start here says whether Seer has seen the game before, when, and what changed since last time: the version, the Steam build, the engine, the folder or the game's code files. **Forget this game** deletes the record. Exported menus keep no record.
+- Discover lists only what you can change or run right now, and each row names the object it acts on. Everything else is under **Not usable right now**, with the reason. Constants are left out.
+- Discover can run functions that take up to six numbers, true or false values, text or named choices. It asks for each value and shows what the function returned. Save one as a feature and it sends the same values every time.
+- Unreal Engine 3: on/off values can be read and changed. On 32-bit games, function calls now pass the function correctly. UE3 calls still need `UObject.ProcessEvent` set by hand.
+
+Fixes:
+
+- Dumps: enums are written as enums, with their values. Unity Mono and .NET dumps gain constants with values, events and constructors, and one unreadable member no longer hides the rest of its class. Unreal dumps include widget and animation Blueprints.
+- Unreal: when several objects share a class, Seer picks the local player's.
+- Unity: an update that changes only the game's code now counts as a new build.
+- Unity IL2CPP: games that leave out some optional engine functions no longer stop answering.
+- The slider of a clamp feature moves its lowest value. It used to do nothing. Players of an exported menu set their clamp sliders once more.
+- Menus list features without a group first, so they no longer sit under another group's heading. Two menu tabs can share a name.
+- Discover is much faster in C# games with thousands of classes, such as Slay the Spire 2.
+- Movement speed in Discover no longer fills up with names that only contain "run", such as `HasRunEnded`.
+- Patch Diff keeps a separate uploaded file for each side.
+- Godot class pages no longer offer calls that cannot work.
+- A result message shows above an open dialog instead of behind it.
+
 ## 0.5.0-beta.1 (2026-12-22)
 
 Fixes from a full code and security review.

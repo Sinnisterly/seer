@@ -133,6 +133,7 @@ try {
     await request("features.toggle", {id: freeze.id, on: false});
     await request("targets.save");
     assert.equal(saved(), "health");
+    await new Promise(r => setTimeout(r, 600));  // feature changes are saved after 300 ms, and closing kills the game
   });
   await session(async ({request}) => {
     const after = (await request("targets.list")).targets.find(t => t.name === "Player.Health");

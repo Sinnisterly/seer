@@ -309,16 +309,19 @@ namespace Loathe.Bridge
             return false;
         }
 
-        public static string Friendly(Type t)
+        // saved: the older form, which left arrays of generics as List`1[]. Saved signatures may still use it.
+        public static string Friendly(Type t, bool saved = false)
         {
             if (t == null) return "";
+            if (!saved && t.HasElementType) // List<int>[], List<int>&
+                return Friendly(t.GetElementType()) + t.Name.Substring(t.GetElementType().Name.Length);
             if (!t.IsGenericType) return t.Name;
             var name = t.Name;
             int tick = name.IndexOf('`');
             if (tick > 0) name = name.Substring(0, tick);
             var args = t.GetGenericArguments();
             var names = new string[args.Length];
-            for (int i = 0; i < args.Length; i++) names[i] = Friendly(args[i]);
+            for (int i = 0; i < args.Length; i++) names[i] = Friendly(args[i], saved);
             return name + "<" + string.Join(", ", names) + ">";
         }
 

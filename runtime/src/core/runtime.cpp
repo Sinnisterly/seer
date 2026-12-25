@@ -125,6 +125,7 @@ void worker_tick(hotkey::Watch& open_key, hotkey::Watch& repair_key, const hotke
                  const std::filesystem::path& flag, bool& env_repair)
 {
     {
+        self::history_tick();
         if (!player() && open_key.pressed(k_open)) dashboard::open();
         bool want_repair = repair_key.pressed(k_repair) || env_repair;
         std::error_code ec;

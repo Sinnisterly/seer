@@ -620,6 +620,58 @@ void build()
     game->classes.pop_back();
     method(pool, "Drain", g_void, {}, [](void*, void**) { return (void*)nullptr; }, true)->code = (void*)&drain_code;
     cls(game, "Game", "BulletPool", pool);
+    // What Discover has to judge: constants, read-only members, and functions with parameters.
+    method(p_player, "Fly", g_void, { { g_float, "speed" }, { g_int, "count" }, { g_string, "tag" }, { p_team, "team" } }, [](void* s, void** a) {
+        at<float>(s, pf_speed->offset) = *(float*)a[0] + *(int*)a[1];
+        at<int>(s, pf_team->offset) = *(int*)a[3];
+        return (void*)nullptr;
+    });
+    auto nothing = [](void*, void**) { return (void*)nullptr; };
+    method(p_player, "FlyFast", g_void, { { g_float, "factor" } }, nothing);
+    method(p_player, "GhostForm", g_void, {}, nothing);
+    method(p_player, "Immortal", g_void, { { u_vec3, "at" } }, nothing);
+    method(p_player, "GhostAll", g_void, { { g_int, "a" }, { g_int, "b" }, { g_int, "c" }, { g_int, "d" }, { g_int, "e" }, { g_int, "f" }, { g_int, "g" } }, nothing);
+    method(p_player, "OnGodDamaged", g_void, {}, nothing);
+    // Two overloads: the one Seer can call must win.
+    method(p_player, "Noclip", g_void, { { u_vec3, "at" } }, nothing);
+    method(p_player, "Noclip", g_void, { { g_int, "ticks" } }, nothing);
+    auto tuning = cls(game, "Game", "DebugTuning", g_object);
+    const int five = 5;
+    memcpy(field(tuning, "MaxHealth", g_int, 4, 0x10 | 0x40 | 6)->sdata, &five, 4);
+    memcpy(field(tuning, "Max", g_int, 4, 0x10 | 0x40 | 6)->sdata, &five, 4);
+    field(tuning, "goldStart", g_int, 4, 0x10 | 0x20 | 6);
+    field(tuning, "mana", g_float, 4, 0x10 | 6);
+    field(tuning, "health", g_float, 4);
+    Method* get_stamina = method(tuning, "get_Stamina", g_float, {}, [](void*, void**) { float v = 1; return box(g_float, &v, 4); }, false, false, 0x800);
+    tuning->props.push_back(new Prop{ "Stamina", get_stamina, nullptr });
+    // Enums whose values do not fit int32 the same way.
+    auto numbers = [&](const char* name, int te, size_t size) {
+        auto* c = cls(core, "System", name, g_object, te);
+        c->valuetype = true;
+        c->size = H + size;
+        return c;
+    };
+    auto wide_enum = [&](const char* name, Class* base, size_t size, const char* value, int64_t number) {
+        auto* c = cls(game, "Game", name, g_object, 0x11);
+        c->valuetype = c->enumt = true;
+        c->enum_base = T(base);
+        field(c, "value__", base, size);
+        memcpy(field(c, value, c, size, 0x10 | 0x40 | 6)->sdata, &number, size);
+    };
+    wide_enum("Mask", numbers("UInt32", 0x09, 4), 4, "All", 0xFFFFFFFF);
+    wide_enum("Big", g_long, 8, "Huge", 1ll << 40);
+    wide_enum("Small", numbers("Int16", 0x06, 2), 2, "Minus", -1);
+    // A Unity object the game destroys without making another.
+    static void* ghost;
+    auto phantom = cls(game, "Game", "Phantom", u_mono);
+    field(phantom, "hp", g_int, 4);
+    ghost = add_comp(make_go("Phantom", nullptr), phantom);
+    method(phantom, "Roar", g_void, {}, nothing);
+    method(phantom, "Vanish", g_void, {}, [](void*, void**) {
+        std::erase(g_objects, ghost);
+        at<void*>(ghost, f_cached->offset) = nullptr;
+        return (void*)nullptr;
+    }, true);
     g_manager = alloc(p_manager);
     at<int>(g_manager, mf_day->offset) = 3;
     memcpy(gf_manager->sdata, &g_manager, P);
@@ -664,7 +716,9 @@ size_t value_size(Type* t)
 {
     switch (t->te) {
     case 0x02: return 1;
-    case 0x08: case 0x0C: return 4;
+    case 0x06: return 2;
+    case 0x08: case 0x09: case 0x0C: return 4;
+    case 0x0A: case 0x0B: case 0x0D: return 8;
     case 0x11: return t->klass->size - H;
     default: return P;
     }
@@ -738,14 +792,18 @@ template <class V> void* iterate(std::vector<V*>& list, void** it)
 API void* il2cpp_class_get_fields(void* k, void** it) { return iterate(((Class*)k)->fields, it); }
 API void* il2cpp_class_get_methods(void* k, void** it) { return iterate(((Class*)k)->methods, it); }
 API void* il2cpp_class_get_properties(void* k, void** it) { return iterate(((Class*)k)->props, it); }
+#ifndef FAKE_NO_CLASS_FROM_NAME
 API void* il2cpp_class_from_name(void* i, const char* ns, const char* name)
 {
     for (auto* c : ((Image*)i)->classes)
         if (!strcmp(c->ns, ns) && !strcmp(c->name, name) && !c->declaring) return c;
     return nullptr;
 }
+#endif
 API void* il2cpp_class_get_type(void* k) { return &((Class*)k)->byval; }
+#ifndef FAKE_NO_CLASS_FROM_TYPE
 API void* il2cpp_class_from_type(void* t) { return ((Type*)t)->klass; }
+#endif
 API bool il2cpp_class_is_enum(void* k) { return ((Class*)k)->enumt; }
 API void* il2cpp_class_enum_basetype(void* k) { return ((Class*)k)->enum_base; }
 API bool il2cpp_class_is_valuetype(void* k) { return ((Class*)k)->valuetype; }

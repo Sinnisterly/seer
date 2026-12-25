@@ -142,6 +142,12 @@ export interface GameInfo {
   product: string; company: string; version: string; versionFrom?: string; build: string;
   engine: string; engineName: string; engineVersion: string; scripting: string;
   graphics: string; graphicsName: string; graphicsConfirmed: boolean; arch: string;
+  history?: GameHistory;
+}
+export interface GameHistory {
+  state: "waiting" | "new" | "same" | "changed";
+  firstSeen: string; lastSeen: string; launches: number;
+  changes: { what: "version" | "steamBuild" | "engine" | "file" | "folder"; label: string; from: string; to: string }[];
 }
 
 export interface SearchResult { group: "object" | "class" | "member"; id: string; title: string; subtitle: string; kind: string; member?: string }
@@ -150,9 +156,11 @@ export interface SearchReply { results: SearchResult[]; query?: string; partial?
 export interface DiscoverItem {
   category: string; label: string; owner: string; member: string; kind: string; type: string; action: boolean; score: number;
   ref?: Record<string, Json>; value?: Json; live: boolean; classId?: string; offset?: string; argType?: string;
+  usable?: boolean; reason?: string; target?: string; params?: DiscoverParam[];
 }
+export interface DiscoverParam { name: string; type: string; kind: "number" | "bool" | "string" | "enum"; choices?: { name: string; value: Json }[] }
 export interface DiscoverCategory { id: string; label: string; hint: string; items: DiscoverItem[] }
-export interface DiscoverReply { categories: DiscoverCategory[]; scanned: number; engine?: string; partial?: boolean; note?: string }
+export interface DiscoverReply { categories: DiscoverCategory[]; unusable?: DiscoverItem[]; scanned: number; engine?: string; partial?: boolean; note?: string }
 
 export type ScanType = "int8" | "int16" | "int32" | "int64" | "float" | "double";
 export type ScanMode = "exact" | "changed" | "unchanged" | "increased" | "decreased";

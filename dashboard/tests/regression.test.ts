@@ -215,3 +215,134 @@ test("requests after a dropped socket fail at once and are never sent later", as
     Reflect.deleteProperty(globalThis, "window");
   }
 });
+
+// ---- step 1: Discover, game history, call arguments and menu layout ----
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { inspectorParams, parseArgs } from "../src/tabs/CallDialog";
+import { Unusable } from "../src/tabs/Discover";
+import { HistoryNote } from "../src/tabs/Home";
+import { newTabName, resolve } from "../src/tabs/MenuBuilder";
+import type { DiscoverItem, DiscoverReply, FeatureView, GameHistory, GameInfo } from "../src/protocol";
+
+const reasons = [
+  "No live object. Load into the world and press Look again.",
+  "Read-only.",
+  "Needs a value Seer cannot supply: Vector3.",
+  "Seer has not found how to call functions in this game.",
+];
+
+function mock(options?: { history?: GameHistory["state"]; mainMenu?: boolean }) {
+  const backend = new MockBackend(() => {}, options);
+  const call = <T>(op: string, args: object = {}) => {
+    const reply = backend.handle({ id: 1, op, args });
+    assert.ok(reply.ok, `${op}: ${reply.error}`);
+    return reply.result as T;
+  };
+  return { call, stop: () => backend.stop() };
+}
+
+test("call boxes turn text into the values the function needs", () => {
+  const params = [
+    { name: "amount", type: "Int32", kind: "number" as const },
+    { name: "scale", type: "Single", kind: "number" as const },
+    { name: "silent", type: "Boolean", kind: "bool" as const },
+    { name: "who", type: "String", kind: "string" as const },
+    { name: "rarity", type: "Rarity", kind: "enum" as const, choices: [{ name: "Common", value: 0 }, { name: "Epic", value: 4 }] },
+  ];
+  assert.deepEqual(parseArgs(params, ["5", "2.5", "true", "42", "1"]), [5, 2.5, true, "42", 4]);
+  assert.deepEqual(parseArgs(params, ["5", "2", "", "", ""]), [5, 2, false, "", 0]);
+  assert.throws(() => parseArgs(params, ["abc", "1", "", "", ""]), /amount needs a whole number, like 5\. "abc"/);
+  assert.throws(() => parseArgs(params, ["1", "", "", "", ""]), /scale needs a number, like 5 or 2\.5\. .*empty/);
+  assert.throws(() => parseArgs(params, ["1.5", "1", "", "", ""]), /amount needs a whole number/);
+});
+
+test("the Explorer's parameter strings become call boxes", () => {
+  assert.deepEqual(inspectorParams(["Int32 amount", "Boolean silent", "Vector3 at", "FloatProperty rate"]), [
+    { name: "amount", type: "Int32", kind: "number" },
+    { name: "silent", type: "Boolean", kind: "bool" },
+    { name: "at", type: "Vector3", kind: "string" },
+    { name: "rate", type: "FloatProperty", kind: "number" },
+  ]);
+  assert.deepEqual(inspectorParams(1), [{ name: "value 1", type: "", kind: "string" }]);
+});
+
+test("a new menu tab gets a name no other tab has", () => {
+  assert.equal(newTabName(["Tab 1"]), "Tab 2");
+  assert.equal(newTabName(["Main", "Tab 3"]), "Tab 4");
+});
+
+test("the menu preview lists ungrouped features first and each group once", () => {
+  const f = (id: string, group: string) => ({ id, name: id, group }) as FeatureView;
+  const items = resolve([{ type: "all-features" }], [f("a", "Player"), f("b", ""), f("c", "World"), f("d", "Player")]);
+  assert.deepEqual(items.map((i) => i.text), ["b", "Player", "a", "d", "World", "c"]);
+});
+
+test("unusable rows sit in a closed group that names each reason", () => {
+  const items = reasons.map((reason, i) => ({ label: `row ${i}`, owner: "Boss", member: `m${i}`, reason, target: "Boss", usable: false }) as DiscoverItem);
+  const html = renderToStaticMarkup(createElement(Unusable, { items }));
+  assert.match(html, /<details(?![^>]* open)[^>]*><summary>Not usable right now \(4\)<\/summary>/);
+  for (const r of reasons) assert.ok(html.includes(r), r);
+  assert.equal(renderToStaticMarkup(createElement(Unusable, { items: [] })), "");
+});
+
+test("Start here says what Seer remembers about the game", () => {
+  const history: GameHistory = { state: "new", firstSeen: "2026-12-24T12:00:00Z", lastSeen: "2026-12-24T12:00:00Z", launches: 6, changes: [] };
+  const note = (over: Partial<GameHistory>) => renderToStaticMarkup(createElement(HistoryNote, {
+    history: { ...history, ...over }, game: "Valheim", engine: "Unity (Mono)", offsets: { total: 14, moved: 2, broken: 1 }, onOffsets() {}, onForget() {},
+  })).replace(/<[^>]+>/g, "");
+  assert.match(note({ state: "waiting" }), /Checking whether Seer has seen this game before\.\.\./);
+  assert.match(note({}), /New game\. Seer will remember it from now on\./);
+  const same = note({ state: "same" });
+  assert.match(same, /Seer has seen this game before\. Valheim, Unity \(Mono\), first seen December 24, 2026, 6 launches\./);
+  assert.match(same, /Nothing changed since last time\./);
+  const changed = note({ state: "changed", changes: [
+    { what: "version", label: "Version", from: "0.220.5", to: "0.221.1" },
+    { what: "file", label: "assembly_valheim.dll", from: "", to: "" },
+  ] });
+  assert.match(changed, /The game was updated since last time\./);
+  assert.match(changed, /Version 0\.220\.5 to 0\.221\.1\./);
+  assert.match(changed, /Game code changed: assembly_valheim\.dll\./);
+  const many = note({ state: "changed", changes: Array.from({ length: 120 }, (_, i) => ({ what: "file" as const, label: `m${i}.dll`, from: "a", to: "b" })) });
+  assert.match(many, /Game code changed: m0\.dll, m1\.dll, m2\.dll, m3\.dll, m4\.dll and 115 more\./);
+  assert.match(changed, /2 of 14 saved offsets moved and were repaired\. 1 needs a look\./);
+});
+
+test("the mock game sends Discover rows and every history state", () => {
+  const game = mock();
+  const reply = game.call<DiscoverReply>("discover", { engine: "unity" });
+  const usable = reply.categories.flatMap((c) => c.items);
+  assert.ok(usable.every((i) => i.usable === true && i.reason === "" && i.target && Array.isArray(i.params)));
+  assert.deepEqual([...new Set(usable.flatMap((i) => i.params!.map((p) => p.kind)))].sort(), ["bool", "enum", "number", "string"]);
+  assert.deepEqual([...new Set(reply.unusable!.map((i) => i.reason))].sort(), [...reasons].sort());
+  const give = usable.find((i) => i.member === "AddGold")!;
+  assert.equal(typeof game.call<{ result: unknown }>("ref.call", { ref: { engine: "unity", ...give.ref }, args: [5] }).result, "number");
+  game.stop();
+
+  const menu = mock({ mainMenu: true });
+  const empty = menu.call<DiscoverReply>("discover", { engine: "unity" });
+  assert.equal(empty.categories.flatMap((c) => c.items).length, 0);
+  assert.ok(empty.unusable!.length > 0);
+  menu.stop();
+
+  for (const state of ["waiting", "new", "same", "changed"] as const) {
+    const g = mock({ history: state });
+    const h = g.call<GameInfo>("game.info").history!;
+    assert.equal(h.state, state);
+    assert.equal(h.changes.length > 0, state === "changed");
+    assert.deepEqual(g.call("game.forget"), { ok: true });
+    assert.equal(g.call<GameInfo>("game.info").history!.state, "new");
+    g.stop();
+  }
+});
+
+test("a mock clamp slider moves the lower limit and stops at the upper one", () => {
+  const game = mock();
+  const def = game.call<{ id: string }>("features.add", { feature: { kind: "clamp", name: "Keep health", value: 80, clamp_min: 10, clamp_max: 90, target: {} } });
+  const view = () => game.call<{ features: FeatureView[]; defs: { id: string; clamp_min?: number }[] }>("features.list");
+  assert.equal(view().features.find((f) => f.id === def.id)!.value, 10);
+  game.call("features.value", { id: def.id, value: 200 });
+  assert.equal(view().features.find((f) => f.id === def.id)!.value, 90);
+  assert.equal(view().defs.find((f) => f.id === def.id)!.clamp_min, 90);
+  game.stop();
+});

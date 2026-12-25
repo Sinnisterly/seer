@@ -108,7 +108,9 @@ export function PatchDiff() {
   const [file, setFile] = useState<{ exists: boolean; path: string; doc: Doc | null } | null>(null);
   const [live, setLive] = useState<Target[]>([]);
   const [liveDoc, setLiveDoc] = useState<Doc | null>(null);
-  const [upload, setUpload] = useState<{ name: string; doc: Doc } | null>(null);
+  type Upload = { name: string; doc: Doc } | null;
+  const [leftUp, setLeftUp] = useState<Upload>(null);
+  const [rightUp, setRightUp] = useState<Upload>(null);
   const [onlyChanges, setOnlyChanges] = useState(true);
 
   const load = () => {
@@ -119,8 +121,8 @@ export function PatchDiff() {
   useLoad(load, [t]);
   useEvent("targets", load);
 
-  const rows = (s: Source): Map<string, Row> => (s === "file" ? rowsFromDoc(file?.doc) : s === "live" ? rowsFromLive(live) : rowsFromDoc(upload?.doc));
-  const all = useMemo(() => diff(rows(left), rows(right)), [left, right, file, live, upload]); // eslint-disable-line react-hooks/exhaustive-deps
+  const rows = (s: Source, upload: Upload): Map<string, Row> => (s === "file" ? rowsFromDoc(file?.doc) : s === "live" ? rowsFromLive(live) : rowsFromDoc(upload?.doc));
+  const all = useMemo(() => diff(rows(left, leftUp), rows(right, rightUp)), [left, right, file, live, leftUp, rightUp]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = onlyChanges ? all.filter((r) => r.change !== "same") : all;
   const count = (c: Change) => all.filter((r) => r.change === c).length;
 
@@ -133,9 +135,9 @@ export function PatchDiff() {
         </div>
       </div>
       <div className="row wrap" style={{ gap: 12, alignItems: "stretch", marginBottom: 14 }}>
-        <SourcePick label="Before" value={left} onChange={setLeft} upload={upload} onUpload={(name, doc) => { setUpload({ name, doc }); }} />
+        <SourcePick label="Before" value={left} onChange={setLeft} upload={leftUp} onUpload={(name, doc) => setLeftUp({ name, doc })} />
         <div style={{ alignSelf: "center" }} className="faint"><Icon name="chevron" size={22} /></div>
-        <SourcePick label="After" value={right} onChange={setRight} upload={upload} onUpload={(name, doc) => { setUpload({ name, doc }); }} />
+        <SourcePick label="After" value={right} onChange={setRight} upload={rightUp} onUpload={(name, doc) => setRightUp({ name, doc })} />
       </div>
       {file && !file.exists && (left === "file" || right === "file") && (
         <div className="banner" style={{ margin: "0 0 14px" }}><Icon name="info" size={15} />No mod_offsets.json on disk yet. The built-in defaults are in use. Press Save to write one.</div>

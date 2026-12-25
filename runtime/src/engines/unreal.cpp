@@ -22,6 +22,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -210,6 +211,7 @@ public:
         need_ready();
         uintptr_t o = obj_from_id(a.value("id", ""));
         if (!o) throw std::runtime_error("pick an object");
+        if (!registered_object(o)) throw std::runtime_error("this object is gone");
         uintptr_t c = class_of(o);
         if (partial_lists()) build_index();
         json info = json::array();
@@ -239,6 +241,7 @@ public:
         std::lock_guard lock(m_mutex);
         need_ready();
         uintptr_t o = obj_from_id(a.value("id", ""));
+        if (o && !registered_object(o)) throw std::runtime_error("this object is gone");
         auto p = find_prop(class_of(o), a.value("member", ""));
         if (!o || !p) throw std::runtime_error("no such property");
         if (!write_prop(o, *p, a.value("value", json()))) throw std::runtime_error(p->type + " can not be edited here");
@@ -267,6 +270,10 @@ public:
             need_ready();
             const int64_t index = call_index();
             if (index < 0) throw std::runtime_error("Seer could not find ProcessEvent in this game. Set unreal.offsets.UObject.ProcessEvent (vtable index) in mod_offsets.json.");
+            const bool ue3 = m_l.name == "ue3";
+            // Without the flags the parameters are unknown, and a UE3 call would be a guess.
+            if (ue3 && m_l.property_flags < 0)
+                throw std::runtime_error("Seer could not read how this game stores function parameters, so it can not call functions here.");
             uintptr_t o = find();
             if (!registered_object(o)) throw std::runtime_error("this object is gone");
             uintptr_t f = 0;
@@ -305,8 +312,16 @@ public:
             uintptr_t pe = ptr_at(vt + index * P);
             if (!pe) throw std::runtime_error("ProcessEvent not found at that vtable index");
             lock.unlock();
-            using Fn = void(__fastcall*)(uintptr_t, uintptr_t, void*);
-            auto r = guarded([&] { reinterpret_cast<Fn>(pe)(o, f, params.data()); });
+            auto r = guarded([&] {
+#ifdef _WIN64
+                reinterpret_cast<void(*)(uintptr_t, uintptr_t, void*)>(pe)(o, f, params.data());
+#else
+                // ProcessEvent is thiscall: the object in ECX, the rest on the stack for it to clean.
+                // __fastcall does the same when EDX is a spare. UE3 also takes a Result pointer.
+                if (ue3) reinterpret_cast<void(__fastcall*)(uintptr_t, void*, uintptr_t, void*, void*)>(pe)(o, nullptr, f, params.data(), nullptr);
+                else reinterpret_cast<void(__fastcall*)(uintptr_t, void*, uintptr_t, void*)>(pe)(o, nullptr, f, params.data());
+#endif
+            });
             if (!r.ok) throw std::runtime_error("the call crashed: " + exception_name(r.code));
             lock.lock();
             if (returned) result = get_param(uintptr_t(params.data()), *returned);
@@ -404,6 +419,8 @@ public:
         const auto inventory = all_objects();
         std::unordered_set<uintptr_t> live(inventory.begin(), inventory.end());
         std::unordered_map<uintptr_t, std::string> types;
+        std::vector<uintptr_t> enum_types;
+        std::unordered_map<std::string, int32_t> enum_sizes;  // from the properties that hold them
         std::unordered_set<std::string> identifiers{ "FString", "FText", "FName", "FBool", "FDelegate", "FMulticastDelegate", "Unresolved", "Field" };
         std::string declarations = preamble;
         const auto payload = property_payload(inventory, live);
@@ -411,13 +428,13 @@ public:
             const auto kind = name_of(class_of(o));
             const bool record = kind == "ScriptStruct" || kind == "UserDefinedStruct";
             const bool enumeration = kind == "Enum" || kind == "UserDefinedEnum";
-            if (record || enumeration || kind == "Class" || kind == "BlueprintGeneratedClass") {
+            if (record || enumeration || is_class(o)) {
                 auto id = unique(identifiers, (enumeration ? std::string("E") : prefix(o, record)) + identifier(name_of(o)));
                 types[o] = id;
-                declarations += "struct " + id + ";\n";
+                if (enumeration) enum_types.push_back(o);  // defined once the field sizes are known
+                else declarations += "struct " + id + ";\n";
             }
         }
-        declarations += "}\n";
         auto child = [&](uintptr_t p, unsigned index) -> std::pair<uintptr_t, std::string> {
             auto q = ptr_at(p + element_at(p, payload) + P * index);
             if (!q || q == p) return {};
@@ -469,9 +486,9 @@ public:
                 enums += path_of(o) + "\n";
                 for (auto& [n, v] : enum_values(o)) enums += std::format("    {} = {}\n", n, v);
             }
-            bool is_class = cname == "Class" || cname == "BlueprintGeneratedClass";
+            const bool a_class = is_class(o);
             bool is_struct = cname == "ScriptStruct" || cname == "UserDefinedStruct";
-            if (!is_class && !is_struct) continue;
+            if (!a_class && !is_struct) continue;
             uintptr_t pkg = o;
             for (int i = 0; i < 16 && outer_of(pkg); i++) pkg = outer_of(pkg);
             std::string pname = name_of(pkg);
@@ -486,7 +503,7 @@ public:
                 for (char& c : s) if (c == '\\' || static_cast<unsigned char>(c) < 32) c = ' ';
                 return s;
             };
-            std::string line = std::format("// {} {}\nstruct {} {{\n", is_class ? "Class" : "Struct", comment(path_of(o)), id);
+            std::string line = std::format("// {} {}\nstruct {} {{\n", a_class ? "Class" : "Struct", comment(path_of(o)), id);
             std::unordered_set<std::string> fields_used;
             if (types.contains(sup)) line += "    using Base = " + types.at(sup) + ";\n";
             if (size > 0 && size <= 16 * 1024 * 1024)
@@ -503,6 +520,7 @@ public:
                 gap(p.offset);
                 int32_t bytes = p.size * p.dim; // bounded by fits_declaration
                 auto type = resolved(p);
+                if (type.starts_with('E')) enum_sizes.try_emplace(type, p.size);
                 if (type.starts_with("T")) {
                     ++containers;
                     if (type.find("Unresolved") != std::string::npos) {
@@ -517,8 +535,7 @@ public:
                     }
                 }
                 auto field = unique(fields_used, "field_" + identifier(p.name));
-                unsigned mask = p.type == "BoolProperty" && m_l.bool_bytes >= 0 && m_l.name != "ue3" &&
-                                p.byte_offset < p.size ? p.byte_mask : 0;
+                unsigned mask = p.type == "BoolProperty" && m_l.bool_bytes >= 0 && p.byte_offset < p.size ? p.byte_mask : 0;
                 line += std::format("    using {} = Field<{}, 0x{:X}, {}, {}, {}, {}>; // {} {}",
                                     field, type, p.offset, p.size, p.dim, mask, mask ? p.byte_offset : 0, comment(p.type), comment(p.name));
                 if (p.type == "BoolProperty" && p.byte_mask && p.byte_mask != 0xFF && p.byte_offset < p.size)
@@ -562,6 +579,8 @@ public:
             packages[pname] += line;
             n_cls++;
         }
+        for (auto e : enum_types) declarations += enum_declaration(types.at(e), enum_values(e), enum_sizes);
+        declarations += "}\n";
         json files = json::array();
         auto put = [&](const fs::path& p, const std::string& text) {
             if (!files::write_atomic(p, text)) throw std::runtime_error("Could not write Unreal dump file " + util::narrow(p.filename().wstring()));
@@ -586,6 +605,28 @@ public:
                  { "notes", { std::format("{} objects, {} classes and structs in {} packages ({} layout)", n_obj, n_cls, packages.size(), m_l.name), std::format("{} container fields, {} incomplete", containers, partial) } } };
     }
 
+    // As wide as the fields that hold it, or as its values need when nothing does.
+    static std::string enum_declaration(const std::string& id, const std::vector<std::pair<std::string, int64_t>>& values,
+                                        const std::unordered_map<std::string, int32_t>& sizes)
+    {
+        int64_t low = 0, high = 0;
+        for (auto& [_, v] : values) low = std::min(low, v), high = std::max(high, v);
+        const auto used = sizes.find(id);
+        const int bytes = used != sizes.end() ? used->second : low < INT32_MIN || high > INT32_MAX ? 8 : low < 0 || high > 255 ? 4 : 1;
+        const int bits = bytes == 2 || bytes == 4 || bytes == 8 ? bytes * 8 : 8;
+        std::string out = std::format("enum class {} : std::{}int{}_t {{\n", id, low < 0 ? "" : "u", bits);
+        std::unordered_set<std::string> taken;
+        for (auto& [full, v] : values) {
+            // The engine's own MAX entry can be one past what the field holds.
+            if (bits < 64 && (low < 0 ? v >= (int64_t(1) << (bits - 1)) : v >= (int64_t(1) << bits))) continue;
+            const auto at = full.rfind("::");
+            auto name = unreal_sdk::identifier(at == std::string::npos ? full : full.substr(at + 2));
+            if (!(name[0] >= 'A' && name[0] <= 'Z')) name = "_" + name;  // never a keyword
+            out += std::format("    {} = {},\n", unreal_sdk::unique(taken, name), v);
+        }
+        return out + "};\n";
+    }
+
     std::vector<Prop> own_props(uintptr_t cls)
     {
         // Walk just this declaration. Subtracting base counts loses fields
@@ -608,14 +649,7 @@ public:
         auto result = discover_classes();
         if (!validated_properties) return result;
         json items = json::array();
-        std::unordered_set<std::string> roots;
-        for (auto o : all_objects()) {
-            auto cls = class_of(o);
-            auto name = name_of(cls);
-            if (!name.ends_with("ViewportClient") && !name.ends_with("Engine")) continue;
-            const bool viewport = engine_class(cls, "GameViewportClient");
-            if (!viewport && !engine_class(cls, "GameEngine")) continue;
-            if (name_of(o).starts_with("Default__") || is_template(o) || !registered_object(o) || !roots.insert(name).second) continue;
+        for (const auto& [cls, name, viewport] : player_roots()) {
             // Follow the engine's player list so a menu camera or an NPC cannot win a class search.
             const std::string prefix = viewport ? "GameInstance.LocalPlayers[0].PlayerController." : "GamePlayers[0].Actor.";
             for (auto leaf : { "PlayerCameraManager.CameraCache.POV.FOV", "DesiredFOV", "CustomTimeDilation",
@@ -628,6 +662,7 @@ public:
                 if (!owner || !prop || !editable(*prop) || !read_prop(owner, *prop).is_number()) continue;
                 items.push_back({{"category","localPlayer"},{"owner",name},{"member",path},{"label",leaf},
                                  {"kind","field"},{"type",prop->type},{"action",false},{"score",100},
+                                 {"usable",true},{"reason",""},{"params",json::array()},{"target",name_of(owner)},
                                  {"classId",obj_id(cls)},{"live",true},{"ref",ref}});
             }
             // Search reflected player-owned fields too. Use the same resolver as saved features.
@@ -665,10 +700,10 @@ public:
                     if (owner != target || !field || field->addr != member.addr || !editable(*field) || !read_prop(owner, *field).is_number()) continue;
                     items.push_back({{"category","localPlayer"},{"owner",name},{"member",path},{"label",member.name},
                                      {"kind","field"},{"type",field->type},{"action",false},{"score",90},
+                                     {"usable",true},{"reason",""},{"params",json::array()},{"target",name_of(owner)},
                                      {"classId",obj_id(cls)},{"live",true},{"ref",ref}});
                 }
             }
-            if (roots.size() >= 4) break;
         }
         if (!items.empty()) {
             auto& categories = result["categories"];
@@ -677,6 +712,49 @@ public:
             result["note"] = "Local player values were checked in the running game. Other suggestions are based on names.";
         }
         return result;
+    }
+
+    struct Root
+    {
+        uintptr_t cls;
+        std::string name;
+        bool viewport;
+    };
+
+    // The engine and viewport objects the player list hangs from, one per class.
+    std::vector<Root> player_roots()
+    {
+        std::vector<Root> out;
+        std::unordered_set<std::string> seen;
+        for (auto o : all_objects()) {
+            auto cls = class_of(o);
+            auto name = name_of(cls);
+            if (!name.ends_with("ViewportClient") && !name.ends_with("Engine")) continue;
+            const bool viewport = engine_class(cls, "GameViewportClient");
+            if (!viewport && !engine_class(cls, "GameEngine")) continue;
+            if (name_of(o).starts_with("Default__") || is_template(o) || !registered_object(o) || !seen.insert(name).second) continue;
+            out.push_back({ cls, name, viewport });
+            if (out.size() >= 4) break;
+        }
+        return out;
+    }
+
+    // The first local player's own objects. They win when several objects share a class.
+    std::vector<uintptr_t> local_objects()
+    {
+        std::vector<uintptr_t> out;
+        if (!validated_properties || finding_local) return out;
+        finding_local = true;  // resolve_ref looks up the root through find_object
+        for (const auto& root : player_roots()) {
+            const std::string controller = root.viewport ? "GameInstance.LocalPlayers[0].PlayerController" : "GamePlayers[0].Actor";
+            for (auto* branch : { "", ".Pawn", ".PlayerState", ".Pawn.CharacterMovement", ".PlayerCameraManager", ".CheatManager" }) {
+                auto [parent, edge] = resolve_ref({ { "class", root.name }, { "property", controller + branch } });
+                if (!parent || !edge || edge->type != "ObjectProperty" || edge->size != P) continue;
+                if (auto o = ptr_at(parent + edge->offset); registered_object(o)) out.push_back(o);
+            }
+        }
+        finding_local = false;
+        return out;
     }
 
     // Discover's candidates: what the game's own classes declare, Blueprints included.
@@ -689,12 +767,14 @@ public:
         // The object find_object returns for each class name, so a row's ref leads back to it.
         std::unordered_map<std::string, uintptr_t> first;
         std::unordered_set<uintptr_t> counted;
+        std::unordered_map<uintptr_t, uintptr_t> defaults;  // static functions can run on these
         for (auto o : all_objects()) {
             if (is_class(o)) {
                 classes.push_back(o);
                 continue;
             }
             const auto cls = class_of(o);
+            if (cls && name_of(o).starts_with("Default__")) defaults.emplace(cls, o);
             if (!cls || counted.contains(cls) || name_of(o).starts_with("Default__") || is_template(o)) continue;
             counted.insert(cls);
             if (first.emplace(name_of(cls), o).second) instance_classes.push_back(cls);
@@ -702,6 +782,13 @@ public:
         // For each class, a live object of it or of a subclass. A player's wins.
         std::unordered_map<uintptr_t, uintptr_t> live;
         std::unordered_set<uintptr_t> players;
+        for (auto o : local_objects()) {
+            const auto cls = class_of(o);
+            first[name_of(cls)] = o;
+            Walk bases;
+            for (auto s = cls; bases.visit(s); s = super_of(s))
+                if (players.insert(s).second) live[s] = o;
+        }
         for (auto cls : instance_classes) {
             const auto name = name_of(cls);
             const auto lower = util::lower(name);
@@ -765,27 +852,39 @@ public:
             int bonus = (object ? 30 : 0) + (only ? 40 : 0) + (pawn ? 20 : 0), looks = 0;
             for (auto* w : { "camera", "anim", "hud", "umg", "widget", "effect", "voice", "sound", "matinee", "debug" })
                 if (lower.find(w) != std::string::npos) looks = -30;
-            json extra = object ? json{ { "instance", obj_id(object) } } : json();
             const auto id = obj_id(c);
             for (auto& p : props_of(c, true)) {
                 if (only && !only->contains(p.name)) continue;
                 if (p.type != "BoolProperty" && (prim(p.type).empty() || prim(p.type) == "ptr")) continue;
-                list.push_back({ name, id, { { "name", p.name }, { "type", p.type }, { "offset", util::hex(p.offset) } }, false, extra, bonus + looks });
+                const char* why = !editable(p) ? self::reason::read_only : !object ? self::reason::no_object : "";
+                json how = { { "usable", !*why }, { "reason", why }, { "params", json::array() }, { "target", object ? name_of(object) : "" } };
+                if (!*why) how["instance"] = obj_id(object);
+                list.push_back({ name, id, { { "name", p.name }, { "type", p.type }, { "offset", util::hex(p.offset) } }, false, how, bonus + looks });
             }
             for (auto f : funcs_of(c, true)) {
                 const auto function = name_of(f);
                 if ((only && !only->contains(function)) || engine_callback(function)) continue;
-                json how = extra, member = { { "name", function } };
+                const bool is_static = function_flags(f) & 0x2000;
+                const auto fallback = defaults.find(c);
+                const uintptr_t target = object || !is_static || fallback == defaults.end() ? object : fallback->second;
+                json member = { { "name", function } }, params = json::array();
+                std::string why = call_index() < 0 ? self::reason::no_call : "", arg;
                 if (validated_properties && m_l.property_flags >= 0) {
-                    // A button can only pass nothing or one bool.
-                    std::vector<std::string> needs;
-                    for (auto& p : params_of(f))
-                        if (p.flags & 0x400) member["type"] = param_type(p);
-                        else needs.push_back(p.type);
-                    if (needs.size() > 1 || (needs.size() == 1 && needs[0] != "BoolProperty")) continue;
-                    if (!how.is_null()) how["argType"] = needs.empty() ? "" : "bool";
-                }
-                list.push_back({ name, id, member, true, how, bonus, cheats });
+                    for (auto& p : params_of(f)) {
+                        if (p.flags & 0x400) { member["type"] = param_type(p); continue; }
+                        json input = input_of(p);
+                        if (input.is_null() && why.empty()) why = self::reason::needs(param_type(p));
+                        if (!input.is_null()) params.push_back(std::move(input));
+                    }
+                    if (params.size() > 6 && why.empty()) why = self::reason::needs("more than six values");
+                    if (params.size() == 1 && params[0]["kind"] == "bool") arg = "bool";
+                } else if (why.empty()) why = self::reason::needs("unknown parameters");
+                if (why.empty() && !target) why = self::reason::no_object;
+                member["params"] = params;
+                json how = { { "usable", why.empty() }, { "reason", why }, { "params", params }, { "argType", arg },
+                             { "target", is_static ? "static" : object ? name_of(object) : "" } };
+                if (why.empty()) how["instance"] = obj_id(target);
+                list.push_back({ name, id, member, true, how, bonus - (params.empty() ? 0 : 5), cheats });
             }
         }
         json result = self::discover_rank(list, scanned);
@@ -799,20 +898,47 @@ public:
                 row.erase("instance");
                 const auto cls = name_of(class_of(object)), member = row.value("member", "");
                 const bool method = row.value("action", false);
-                if (method && !row.contains("argType")) continue;
-                m_ref_cache[cls + "|"] = object;
+                // A default object is only for static calls, never for reading values later.
+                if (!name_of(object).starts_with("Default__")) m_ref_cache[cls + "|"] = object;
                 json ref = { { "class", cls }, { method ? "function" : "property", member } };
                 if (!method) {
                     auto [owner, prop] = resolve_ref(ref);
-                    if (owner != object || !prop || !editable(*prop)) continue;
-                    const auto value = read_prop(owner, *prop);
-                    if (!value.is_number() && !value.is_boolean()) continue;
+                    const auto value = owner == object && prop && editable(*prop) ? read_prop(owner, *prop) : json();
+                    if (!value.is_number() && !value.is_boolean()) {
+                        row["usable"] = false, row["reason"] = self::reason::read_only;
+                        continue;
+                    }
                     row["value"] = value;
                 }
                 row["ref"] = ref;
                 row["live"] = true;
             }
         return result;
+    }
+
+    // How the dashboard asks for one parameter, or null when Seer cannot supply it.
+    json input_of(const Prop& p)
+    {
+        if (p.dim != 1) return nullptr;
+        json out = { { "name", p.name }, { "type", param_type(p) } };
+        const auto t = prim(p.type);
+        if (p.type == "BoolProperty" && (m_l.name != "ue3" || m_l.bool_bytes >= 0)) out["kind"] = "bool";
+        else if (p.type == "StrProperty" || p.type == "NameProperty") out["kind"] = "string";
+        else if (!t.empty() && t != "ptr" && p.type != "WeakObjectProperty") {
+            out["kind"] = "number";
+            if (p.type != "EnumProperty" && p.type != "ByteProperty") return out;
+            // EnumProperty keeps its UEnum after the underlying property, ByteProperty in that place.
+            const auto e = ptr_at(p.addr + m_l.obj_class + (p.type == "EnumProperty" ? P : 0));
+            if (!e || !registered_object(e) || !name_of(class_of(e)).ends_with("Enum")) return out;
+            json choices = json::array();
+            for (auto& [full, value] : enum_values(e)) {
+                const auto at = full.rfind("::");
+                const auto name = at == std::string::npos ? full : full.substr(at + 2);
+                if (!name.ends_with("MAX")) choices.push_back({ { "name", name }, { "value", value } });
+            }
+            if (!choices.empty()) out["kind"] = "enum", out["choices"] = choices, out["type"] = name_of(e);
+        } else return nullptr;
+        return out;
     }
 
     static bool matches(const std::string& name, std::initializer_list<const char*> words)
@@ -870,6 +996,7 @@ private:
     int64_t m_process_event = -1;  // from mod_offsets.json, or -1
     int64_t call_index() const { return m_process_event >= 0 ? m_process_event : m_l.process_event; }
     bool validated_properties = false, adaptive_properties = false;
+    bool finding_local = false;
     uint64_t last_validation = 0;
 
     void retry_properties()
@@ -1239,6 +1366,60 @@ private:
 
     bool select_properties(bool adaptive)
     {
+        if (!validate_properties(adaptive)) return false;
+        if (m_l.name == "ue3") measure_ue3();
+        return true;
+    }
+
+    // UE3 keeps an on/off value as one bit of a DWORD, with the mask after the property's common
+    // fields, and the parameter flags between the sizes and the offset. Builds move both, so they
+    // are read from the running game. Exactly one place must fit, or the value stays unknown.
+    void measure_ue3()
+    {
+        std::vector<uintptr_t> bools, returns, inputs, members;
+        for (auto o : all_objects()) {
+            const auto kind = name_of(class_of(o));
+            if (!kind.ends_with("Property")) continue;
+            if (kind == "BoolProperty") bools.push_back(o);
+            if (name_of(class_of(outer_of(o))) != "Function") members.push_back(o);
+            else if (name_of(o) == "ReturnValue") returns.push_back(o);
+            else inputs.push_back(o);
+        }
+        auto only_place = [](int64_t from, int64_t to, auto&& fits) {
+            int64_t found = -1;
+            for (int64_t at = from; at <= to; at += 4)
+                if (fits(at)) {
+                    if (found >= 0) return int64_t(-1);
+                    found = at;
+                }
+            return found;
+        };
+        if (m_l.bool_bytes < 0)
+            m_l.bool_bytes = only_place((m_l.offset + 4 + 3) & ~int64_t(3), m_l.offset + 0x80, [&](int64_t at) {
+                std::map<std::pair<uintptr_t, int32_t>, uint32_t> words;  // bits taken at one offset of one owner
+                bool shared = false;
+                for (auto p : bools) {
+                    const auto mask = val_at<uint32_t>(p + at);
+                    auto& taken = words[{ outer_of(p), val_at<int32_t>(p + m_l.offset) }];
+                    if (!std::has_single_bit(mask) || (taken & mask)) return false;
+                    shared = shared || taken;
+                    taken |= mask;
+                }
+                return shared;  // without two values in one DWORD, any field holding 1 would fit
+            });
+        if (m_l.property_flags < 0 && returns.size() >= 4)
+            m_l.property_flags = only_place(m_l.elem_size + 4, m_l.offset - 8, [&](int64_t at) {
+                auto flags = [&](uintptr_t p) { return val_at<uint32_t>(p + at); };
+                return std::all_of(returns.begin(), returns.end(), [&](auto p) { return (flags(p) & 0x480) == 0x480; }) &&
+                       std::none_of(inputs.begin(), inputs.end(), [&](auto p) { return flags(p) & 0x400; }) &&
+                       std::none_of(members.begin(), members.end(), [&](auto p) { return flags(p) & 0x80; });
+            });
+        log::info("Unreal", "UE3 on/off mask {}, parameter flags {}", m_l.bool_bytes < 0 ? "not found" : util::hex(m_l.bool_bytes),
+                  m_l.property_flags < 0 ? "not found" : util::hex(m_l.property_flags));
+    }
+
+    bool validate_properties(bool adaptive)
+    {
         if (adaptive && m_fit) {
             const auto objects = all_objects();
             const auto missing = measure(m_l, objects, [&](int32_t i) { return name_text(i); });
@@ -1378,7 +1559,13 @@ private:
         p.offset = val_at<int32_t>(p.addr + m_l.offset);
         p.size = val_at<int32_t>(p.addr + m_l.elem_size);
         p.dim = val_at<int32_t>(p.addr + m_l.array_dim, 1);
-        if (p.type == "BoolProperty" && m_l.name != "ue3" && m_l.bool_bytes >= 0) {
+        if (p.type == "BoolProperty" && m_l.name == "ue3") {
+            // The DWORD mask, as the byte and bit inside it.
+            const auto mask = m_l.bool_bytes >= 0 ? val_at<uint32_t>(p.addr + m_l.bool_bytes) : 0;
+            const int bit = std::has_single_bit(mask) ? std::countr_zero(mask) : -1;
+            p.byte_offset = bit < 0 ? 0 : uint8_t(bit / 8);
+            p.byte_mask = bit < 0 ? 0 : uint8_t(1 << bit % 8);
+        } else if (p.type == "BoolProperty" && m_l.bool_bytes >= 0) {
             p.byte_offset = val_at<uint8_t>(p.addr + m_l.bool_bytes + 1);
             p.byte_mask = val_at<uint8_t>(p.addr + m_l.bool_bytes + 3, 0xFF);
         }
@@ -1473,6 +1660,7 @@ private:
         auto fail = [&](const char* need) { throw std::runtime_error(p.name + " needs " + need); };
         const auto t = prim(p.type);
         if (p.type == "BoolProperty") {
+            if (!p.byte_mask) fail("a type Seer can not pass yet");
             const bool on = v.is_boolean() ? v.get<bool>() : text() == "true" || text() == "1";
             const auto b = val_at<uint8_t>(at + p.byte_offset);
             mem::write<uint8_t>(at + p.byte_offset, on ? b | p.byte_mask : b & ~p.byte_mask);
@@ -1585,7 +1773,7 @@ private:
     {
         if (!in_bounds(p) || p.offset < m_l.outer + static_cast<int64_t>(P)) return false;
         if (p.type == "BoolProperty")
-            return m_l.name != "ue3" && m_l.bool_bytes >= 0 && p.byte_offset < p.size && p.byte_mask != 0;
+            return m_l.bool_bytes >= 0 && p.byte_offset < p.size && p.byte_mask != 0;
         if (p.type == "EnumProperty" || p.type == "WeakObjectProperty") return false;
         auto t = prim(p.type);
         if (t == "uint8" || t == "int8") return p.size == 1;
@@ -1722,6 +1910,9 @@ private:
         std::string key = cname + "|" + oname;
         if (auto it = m_ref_cache.find(key); it != m_ref_cache.end() && registered_object(it->second) && engine_class(class_of(it->second), cname))
             if (auto n = name_of(it->second); !n.empty() && (oname.empty() || n == oname || unnumbered(n) == oname)) return it->second;
+        if (oname.empty())
+            for (auto x : local_objects())
+                if (engine_class(class_of(x), cname)) return m_ref_cache[key] = x;
         uintptr_t close = 0, fallback = 0;
         for (uintptr_t x : all_objects()) {
             if (!engine_class(class_of(x), cname)) continue;

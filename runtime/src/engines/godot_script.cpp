@@ -292,6 +292,15 @@ public:
         }, 8000);
     }
 
+    // Getters report a state and on_ methods answer signals. Calling them does nothing useful.
+    static bool callable(const std::string& name)
+    {
+        if (name.empty() || name[0] == '_' || name[0] == '@') return false;
+        for (auto* prefix : { "get_", "is_", "has_", "can_", "on_" })
+            if (name.rfind(prefix, 0) == 0) return false;
+        return true;
+    }
+
     json discover(const json&) override
     {
         return on_main([&] {
@@ -299,10 +308,18 @@ public:
             auto all = scripts();
             int budget = 4096;
             for (auto& [path, s] : all) {
-                if (!s.first) continue;
-                const json ref = node_ref(s.first);
                 const std::string cid = "gs:" + path;
-                std::function<void(const Var&, const std::string&, const std::string&, int)> look = [&](const Var& v, const std::string& at, const std::string& name, int depth) {
+                if (!s.first) {  // loaded, but no node uses it right now
+                    const json idle = { { "usable", false }, { "reason", self::reason::no_object }, { "params", json::array() }, { "target", "" } };
+                    for (auto& p : script_vars(s))
+                        if (simple(p.type)) list.push_back({ s.name, cid, { { "name", clean(p.name) }, { "type", godot::type_name(p.type) } }, false, idle });
+                    for (auto& m : methods(s.script.call("get_script_method_list")))
+                        if (callable(m["name"])) list.push_back({ s.name, cid, m, true, idle });
+                    continue;
+                }
+                const json ref = node_ref(s.first);
+                const std::string target = s.first.call("get_name").str();
+                std::function<void(const Var&, const std::string&, const std::string&, bool, int)> look = [&](const Var& v, const std::string& at, const std::string& name, bool read_only, int depth) {
                     if (--budget <= 0 || at.empty()) return;
                     int t = v.type();
                     if (simple(t)) {
@@ -311,29 +328,40 @@ public:
                         r["type"] = godot::type_name(t);
                         std::string label = s.name + "." + at;
                         list.push_back({ s.name, cid, { { "name", name }, { "type", godot::type_name(t) } }, false,
-                                         { { "label", label }, { "member", at }, { "ref", r }, { "value", godot::to_json(v) }, { "live", true } } });
+                                         { { "label", label }, { "member", at }, { "ref", r }, { "value", godot::to_json(v) }, { "live", true },
+                                           { "usable", !read_only }, { "reason", read_only ? self::reason::read_only : "" },
+                                           { "params", json::array() }, { "target", target } } });
                     } else if (depth > 0 && container(t) && !(t == godot::Object && (!v || is_node(v)))) {
-                        for (auto& [k, child] : children(v, 64, true)) look(child, join(at, k), k[0] == '#' ? name : k, depth - 1);
+                        for (auto& [k, child] : children(v, 64, true)) look(child, join(at, k), k[0] == '#' ? name : k, read_only, depth - 1);
                     }
                 };
-                for (auto& p : script_vars(s)) look(step(s.first, p.name), clean(p.name), p.name, 3);
+                for (auto& p : script_vars(s)) look(step(s.first, p.name), clean(p.name), p.name, (p.usage & kReadOnly) != 0, 3);
                 for (auto& m : methods(s.script.call("get_script_method_list"))) {
                     std::string name = m["name"];
-                    const auto& params = m["params"];
-                    bool flag = params.size() == 1 && params[0].get<std::string>().rfind("bool", 0) == 0;
-                    // Getters report a state and on_ methods answer signals. Calling them does nothing useful.
-                    bool callback = false;
-                    for (auto* prefix : { "get_", "is_", "has_", "can_", "on_" }) callback = callback || name.rfind(prefix, 0) == 0;
-                    if (name[0] == '_' || name[0] == '@' || callback || (!params.empty() && !flag)) continue;
+                    if (!callable(name)) continue;
+                    json params = json::array();
+                    std::string why;
+                    for (auto& entry : m["params"]) {  // "int64 amount"
+                        const std::string text = entry, type = text.substr(0, text.find(' '));
+                        const char* kind = type == "bool" ? "bool" : type == "int64" || type == "double" ? "number"
+                            : type == "String" || type == "StringName" ? "string" : nullptr;
+                        if (why.empty() && (!kind || params.size() >= 6)) why = self::reason::needs(type);
+                        params.push_back({ { "name", text.substr(type.size() + 1) }, { "type", type }, { "kind", kind ? kind : "" } });
+                    }
                     json r = ref;
                     r["method"] = name;
                     r["params"] = params.size();
-                    list.push_back({ s.name, cid, m, true, { { "ref", r }, { "live", true }, { "argType", flag ? "bool" : "" } } });
+                    const bool flag = params.size() == 1 && params[0]["kind"] == "bool";
+                    list.push_back({ s.name, cid, m, true, { { "ref", r }, { "live", true }, { "argType", flag ? "bool" : "" },
+                                     { "usable", why.empty() }, { "reason", why }, { "params", why.empty() ? params : json::array() }, { "target", target } },
+                                     params.empty() ? 0 : -5 });
                 }
             }
-            json r = self::discover_rank(list, (int)all.size());
-            r["note"] = "Found by name in the scripts of the running scene. Values are read from the live game.";
-            r["partial"] = budget <= 0;
+            // Keep more than are shown, so rows that are not usable still reach the list below.
+            json r = self::discover_rank(list, (int)all.size(), 50);
+            r["note"] = std::string("Found by name in the scripts of the running scene. Values are read from the live game.")
+                + (budget <= 0 ? " Some scripts were not checked, so this list may be incomplete." : "");
+            r["partial"] = false;  // these are not matches by name only
             return r;
         }, 8000);
     }
@@ -391,7 +419,7 @@ public:
             if (!n) throw std::runtime_error(ref.value("node", "The node") + " is not in the scene right now.");
             json list = args.is_array() ? args : json::array();
             // Saved without arguments but the method takes one bool: a toggle passes it.
-            for (int64_t i = (int64_t)list.size(); i < jnum(ref, "params", 0); i++) list.push_back(true);
+            if (list.empty() && jnum(ref, "params", 0) == 1) list.push_back(true);
             return run(n, ref.value("method", ""), list);
         }, 8000);
     }
@@ -793,6 +821,7 @@ private:
             return live.size() < 200;
         });
         for (auto& f : info["fields"]) vars.push_back(member(f["name"], f["type"], nullptr));
+        for (auto& m : info["methods"]) m["editable"] = false;  // a class has no object to call
         return { { "title", info["name"] }, { "type", "class" },
                  { "sections", json::array({ section("In the scene", live), section("Variables", vars), section("Methods", info["methods"]) }) } };
     }

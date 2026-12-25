@@ -39,6 +39,19 @@ if(NOT MSVC)
   target_link_options(loathe_test_fake_ga PRIVATE -static -static-libgcc -static-libstdc++)
   target_link_options(loathe_test_fake_unity PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
+# The same game from a GameAssembly that lacks an optional export.
+foreach(missing from_type from_name)
+  string(TOUPPER ${missing} define)
+  set(target loathe_test_fake_ga_no_${missing})
+  add_library(${target} SHARED ../il2cpp/fake_gameassembly.cpp)
+  set_target_properties(${target} PROPERTIES OUTPUT_NAME GameAssembly PREFIX ""
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/out/fake_il2cpp_no_${missing}
+    ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/out/fake_il2cpp_no_${missing})
+  target_compile_definitions(${target} PRIVATE FAKE_NO_CLASS_${define})
+  if(NOT MSVC)
+    target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++)
+  endif()
+endforeach()
 if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_GENERATOR_PLATFORM MATCHES "ARM")
   target_sources(loathe_test_host PRIVATE fixture_x64.asm)
   target_compile_definitions(loathe_test_host PRIVATE SEER_MASM_FIXTURE)
@@ -82,6 +95,10 @@ if(WIN32 AND NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD AND LOATHE_ANY_G
       add_test(NAME seer.render_thread COMMAND "${SEER_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/render.mjs"
         "$<TARGET_FILE:loathe_test_fake_unity>" "$<TARGET_FILE:loathe_test_fake_ga>" "$<TARGET_FILE:seer>")
       set_tests_properties(seer.render_thread PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+      add_test(NAME seer.il2cpp_discover COMMAND "${SEER_NODE}" "${PROJECT_SOURCE_DIR}/tests/il2cpp/discover.mjs"
+        "$<TARGET_FILE:loathe_test_fake_unity>" "$<TARGET_FILE:loathe_test_fake_ga>" "$<TARGET_FILE:seer>"
+        "$<TARGET_FILE:loathe_test_fake_ga_no_from_type>" "$<TARGET_FILE:loathe_test_fake_ga_no_from_name>")
+      set_tests_properties(seer.il2cpp_discover PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
     endif()
   endif()
 endif()
@@ -150,6 +167,15 @@ if(NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD)
   set_tests_properties(seer.consumer PROPERTIES TIMEOUT 600)
 endif()
 
+# A fake UE3 game. UE3's layout there is the 32-bit one.
+if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT CMAKE_CROSSCOMPILING)
+  add_executable(seer_ue3_test ../unreal/fake_ue3.cpp)
+  target_link_libraries(seer_ue3_test PRIVATE loathe_runtime)
+  target_include_directories(seer_ue3_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
+  add_test(NAME seer.unreal_ue3 COMMAND seer_ue3_test)
+  set_tests_properties(seer.unreal_ue3 PROPERTIES TIMEOUT 60)
+endif()
+
 # A fake Unreal game with the memory layouts of UE4.18 to 5.8, see tests/unreal.
 add_executable(loathe_test_fake_unreal ../unreal/fake_unreal.cpp)
 set_target_properties(loathe_test_fake_unreal PROPERTIES OUTPUT_NAME FakeUE-Win64-Shipping RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/out/fake_unreal)
@@ -186,4 +212,23 @@ target_link_libraries(seer_main_thread_test PRIVATE nlohmann_json::nlohmann_json
 if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
   add_test(NAME seer.main_thread COMMAND seer_main_thread_test)
   set_tests_properties(seer.main_thread PROPERTIES TIMEOUT 60)
+endif()
+
+add_executable(seer_tab_label_test tab_label.cpp)
+target_include_directories(seer_tab_label_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/overlay)
+target_compile_features(seer_tab_label_test PRIVATE cxx_std_20)
+add_test(NAME seer.tab_label COMMAND seer_tab_label_test)
+
+# Game records: what Seer remembers about a game between launches.
+if(MSVC AND NOT CMAKE_CROSSCOMPILING)
+  add_executable(seer_history_test history.cpp)
+  target_link_libraries(seer_history_test PRIVATE loathe_runtime)
+  target_include_directories(seer_history_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
+  add_test(NAME seer.history COMMAND seer_history_test)
+endif()
+
+# No test may write game records to the real %AppData%\Seer. Keep this last.
+get_property(_tests DIRECTORY PROPERTY TESTS)
+if(_tests)
+  set_property(TEST ${_tests} APPEND PROPERTY ENVIRONMENT "SEER_GAMES_DIR=${CMAKE_CURRENT_BINARY_DIR}/test-games")
 endif()

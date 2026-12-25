@@ -84,7 +84,7 @@ struct Field {
     }
     template<class Record>
     static bool read(const Record& record, T& value, std::size_t index = 0) {
-        static_assert(std::is_arithmetic_v<T> && sizeof(T) == Size, "Use bytes for non-scalar or packed fields");
+        static_assert((std::is_arithmetic_v<T> || std::is_enum_v<T>) && sizeof(T) == Size, "Use bytes for non-scalar or packed fields");
         const auto* data = bytes(record, index);
         if (!data) return false;
         std::memcpy(&value, data, Size);

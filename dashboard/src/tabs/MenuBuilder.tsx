@@ -27,15 +27,21 @@ const itemKinds: { type: MenuItemType; label: string; tip: string }[] = [
   { type: "separator", label: "Line", tip: "A thin divider" },
 ];
 
-function resolve(items: MenuItem[], feats: FeatureView[]): ResolvedItem[] {
+// Two tabs with one name look the same, so a new tab takes the next free number.
+export function newTabName(names: string[]) {
+  let n = names.length + 1;
+  while (names.includes(`Tab ${n}`)) n++;
+  return `Tab ${n}`;
+}
+
+export function resolve(items: MenuItem[], feats: FeatureView[]): ResolvedItem[] {
   const out: ResolvedItem[] = [];
   for (const it of items) {
     if (it.type === "all-features") {
-      let group: string | null = null;
-      for (const f of feats) {
-        if (f.group && f.group !== group) out.push({ type: "header", text: f.group });
-        group = f.group;
-        out.push(fromFeature(f, { type: "feature" }));
+      // Ungrouped first, then each group once, as the runtime's menu.cpp does.
+      for (const group of new Set(["", ...feats.map((f) => f.group)])) {
+        if (group) out.push({ type: "header", text: group });
+        for (const f of feats) if (f.group === group) out.push(fromFeature(f, { type: "feature" }));
       }
       if (!feats.length) out.push({ type: "text", text: "No features yet. Make some in the web dashboard." });
     } else if (it.type === "feature") {
@@ -266,7 +272,7 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
 
           <div className="card-head" style={{ borderTop: "1px solid var(--line)" }}>
             <h3 className="grow">Tabs</h3>
-            <IconBtn icon="plus" tip="Add a tab" onClick={() => { editTabs((ts) => [...ts, { k: seq++, name: `Tab ${ts.length + 1}`, items: [] }]); setTab(tabs.length); }} disabled={tabs.length >= 12} />
+            <IconBtn icon="plus" tip="Add a tab" onClick={() => { editTabs((ts) => [...ts, { k: seq++, name: newTabName(ts.map((x) => x.name)), items: [] }]); setTab(tabs.length); }} disabled={tabs.length >= 12} />
           </div>
           <div className="card-body">
             <div className="tabpick" role="tablist" aria-label="Tab to edit">

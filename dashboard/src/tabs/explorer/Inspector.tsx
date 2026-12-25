@@ -9,13 +9,7 @@ import { Icon } from "../../ui/Icon";
 import { Empty, IconBtn, Switch } from "../../ui/controls";
 import { Tip } from "../../ui/Tooltip";
 import { useToast } from "../../ui/Toast";
-
-function show(v: Json): string {
-  if (v === null || v === undefined) return "null";
-  if (typeof v === "number") return Number.isInteger(v) ? String(v) : String(Math.round(v * 10000) / 10000);
-  if (typeof v === "string") return v;
-  return JSON.stringify(v);
-}
+import { CallDialog, inspectorParams, show } from "../CallDialog";
 
 function ValueCell({ m, onSave }: { m: Member; onSave: (v: Json) => Promise<void> }) {
   const [text, setText] = useState(show(m.value));
@@ -72,7 +66,7 @@ export function Inspector({
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState(true);
   const [closed, setClosed] = useState<Set<string>>(new Set());
-  const [call, setCall] = useState<{ m: Member; args: string[] } | null>(null);
+  const [call, setCall] = useState<Member | null>(null);
 
   useEffect(() => { setData(null); setError(null); }, [engine, id]);
   // Opened from Search or Discover: scroll to the member once it has loaded.
@@ -173,7 +167,7 @@ export function Inspector({
                             <button className="val-link" onClick={() => onOpen(m.link!, String(m.value ?? m.name))}>{show(m.value)}</button>
                           ) : m.kind === "method" ? (
                             m.editable ? (
-                              <button className="btn sm" onClick={() => (paramCount(m) ? setCall({ m, args: Array(paramCount(m)).fill("") }) : invoke(m, []))}>
+                              <button className="btn sm" onClick={() => (paramCount(m) ? setCall(m) : invoke(m, []))}>
                                 <Icon name="play" size={11} /> Call
                               </button>
                             ) : <span className="faint" style={{ padding: "0 6px" }}>not callable here</span>
@@ -186,7 +180,7 @@ export function Inspector({
                           {picked?.pin && <IconBtn icon="pin" tip="Pin to mod_offsets.json so it heals after updates" onClick={() => onPin(picked)} />}
                           {picked && m.editable && (
                             <Tip content={picked.isMethod ? "Make a feature that calls this. You can test it first." : "Make a feature that freezes, sets, scales or clamps this. You can test it first."}>
-                              <button className="btn sm feat-add" onClick={() => onFeature(picked)}><Icon name="plus" size={12} /> Feature</button>
+                              <button className="btn sm feat-add" onClick={() => onFeature(m.kind === "method" ? Object.assign({}, picked, { params: inspectorParams(m.params ?? 0) }) : picked)}><Icon name="plus" size={12} /> Feature</button>
                             </Tip>
                           )}
                         </td>
@@ -200,23 +194,7 @@ export function Inspector({
         );
       })}
       {call && (
-        <div className="card" style={{ margin: 16, padding: 12 }}>
-          <div className="row" style={{ marginBottom: 8 }}>
-            <strong className="grow">Call {call.m.name}</strong>
-            <IconBtn icon="x" tip="Cancel" onClick={() => setCall(null)} />
-          </div>
-          <div className="col" style={{ gap: 8 }}>
-            {call.args.map((a, i) => (
-              <label key={i} className="field">
-                <span className="mono">{Array.isArray(call.m.params) ? call.m.params[i] : `arg ${i + 1}`}</span>
-                <input className="input mono" value={a} onChange={(e) => setCall({ ...call, args: call.args.map((x, j) => (j === i ? e.target.value : x)) })} />
-              </label>
-            ))}
-            <button className="btn primary" style={{ alignSelf: "flex-end" }} onClick={() => invoke(call.m, call.args.map((a, i) => { try { return parseFor(Array.isArray(call.m.params) ? call.m.params[i] : "", a); } catch { return a; } }))}>
-              <Icon name="play" size={12} /> Call
-            </button>
-          </div>
-        </div>
+        <CallDialog key={call.name} name={call.name} params={inspectorParams(call.params ?? 0)} onCall={(args) => invoke(call, args)} onClose={() => setCall(null)} />
       )}
     </>
   );

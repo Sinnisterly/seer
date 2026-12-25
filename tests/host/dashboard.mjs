@@ -696,6 +696,37 @@ await session(async request => {
   assert.ok(ids.every(id => id.length < 64), "Ids are too long: " + ids);
   for (const id of ids) await request("features.remove", {id});
 });
+
+await session(async request => {
+  const add = async feature => (await request("features.add", {feature})).id;
+  const clamp = await add({name:"Keep gold", kind:"clamp", value:80, clamp_min:10, clamp_max:90, max:100, group:"Money", target:gold});
+  const loose = await add({name:"Loose", kind:"freeze", value:1, target:gold});
+  const world = await add({name:"World", kind:"freeze", value:1, group:"World", target:gold});
+  const coins = await add({name:"More", kind:"set", value:1, group:"Money", target:gold});
+  await request("menu.set", {layout:{title:"All", tabs:[{name:"All", items:[{type:"all-features"}]}]}});
+  const drawn = async () => (await request("menu.resolved")).menu.tabs[0].items;
+  assert.deepEqual((await drawn()).map(i => i.text), ["Loose", "Money", "Keep gold", "More", "World", "World"]);
+  // A clamp's slider shows its lower limit, moves it, and stops at the upper one.
+  const slider = async () => (await drawn()).find(i => i.id === clamp).value;
+  const saved = async () => (await request("features.list")).defs.find(f => f.id === clamp);
+  assert.equal(await slider(), 10);
+  await request("features.value", {id:clamp, value:40});
+  assert.equal(await slider(), 40);
+  assert.equal((await saved()).clamp_min, 40);
+  await request("features.value", {id:clamp, value:200});
+  assert.equal(await slider(), 90);
+  assert.equal((await saved()).clamp_min, 90);
+  for (const id of [clamp, loose, world, coins]) await request("features.remove", {id});
+
+  // A saved call feature sends its stored values to the game.
+  const health = async () => (await request("ref.read", {ref:{...gold, field:"health"}})).value;
+  const heal = await add({name:"Heal", kind:"call", args:[2.5], target:{engine:"unity", ns:"Game", class:"Player", instance:"first", method:"Heal", signature:["Single amount"]}});
+  const before = await health();
+  await request("features.trigger", {id:heal});
+  await sleep(300);
+  assert.equal(await health(), before + 2.5);
+  await request("features.remove", {id:heal});
+});
 rmSync(menuFile);
 
 // The game's own thread can use the feature API while the features are working, including
@@ -802,12 +833,18 @@ rmSync(join(dir, "exit.flag"));
   mkdirSync(join(game, "FakeUnity_Data"), {recursive: true});
   for (const path of [host, assembly]) copyFileSync(path, join(game, basename(path)));
   const pack = Buffer.from(JSON.stringify({format:1, game:{id:"fake", exes:["FakeUnity.exe"]},
-    features:[{id:"rebind", name:"Rebind", kind:"freeze", value:1, hotkey:"F5", target:gold}]}));
+    features:[{id:"rebind", name:"Rebind", kind:"freeze", value:1, hotkey:"F5", target:gold},
+      ...["moved", "old"].map(id => ({id, name:id, kind:"clamp", value:80, clamp_min:10, clamp_max:90, target:gold}))]}));
+  // A player's clamp slider is its lower limit. An older file only holds the unused "value".
+  writeFileSync(join(game, "seer_player.json"), JSON.stringify({version:1, features:{moved:{clamp_min:30}, old:{value:80}}}));
   const length = Buffer.alloc(8);
   length.writeBigUInt64LE(BigInt(pack.length));
   writeFileSync(join(game, "version.dll"), Buffer.concat([readFileSync(dll), pack, length, Buffer.from("SEERPAK1")]));
   writeFileSync(join(game, "hotkey.flag"), "");
   const child = spawn(join(game, basename(host)), ["3", "100"], {cwd: game, windowsHide: true});
   assert.equal((await once(child, "exit", {signal: AbortSignal.timeout(20000)}))[0], 0);
-  assert.equal(JSON.parse(readFileSync(join(game, "seer_player.json"))).features.rebind.hotkey, "F6");
+  const kept = JSON.parse(readFileSync(join(game, "seer_player.json"))).features;
+  assert.equal(kept.rebind.hotkey, "F6");
+  assert.equal(kept.moved.clamp_min, 30);
+  assert.equal(kept.old.clamp_min, 10);
 }

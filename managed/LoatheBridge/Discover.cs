@@ -165,7 +165,7 @@ namespace Loathe.Bridge
             new Cat { Id = "health", Label = "Health", Hint = "Freeze it to stop taking damage", Words = new[] { "health", "hp", "hitpoints", "life" } },
             new Cat { Id = "stamina", Label = "Stamina and energy", Hint = "Freeze it to never get tired", Words = new[] { "stamina", "energy", "fatigue" } },
             new Cat { Id = "mana", Label = "Mana and magic", Hint = "Freeze it for unlimited spells", Words = new[] { "mana", "eitr", "magic" } },
-            new Cat { Id = "speed", Label = "Movement speed", Hint = "Raise it to move faster", Words = new[] { "speed", "sprint", "walk", "run", "swim", "acceleration" } },
+            new Cat { Id = "speed", Label = "Movement speed", Hint = "Raise it to move faster", Words = new[] { "speed", "sprint", "walk", "swim", "acceleration" } },
             new Cat { Id = "jump", Label = "Jumping", Hint = "Raise it to jump higher", Words = new[] { "jump" } },
             new Cat { Id = "carry", Label = "Carry weight", Hint = "Raise it to carry more", Words = new[] { "carry", "weight", "encumbrance", "capacity" } },
             new Cat { Id = "money", Label = "Money", Hint = "Set it to what you want", Words = new[] { "gold", "money", "coins", "coin", "cash", "currency", "credits" } },
@@ -244,6 +244,97 @@ namespace Loathe.Bridge
                    t == typeof(uint) || t == typeof(ulong) || t == typeof(ushort) || t == typeof(byte) || t == typeof(bool);
         }
 
+        // What the dashboard asks for, or null when it cannot supply a value of this type.
+        static string ParamKind(Type t)
+        {
+            if (t == typeof(bool)) return "bool";
+            if (t.IsEnum) return "enum";
+            if (t == typeof(string)) return "string";
+            return Numeric(t) || t == typeof(sbyte) || t == typeof(decimal) ? "number" : null;
+        }
+
+        static List<object> Params(ParameterInfo[] ps)
+        {
+            var list = new List<object>();
+            foreach (var p in ps)
+            {
+                var t = p.ParameterType;
+                var row = J.Obj("name", p.Name ?? "", "type", Unity.Friendly(t), "kind", ParamKind(t));
+                if (t.IsEnum)
+                {
+                    var choices = new List<object>();
+                    foreach (var v in Enum.GetValues(t))
+                        choices.Add(J.Obj("name", v.ToString(), "value", System.Convert.ChangeType(v, Enum.GetUnderlyingType(t))));
+                    row["choices"] = choices;
+                }
+                list.Add(row);
+            }
+            return list;
+        }
+
+        const string NoObject = "No live object. Load into the world and press Look again.";
+
+        // Main thread. Finds the row's object and reads its value, so usable means usable now.
+        static bool Resolve(Dictionary<string, object> h, Dictionary<string, object> found)
+        {
+            var r = (Dictionary<string, object>)h["ref"];
+            object inst = null;
+            bool isStatic = J.Str(r, "instance", "") == "static", live = isStatic;
+            try
+            {
+                if (!isStatic)
+                {
+                    // Many rows share an object, and a missing one is slow to look for again.
+                    var key = J.Str(r, "assembly", "") + "|" + J.Str(r, "ns", "") + "|" + J.Str(r, "class", "") + "|" + J.Str(r, "instance", "");
+                    if (!found.TryGetValue(key, out inst))
+                    {
+                        found[key] = null;
+                        var t = Bindings.FindType(r);
+                        if (t != null) found[key] = inst = Refs.Instance(t, r);
+                    }
+                    live = inst != null;
+                }
+                if (live && !(bool)h["action"])
+                {
+                    var v = Refs.Read(r);
+                    h["value"] = v;
+                    live = v != null;
+                }
+            }
+            catch (Exception) { live = false; }  // game getters on the way can throw
+            h["live"] = live;
+            h["usable"] = live;
+            h["reason"] = live ? "" : NoObject;
+            h["target"] = !live ? "" : isStatic ? "static" :
+                Unity.IsUnityObject(inst) || GodotApi.IsObject(inst) ? Unity.Name(inst) : inst.GetType().Name;
+            return live;
+        }
+
+        sealed class StaticFields
+        {
+            public List<Type> Of;
+            public readonly List<FieldInfo> Singletons = new List<FieldInfo>(), Holders = new List<FieldInfo>();
+        }
+
+        static StaticFields staticFields;
+
+        // Listed once: InstanceHow runs for every class with a match, and a game can have thousands of classes.
+        static StaticFields Statics()
+        {
+            var types = GameTypes();
+            var s = staticFields;
+            if (s != null && s.Of == types) return s;
+            s = new StaticFields { Of = types };
+            foreach (var t in types)
+                foreach (var f in t.GetFields(Unity.All))
+                {
+                    if (!f.IsStatic || f.FieldType.IsPrimitive) continue;
+                    if (LooksSingleton(f.Name)) s.Singletons.Add(f);
+                    if (!f.IsLiteral && !f.Name.Contains("<") && !t.IsGenericTypeDefinition) s.Holders.Add(f);
+                }
+            return staticFields = s;
+        }
+
         // How to reach a live object of type t: a static "instance" style member, or the first one in the scene.
         public static string InstanceHow(Type t)
         {
@@ -259,26 +350,19 @@ namespace Loathe.Bridge
             }
             // Character has no "local" member, but Player (a Character) has m_localPlayer: use that one,
             // not whichever character Unity finds first.
-            foreach (var sub in GameTypes())
-            {
-                if (sub == t || !t.IsAssignableFrom(sub)) continue;
-                foreach (var f in sub.GetFields(Unity.All))
-                    if (f.IsStatic && f.DeclaringType == sub && sub.IsAssignableFrom(f.FieldType) && LooksSingleton(f.Name))
-                        return "static:" + sub.AssemblyQualifiedName + "::" + f.Name;
-            }
+            var statics = Statics();
+            foreach (var f in statics.Singletons)
+                if (f.DeclaringType != t && t.IsAssignableFrom(f.DeclaringType) && f.DeclaringType.IsAssignableFrom(f.FieldType))
+                    return "static:" + f.DeclaringType.AssemblyQualifiedName + "::" + f.Name;
             if (Unity.Findable(t)) return "first";
             // Plain .NET: the object usually hangs off another class, like World.LocalPlayer.
             string any = null;
-            foreach (var holder in GameTypes())
+            foreach (var f in statics.Holders)
             {
-                if (holder.IsGenericTypeDefinition) continue;
-                foreach (var f in holder.GetFields(Unity.All))
-                {
-                    if (!f.IsStatic || f.IsLiteral || f.Name.Contains("<") || !t.IsAssignableFrom(f.FieldType)) continue;
-                    string how = "static:" + holder.AssemblyQualifiedName + "::" + f.Name;
-                    if (LooksSingleton(f.Name)) return how;
-                    if (any == null) any = how;
-                }
+                if (!t.IsAssignableFrom(f.FieldType)) continue;
+                string how = "static:" + f.DeclaringType.AssemblyQualifiedName + "::" + f.Name;
+                if (LooksSingleton(f.Name)) return how;
+                if (any == null) any = how;
             }
             return any;
         }
@@ -438,10 +522,12 @@ namespace Loathe.Bridge
                     if (cat == null) continue;
                     Type vt = null;
                     bool isStatic = false, writable = true, action = false;
+                    ParameterInfo[] ps = new ParameterInfo[0];
+                    string reason = "";
                     var f = m as FieldInfo;
                     var p = m as PropertyInfo;
                     var mi = m as MethodInfo;
-                    if (f != null) { vt = f.FieldType; isStatic = f.IsStatic; writable = !f.IsLiteral && !f.IsInitOnly; }
+                    if (f != null) { if (f.IsLiteral) continue; vt = f.FieldType; isStatic = f.IsStatic; writable = !f.IsInitOnly; }
                     else if (p != null)
                     {
                         var g = p.GetGetMethod(true);
@@ -450,16 +536,19 @@ namespace Loathe.Bridge
                     }
                     else if (mi != null && cat.Actions && !mi.IsSpecialName && !mi.IsGenericMethod)
                     {
-                        var ps = mi.GetParameters();
-                        if (ps.Length > 1 || ps.Length == 1 && ps[0].ParameterType != typeof(bool)) continue;
+                        ps = mi.GetParameters();
                         // IsDebugFlying() and friends only report a state. Calling them does nothing.
                         if (ps.Length == 0 && mi.ReturnType != typeof(void) && Getter(mi.Name)) continue;
                         if (IsLifecycle(mi.Name)) continue;
                         action = true;
                         isStatic = mi.IsStatic;
+                        for (int i = 0; i < ps.Length && reason.Length == 0; i++)
+                            if (i >= 6 || ParamKind(ps[i].ParameterType) == null)
+                                reason = "Needs a value Seer cannot supply: " + Unity.Friendly(ps[i].ParameterType) + ".";
                     }
                     else continue;
-                    if (!action && (vt == null || !Numeric(vt) || !writable)) continue;
+                    if (!action && (vt == null || !Numeric(vt))) continue;
+                    if (!writable) reason = "Read-only.";
 
                     string inst = "static";
                     if (!isStatic)
@@ -470,25 +559,30 @@ namespace Loathe.Bridge
                     // A switch you can flip (m_godMode) beats a method that does the same (SetGodMode).
                     int score = (playerish ? 40 : 0) + (inst != null && inst.StartsWith("static:") ? 25 : 0) + (isStatic ? 5 : 0) +
                                 (vt == typeof(float) || vt == typeof(int) ? 10 : 0) + (action ? 10 : 0) +
-                                (cat.Id == "cheats" && vt == typeof(bool) ? 20 : 0) - Words(m.Name).Count;
+                                (cat.Id == "cheats" && vt == typeof(bool) ? 20 : 0) - (ps.Length > 0 ? 5 : 0) - Words(m.Name).Count;
                     string kind = f != null ? "field" : p != null ? "property" : "method";
                     var r = new Dictionary<string, object>
                     {
-                        { "assembly", t.Assembly.GetName().Name }, { "ns", t.Namespace ?? "" }, { "class", t.Name }, { kind, m.Name },
+                        { "assembly", t.Assembly.GetName().Name }, { "ns", t.Namespace ?? "" },
+                        // Nested classes need "Outer+Inner" to be found again.
+                        { "class", t.IsNested ? t.FullName.Substring((t.Namespace ?? "").Length).TrimStart('.') : t.Name }, { kind, m.Name },
                     };
                     if (vt != null) r["type"] = vt.Name;
                     if (mi != null)
                     {
-                        r["params"] = (long)mi.GetParameters().Length;
+                        r["params"] = (long)ps.Length;
                         var signature = new List<object>();
-                        foreach (var p2 in mi.GetParameters()) signature.Add(Unity.Friendly(p2.ParameterType));
+                        foreach (var p2 in ps) signature.Add(Unity.Friendly(p2.ParameterType));
                         r["signature"] = signature;
                     }
                     if (!isStatic) r["instance"] = inst;
                     else r["instance"] = "static";
-                    hits.Add(J.Obj("category", cat.Id, "label", Plain(m.Name), "owner", t.Name, "member", m.Name, "kind", kind,
+                    var hit = J.Obj("category", cat.Id, "label", Plain(m.Name), "owner", t.Name, "member", m.Name, "kind", kind,
                                    "type", vt != null ? Unity.Friendly(vt) : "action", "action", action, "score", (long)score, "ref", r,
-                                   "argType", mi != null && mi.GetParameters().Length == 1 ? "bool" : "", "_t", t));
+                                   "argType", ps.Length == 1 && ps[0].ParameterType == typeof(bool) ? "bool" : "", "_t", t,
+                                   "params", action && reason.Length == 0 ? Params(ps) : new List<object>());
+                    if (reason.Length > 0) { hit["usable"] = false; hit["reason"] = reason; hit["live"] = false; hit["target"] = ""; }
+                    hits.Add(hit);
                 }
                 Accessors(t, playerish, how, hits);
             }
@@ -513,10 +607,9 @@ namespace Loathe.Bridge
                 return string.CompareOrdinal((string)x["owner"] + "." + x["member"], (string)y["owner"] + "." + y["member"]);
             });
 
-            // Keep the best few per category, then read their current values on the main thread.
-            var per = new Dictionary<string, int>();
-            var keep = new List<Dictionary<string, object>>();
+            // Fill each category with rows that work now, so the others never take their place.
             var routes = new HashSet<string>();
+            var unique = new List<Dictionary<string, object>>();
             foreach (var h in hits)
             {
                 var target = (Dictionary<string, object>)h["ref"];
@@ -524,36 +617,49 @@ namespace Loathe.Bridge
                 var ns = J.Str(target, "ns", "");
                 var owner = (ns.Length == 0 ? "" : ns + ".") + J.Str(target, "class", "");
                 if (path.StartsWith("static:") && !path.Contains("::")) path = "static:" + owner + "::" + path.Substring(7);
-                if (!routes.Add(J.Str(target, "assembly", "") + "|" + owner + "|" + path + "|" + h["member"])) continue;
-                string c = (string)h["category"];
-                int n;
-                per.TryGetValue(c, out n);
-                if (n >= 10) continue;
-                per[c] = n + 1;
-                keep.Add(h);
+                object sig;  // overloads are different rows
+                var overload = target.TryGetValue("signature", out sig) ? Json.Write(sig) : "";
+                if (routes.Add(J.Str(target, "assembly", "") + "|" + owner + "|" + path + "|" + h["member"] + overload)) unique.Add(h);
             }
-            Pump.Run(() =>
+            var found = new Dictionary<string, object>();
+            var total = System.Diagnostics.Stopwatch.StartNew();
+            foreach (var c in Cats)
             {
-                foreach (var h in keep)
-                {
-                    h.Remove("_t");
-                    if ((bool)h["action"]) { h["live"] = true; continue; }
-                    try
+                var rows = unique.Where(h => (string)h["category"] == c.Id).ToList();
+                if (rows.Count == 0) continue;
+                // Short jobs, so a large game does not stall. At most 40 new objects are looked for per category.
+                int next = 0, good = 0, lookups = 0;
+                while (next < rows.Count && good < 10 && lookups < 40 && total.ElapsedMilliseconds < 3000)
+                    Pump.Run(() =>
                     {
-                        var v = Refs.Read((Dictionary<string, object>)h["ref"]);
-                        h["value"] = v;
-                        h["live"] = v != null;
-                    }
-                    catch { h["live"] = false; }
-                }
-                return null;
-            });
+                        var job = System.Diagnostics.Stopwatch.StartNew();
+                        while (next < rows.Count && good < 10 && lookups < 40 && job.ElapsedMilliseconds < 15)
+                        {
+                            var h = rows[next++];
+                            if (h.ContainsKey("usable")) continue;  // ruled out without looking
+                            int known = found.Count;
+                            if (Resolve(h, found)) good++;
+                            lookups += found.Count - known;
+                        }
+                        return null;
+                    });
+            }
+            int unusable = 0;
+            var shown = new List<Dictionary<string, object>>();
+            foreach (var h in unique)
+            {
+                h.Remove("_t");
+                if (!h.ContainsKey("usable")) continue;  // never checked
+                if (!(bool)h["usable"] && unusable++ >= 40) continue;
+                if (!h.ContainsKey("params")) h["params"] = new List<object>();
+                shown.Add(h);
+            }
 
             var cats = new List<object>();
             foreach (var c in Cats)
             {
                 var items = new List<object>();
-                foreach (var h in keep) if ((string)h["category"] == c.Id) items.Add(h);
+                foreach (var h in shown) if ((string)h["category"] == c.Id) items.Add(h);
                 if (items.Count > 0) cats.Add(J.Obj("id", c.Id, "label", c.Label, "hint", c.Hint, "items", items));
             }
             return J.Obj("categories", cats, "scanned", (long)GameTypes().Count);

@@ -53,7 +53,7 @@ const std::vector<Cat>& cats()
         { "health", "Health", "Freeze it to stop taking damage", { "health", "hp", "hitpoints", "life" } },
         { "stamina", "Stamina and energy", "Freeze it to never get tired", { "stamina", "energy", "fatigue" } },
         { "mana", "Mana and magic", "Freeze it for unlimited spells", { "mana", "magic" } },
-        { "speed", "Movement speed", "Raise it to move faster", { "speed", "sprint", "walk", "run", "acceleration" } },
+        { "speed", "Movement speed", "Raise it to move faster", { "speed", "sprint", "walk", "acceleration" } },
         { "jump", "Jumping", "Raise it to jump higher", { "jump" } },
         { "carry", "Carry weight", "Raise it to carry more", { "carry", "weight", "encumbrance", "capacity" } },
         { "money", "Money", "Set it to what you want", { "gold", "money", "coins", "coin", "cash", "currency", "credits" } },
@@ -97,12 +97,16 @@ bool useless_action(const std::vector<std::string>& ws, const json& m)
     return ws[0] == "debug" && has_word({ ws[1] }, { "draw", "log", "info", "print", "dump", "display", "break" });
 }
 
+// Whole type names, so a Waypoint or an FIntPoint is not an int.
 bool numeric(const std::string& t)
 {
     std::string l = util::lower(t);
-    for (auto* k : { "int", "float", "double", "single", "bool", "byte", "short", "long", "uint" })
-        if (l.find(k) != std::string::npos) return true;
-    return false;
+    if (l.rfind("system.", 0) == 0) l = l.substr(7);
+    if (l.size() > 8 && l.ends_with("property")) l.resize(l.size() - 8);  // Unreal's FloatProperty
+    if (l.size() > 2 && l.ends_with("_t")) l.resize(l.size() - 2);
+    static const std::set<std::string> names{ "int", "uint", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
+                                              "float", "double", "single", "real", "bool", "boolean", "byte", "sbyte", "short", "ushort", "long", "ulong" };
+    return names.contains(l);
 }
 
 json class_list(Engine& e, const std::string& filter, size_t limit = 500)
@@ -114,6 +118,46 @@ json class_list(Engine& e, const std::string& filter, size_t limit = 500)
         return json::array();
     }
 }
+}
+
+std::string reason::needs(const std::string& type)
+{
+    return "Needs a value Seer cannot supply: " + type + ".";
+}
+
+// Engine and network callbacks. Calling them from outside does nothing useful or breaks state.
+bool callback_name(const std::string& name)
+{
+    if (name.rfind("RPC_", 0) == 0) return true;
+    const auto ws = words_of(name);
+    return !ws.empty() && has_word({ ws[0] }, { "update", "setup", "awake", "start", "on", "fixed", "late", "reset", "init", "load", "save", "destroy", "create" });
+}
+
+json discover_split(json reply, size_t keep)
+{
+    json unusable = json::array();
+    if (!reply.contains("categories")) return reply;
+    for (auto& category : reply["categories"]) {
+        json good = json::array();
+        // The engines build and limit these two themselves.
+        const std::string id = category.value("id", "");
+        const bool whole = id == "localPlayer" || id == "nested";
+        for (auto& row : category["items"]) {
+            if (!row.contains("usable")) row["usable"] = row.contains("ref") && row.value("live", false);
+            if (row["usable"].get<bool>()) {
+                row["reason"] = "";
+                if (whole || good.size() < keep) good.push_back(row);
+                continue;
+            }
+            if (row.value("reason", "").empty()) row["reason"] = reason::no_object;
+            unusable.push_back(row);
+        }
+        category["items"] = good;
+    }
+    std::stable_sort(unusable.begin(), unusable.end(), [](const json& x, const json& y) { return x.value("score", 0) > y.value("score", 0); });
+    if (unusable.size() > 40) unusable.erase(unusable.begin() + 40, unusable.end());
+    reply["unusable"] = unusable;
+    return reply;
 }
 
 json search_generic(Engine& e, const json& a)
@@ -174,7 +218,12 @@ json discover_generic(Engine& e, const json&, size_t keep)
             try { info = e.class_info({ { "id", id } }); } catch (...) { continue; }
             scanned++;
             if (info.contains("fields"))
-                for (auto& m : info["fields"]) list.push_back({ cname, id, m });
+                for (auto& m : info["fields"]) {
+                    if (m.value("const", false)) continue;
+                    json extra;
+                    if (!m.value("writable", true)) extra = { { "usable", false }, { "reason", reason::read_only } };
+                    list.push_back({ cname, id, m, false, extra });
+                }
             if (info.contains("methods"))
                 for (auto& m : info["methods"]) list.push_back({ cname, id, m, true });
         }
@@ -226,7 +275,10 @@ json discover_rank(const std::vector<Candidate>& list, int scanned, size_t keep)
     json out = json::array();
     for (auto& cat : cats()) {
         auto& list = found[cat.id];
-        std::sort(list.begin(), list.end(), [](auto& x, auto& y) { return x.score > y.score; });
+        std::sort(list.begin(), list.end(), [](auto& x, auto& y) {
+            const bool a = x.row.value("usable", true), b = y.row.value("usable", true);
+            return a != b ? a : x.score > y.score;  // unusable rows never take a usable row's place
+        });
         json items = json::array();
         for (size_t i = 0; i < list.size() && i < keep; i++) items.push_back(list[i].row);
         out.push_back({ { "id", cat.id }, { "label", cat.label }, { "hint", cat.hint }, { "items", items } });

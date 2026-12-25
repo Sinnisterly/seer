@@ -222,6 +222,105 @@ class Regression
         GC.KeepAlive(native);
     }
 
+    // ---- what Discover may offer, and what it says about the rest ----
+    static void Require(bool ok, string what) { if (!ok) throw new Exception(what); }
+
+    static void DiscoverRows()
+    {
+        var reply = JsonSerializer.SerializeToElement(Discover.Run(J.Obj()));
+        var rows = new System.Collections.Generic.Dictionary<string, JsonElement>();
+        int unusable = 0;
+        foreach (var cat in reply.GetProperty("categories").EnumerateArray())
+        {
+            int good = 0;
+            foreach (var row in cat.GetProperty("items").EnumerateArray())
+            {
+                if (row.GetProperty("usable").GetBoolean()) good++; else unusable++;
+                rows[row.GetProperty("ref").GetProperty("class").GetString() + "." + row.GetProperty("member").GetString()] = row.Clone();
+            }
+            Require(good <= 10, "More than 10 usable rows in " + cat.GetProperty("id").GetString());
+        }
+        Require(unusable <= 40, unusable + " unusable rows");
+        string Why(string name)
+        {
+            Require(rows.ContainsKey(name), "Discover lost " + name);
+            var row = rows[name];
+            var reason = row.GetProperty("reason").GetString();
+            Require(row.GetProperty("usable").GetBoolean() == (reason == ""), name + " usable does not match its reason");
+            return reason;
+        }
+        const string NoObject = "No live object. Load into the world and press Look again.";
+
+        // Twelve read-only rows outrank these, and must not take their place.
+        Require(Why("PlayerGravityLocked.GravityA") == "Read-only.", "A read-only field reads " + Why("PlayerGravityLocked.GravityA"));
+        Require(Why("Gravity.GravityScale") == "", "A usable row was crowded out");
+
+        // "Run" alone is a play session, a skill or a key. A run speed is found by "speed".
+        Require(!rows.ContainsKey("RunManager.HasRunEnded"), "HasRunEnded is not a movement speed");
+        Require(Why("RunManager.RunSpeed") == "", "RunSpeed is missing");
+
+        // Forty-five rows of one dead object are one lookup, and must not hide a live one.
+        Require(Why("JumpLive.JumpExtraTallBoost") == "", "A live row was not reached: " + Why("JumpLive.JumpExtraTallBoost"));
+
+        Require(Why("DiscoverHero.Health") == "" && rows["DiscoverHero.Health"].GetProperty("target").GetString() == "DiscoverHero", "Health row");
+        Require(Why("DiscoverHero.MaxHealth") == "Read-only.", "readonly field");
+        Require(Why("DiscoverHero.Mana") == "Read-only.", "get-only property");
+        Require(!rows.ContainsKey("DiscoverHero.BaseHealth"), "A constant was listed");
+        Require(Why("DiscoverHero.Noclip") == "", "An action with a live object");
+        Require(Why("DiscoverGhost.Fly") == NoObject, "An action with no object is offered");
+        Require(Why("DiscoverHero.Cheat") == "Needs a value Seer cannot supply: Object.", Why("DiscoverHero.Cheat"));
+        Require(Why("DiscoverHero.Debug") == "Needs a value Seer cannot supply: Int32.", Why("DiscoverHero.Debug"));
+
+        Require(Why("DiscoverHero.GodMode") == "", "A function with simple values: " + Why("DiscoverHero.GodMode"));
+        var god = rows["DiscoverHero.GodMode"];
+        var shape = string.Join(" ", System.Linq.Enumerable.Select(god.GetProperty("params").EnumerateArray(),
+            p => p.GetProperty("name").GetString() + ":" + p.GetProperty("type").GetString() + ":" + p.GetProperty("kind").GetString()));
+        Require(shape == "on:Boolean:bool who:String:string mood:DiscoverMood:enum power:Single:number", "params " + shape);
+        var choices = god.GetProperty("params")[2].GetProperty("choices").GetRawText();
+        Require(choices == "[{\"name\":\"Calm\",\"value\":0},{\"name\":\"Angry\",\"value\":7}]", "choices " + choices);
+        Require(god.GetProperty("score").GetInt64() < rows["DiscoverHero.Invincible"].GetProperty("score").GetInt64(),
+            "A function with values ranks above one without");
+
+        var call = (System.Collections.Generic.Dictionary<string, object>)Json.Parse(god.GetProperty("ref").GetRawText());
+        Refs.Call(call, new System.Collections.Generic.List<object> { "true", "me", 7L, 2.5 });
+        Require(DiscoverHero.Instance.Said == "True me Angry 2.5", "The call got " + DiscoverHero.Instance.Said);
+        // Gone before the click: a message, not a crash.
+        var hero = DiscoverHero.Instance;
+        DiscoverHero.Instance = null;
+        try { Refs.Call(call, new System.Collections.Generic.List<object> { true, "", 0L, 0L }); Require(false, "Called a missing object"); }
+        catch (InvalidOperationException e) { Require(e.Message.Contains("no live"), e.Message); }
+        DiscoverHero.Instance = hero;
+    }
+
+    static void DumpText()
+    {
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "seer-dump-" + Environment.ProcessId, "mono");
+        Dumper.Run(J.Obj("dir", dir));
+        var text = System.IO.File.ReadAllText(System.IO.Path.Combine(dir, "dump.cs"));
+        System.IO.Directory.Delete(System.IO.Path.GetDirectoryName(dir), true);
+        string Block(string header)
+        {
+            int at = text.IndexOf(header + "\n{", StringComparison.Ordinal);
+            Require(at >= 0, "Dump has no \"" + header + "\"");
+            return text.Substring(at, text.IndexOf("\n}\n", at, StringComparison.Ordinal) - at);
+        }
+        var colors = Block("enum DumpColor : byte");
+        Require(colors.Contains("A = 4,") && !colors.Contains("value__"), colors);
+        var thing = Block("class DumpThing : DumpBase<DumpThing>");
+        foreach (var line in new[] { "const Int32 Max = 5;", "const String Greeting = \"a\\nb\";", "DumpThing(Int32 size);",
+                 "static DumpThing op_Addition(DumpThing a, DumpThing b);", "event Action Changed;", "List<Int32>[] Buckets;", "Int32 Auto { get; set; }" })
+            Require(thing.Contains("    " + line), "Dump misses " + line + thing);
+        foreach (var junk in new[] { "k__BackingField", "add_Changed", "get_Auto", "Action Changed;\n    Action Changed", "<" + "Auto" })
+            Require(!thing.Contains(junk), "Dump lists " + junk + thing);
+        Require(thing.Split("Changed").Length == 2, "The event's backing field is listed" + thing);
+
+        // Features saved before arrays of generics had readable names must still match.
+        foreach (var saved in new[] { "List<Int32>[] buckets", "List`1[] buckets" })
+            Require(Bindings.Member(typeof(DumpThing), "method", "Fill", -1, new System.Collections.Generic.List<object> { saved }) != null,
+                "Lost the signature " + saved);
+        Require(Unity.Friendly(typeof(System.Collections.Generic.List<int>[])) == "List<Int32>[]", "Friendly array");
+    }
+
     static void Main()
     {
         Entry.Handle("{\"op\":\"set\",\"args\":{\"id\":\"t:" + typeof(Regression).AssemblyQualifiedName + "\",\"member\":\"Big\",\"value\":18446744073709551615}}");
@@ -241,6 +340,8 @@ class Regression
         Structs();
         Overloads();
         GodotMenuSteps();
+        DiscoverRows();
+        DumpText();
         Check("\"field\":\"Health\",\"type\":\"Int32\"", "ok");
         Check("\"field\":\"Health\",\"type\":\"String\"", "broken");
         Check("\"field\":\"Healt\",\"type\":\"Int32\"", "pending");
@@ -356,3 +457,51 @@ class TestSeat
     public System.Collections.Generic.List<TestBody> Units = new() { new TestBody(), new TestBody() };
 }
 class TestBody { public int _currentHp = 40; public int _maxHp = 80; }
+
+// ---- Discover fixtures ----
+public enum DiscoverMood { Calm = 0, Angry = 7 }
+public class DiscoverHero
+{
+    public static DiscoverHero Instance = new DiscoverHero();
+    public string Said;
+    public int Health = 5;
+    public readonly int MaxHealth = 9;
+    public const int BaseHealth = 1;
+    public int Mana { get { return 3; } }
+    public void GodMode(bool on, string who, DiscoverMood mood, float power) { Said = on + " " + who + " " + mood + " " + power.ToString(System.Globalization.CultureInfo.InvariantCulture); }
+    public void Invincible() { }
+    public void Noclip() { }
+    public void Cheat(object thing) { }
+    public void Debug(int a, int b, int c, int d, int e, int f, int g) { }
+}
+public class DiscoverGhost { public static DiscoverGhost Instance; public void Fly() { } }
+public static class PlayerGravityLocked
+{
+    public static readonly float GravityA = 1, GravityB = 1, GravityC = 1, GravityD = 1, GravityE = 1, GravityF = 1,
+        GravityG = 1, GravityH = 1, GravityI = 1, GravityJ = 1, GravityK = 1, GravityL = 1;
+}
+public static class Gravity { public static float GravityScale = 1; }
+
+public class JumpDead
+{
+    public static JumpDead Instance;
+    public float Jump_aa = 1, Jump_ab = 1, Jump_ac = 1, Jump_ad = 1, Jump_ae = 1, Jump_af = 1, Jump_ag = 1, Jump_ah = 1, Jump_ai = 1, Jump_aj = 1, Jump_ak = 1, Jump_al = 1, Jump_am = 1, Jump_an = 1, Jump_ao = 1, Jump_ba = 1, Jump_bb = 1, Jump_bc = 1, Jump_bd = 1, Jump_be = 1, Jump_bf = 1, Jump_bg = 1, Jump_bh = 1, Jump_bi = 1, Jump_bj = 1, Jump_bk = 1, Jump_bl = 1, Jump_bm = 1, Jump_bn = 1, Jump_bo = 1, Jump_ca = 1, Jump_cb = 1, Jump_cc = 1, Jump_cd = 1, Jump_ce = 1, Jump_cf = 1, Jump_cg = 1, Jump_ch = 1, Jump_ci = 1, Jump_cj = 1, Jump_ck = 1, Jump_cl = 1, Jump_cm = 1, Jump_cn = 1, Jump_co = 1;
+}
+public static class RunManager { public static bool HasRunEnded; public static float RunSpeed = 3; }
+public class JumpLive { public float JumpExtraTallBoost = 2; }
+public static class Shelf { public static JumpLive Kept = new JumpLive(); }  // a name Discover's object walk ignores
+
+// ---- Dump fixtures ----
+public enum DumpColor : byte { A = 4 }
+public class DumpBase<T> { }
+public class DumpThing : DumpBase<DumpThing>
+{
+    public const int Max = 5;
+    public const string Greeting = "a\nb";
+    public System.Collections.Generic.List<int>[] Buckets;
+    public int Auto { get; set; }
+    public event Action Changed;
+    public DumpThing(int size) { Changed?.Invoke(); }
+    public static DumpThing operator +(DumpThing a, DumpThing b) => a;
+    public void Fill(System.Collections.Generic.List<int>[] buckets) { }
+}

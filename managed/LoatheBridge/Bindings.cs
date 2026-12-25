@@ -55,10 +55,16 @@ namespace Loathe.Bridge
             if (ps.Length != signature.Count) return false;
             for (int i = 0; i < ps.Length; i++)
             {
-                string type = Unity.Friendly(ps[i].ParameterType), want = signature[i] as string ?? "";
-                if (want != type && !want.StartsWith(type + " ", StringComparison.Ordinal)) return false;
+                string want = signature[i] as string ?? "";
+                if (!Names(ps[i].ParameterType, want, false) && !Names(ps[i].ParameterType, want, true)) return false;
             }
             return true;
+        }
+
+        static bool Names(Type t, string want, bool saved)
+        {
+            string type = Unity.Friendly(t, saved);
+            return want == type || want.StartsWith(type + " ", StringComparison.Ordinal);
         }
 
         public static List<object> Signature(Dictionary<string, object> d)

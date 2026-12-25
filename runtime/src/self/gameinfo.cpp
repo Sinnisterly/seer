@@ -211,6 +211,12 @@ json runtime_info()
 }
 }
 
+bool engine_reported()
+{
+    Engine* e = engines::primary();
+    return e && (e->id() == "native" || (e->ready() && !runtime_info().empty()));
+}
+
 json game_info()
 {
     auto& m = detail::mod();

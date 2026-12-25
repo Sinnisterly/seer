@@ -16,6 +16,7 @@
 #include "loathe/hook.hpp"
 #include "loathe/log.hpp"
 #include "loathe/menu.hpp"
+#include "tab_label.hpp"
 
 #include <windows.h>
 #ifdef _MSC_VER
@@ -291,8 +292,9 @@ void draw_menu()
     if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize)) {
         const json& tabs = m["tabs"];
         if (tabs.size() > 1 && ImGui::BeginTabBar("tabs")) {
-            for (auto& t : tabs) {
-                if (ImGui::BeginTabItem(t.value("name", "Tab").c_str())) {
+            for (size_t i = 0; i < tabs.size(); i++) {
+                const json& t = tabs[i];
+                if (ImGui::BeginTabItem(overlay::tab_label(t.value("name", "Tab"), i).c_str())) {
                     for (auto& it : t["items"]) draw_item(it);
                     ImGui::EndTabItem();
                 }

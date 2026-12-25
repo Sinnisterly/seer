@@ -7,3 +7,5 @@ CTest runs it as `seer.unreal`. To run one case:
 `node tests/unreal/run.mjs path/to/FakeUE-Win64-Shipping.exe path/to/out/linked/Release/version.dll 5.7`
 
 It does not cover engine behavior such as garbage collection. Test a new engine version in a real game too.
+
+`fake_ue3.cpp` is a fake 32-bit UE3 game that drives the engine directly: calls, on/off values, Discover and the dump. An x86 build runs it as `seer.unreal_ue3`. It does not stand in for a real UE3 game.

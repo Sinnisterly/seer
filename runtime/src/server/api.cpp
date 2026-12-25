@@ -398,7 +398,15 @@ std::map<std::string, Handler>& table()
         };
 
         // ---- self-finding ----
-        h["game.info"] = [](const json&) { return self::game_info(); };
+        h["game.info"] = [](const json&) {
+            json r = self::game_info();
+            if (json history = self::game_history(); !history.is_null()) r["history"] = std::move(history);
+            return r;
+        };
+        h["game.forget"] = [](const json&) {
+            if (!self::forget_game()) throw Fail("Seer could not delete the record of this game.");
+            return json{ { "ok", true } };
+        };
         h["discover"] = [](const json& a) {
             Engine* e = a.contains("engine") ? engine_arg(a) : engines::primary();
             if (!e || e->id() == "native")
@@ -407,7 +415,7 @@ std::map<std::string, Handler>& table()
             json r = e->discover(a);
             if (r.is_null()) r = self::discover_generic(*e, a);
             r["engine"] = e->id();
-            return r;
+            return self::discover_split(std::move(r));
         };
         h["scan.first"] = [](const json& a) { return self::scan_first(a); };
         h["scan.next"] = [](const json& a) { return self::scan_next(a); };

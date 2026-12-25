@@ -16,7 +16,7 @@ In game, the top left shows "Ctrl+F8 opens the web dashboard - Ready". It says *
 
 Close the game. In the game's folder, delete the DLL you added, under whatever name you gave it. Then delete the files Seer wrote: `seer.ini`, `seer.log`, `seer.prev.log`, `mod_offsets.json`, any `mod_offsets(date_time).json`, `mod_features.json`, `mod_menu.json`, the `dump` folder, and any `.bak` or `.broken.*` copies of these. An exported menu DLL also writes `seer_player.json`. If you replaced a file that was already there, put your backup back.
 
-If the game's folder was not writable, those files are in `%AppData%\Seer\` instead. .NET and Godot C# games also leave a copy of the C# bridge in `%TEMP%\Seer\`.
+If the game's folder was not writable, those files are in `%AppData%\Seer\` instead. Seer also keeps one small record per game in `%AppData%\Seer\games\`. Press **Forget this game** on Start here to delete it, or delete the folder. .NET and Godot C# games also leave a copy of the C# bridge in `%TEMP%\Seer\`.
 
 ## Which file to use
 
@@ -52,13 +52,20 @@ Seer reads the game's classes from the running game. The game has already decryp
 
 Shows the game Seer found (name, engine, version, graphics API, exe) and the next steps. Start with **Find common cheats** if the game has class names (Unity, Unreal, Godot), or **Find a value** if it does not.
 
+Seer remembers each game you use it with. The next time, Start here says when Seer first saw the game and what changed since your last launch, such as a new version or changed code files. After an update, it also says how many of your saved offsets moved. The record stays on your PC. **Forget this game** deletes it and keeps your features and offsets.
+
 ![Start here](screenshots/20-start-here.png)
 
 ## Discover
 
-Seer looks through the game's classes for names like health, gold, speed, god mode and debug, and lists the best matches per category. Switches can be flipped and numbers changed right there, and values refresh every 2 seconds. Test in game, then **Save as feature**. Actions (methods with no arguments) have a **Run** button. Methods that take one true or false value, like `SetGodMode(bool)`, get **On** and **Off** buttons. Get and Set pairs such as `GetHealth()` and `SetHealth(float)` show as one value: some games keep the real value there, not in a field.
+Seer looks through the game's classes for names like health, gold, speed, god mode and debug, and lists the best matches per category. Switches can be flipped and numbers changed right there, and values refresh every 2 seconds. Test in game, then **Save as feature**. Each row names the object it acts on. Actions (methods with no arguments) have a **Run** button. Methods that take up to six numbers, true or false values, text or named choices have a **Run...** button that asks for each value first. A feature saved from one sends the same values every time. Methods that take one true or false value, like `SetGodMode(bool)`, get **On** and **Off** buttons. Get and Set pairs such as `GetHealth()` and `SetHealth(float)` show as one value: some games keep the real value there, not in a field.
 
-In Unreal games, a row with a value or a button has a live object right now. The other rows need you to be further into the game, for example in a level with your character.
+Every row in a category works right now. **Not usable right now**, at the bottom, lists what Seer found but cannot use, with the reason:
+
+- *No live object*: load into the world and press **Look again**.
+- *Read-only*: the game does not let the value be changed.
+- *Needs a value Seer cannot supply*: the function takes something like a position or an object. The Explorer can fill in some of these.
+- *Seer has not found how to call functions in this game*: see [the offsets format](offsets-format.md#unreal).
 
 In Unity Mono and .NET games, Discover also checks stored player and world data, including up to 64 entries per array or list. The owner column shows which entry supplied the value. For example, `Players[1]` is the second slot. An index follows the slot if the game reorders its players. Open Discover again after a scene change to find new objects. The scan limits how many objects it visits, and each category shows up to ten matches.
 
@@ -199,7 +206,7 @@ Repairs are live right away but are lost on restart until you press **Save**. A 
 
 ## Patch Diff and Codegen
 
-Compare two offsets files: the saved file, this session, or any file you upload or drop. Changes are marked moved, renamed, broken, added or removed. Export the result as `mod_offsets.json`, `offsets.hpp` or `Offsets.cs`.
+Compare two offsets files: the saved file, this session, or any file you upload or drop. Each side can have its own file. Changes are marked moved, renamed, broken, added or removed. Export the result as `mod_offsets.json`, `offsets.hpp` or `Offsets.cs`.
 
 Try it with `examples/offsets/mod_offsets_v1.0.json` and `mod_offsets_v1.1.json`.
 

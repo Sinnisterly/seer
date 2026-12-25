@@ -1,9 +1,11 @@
 // Home: what game this is, what Seer found by itself, and where to start.
-import { useEffect, type ReactNode } from "react";
-import type { GameInfo, Hint, MenuStatus, TargetList } from "../protocol";
+import { useEffect, useState, type ReactNode } from "react";
+import type { GameHistory, GameInfo, Hint, MenuStatus, TargetList } from "../protocol";
 import { useEvent, useRequest, useStore } from "../lib/store";
 import { Icon } from "../ui/Icon";
 import { Kbd, Switch } from "../ui/controls";
+import { Dialog } from "../ui/Dialog";
+import { useToast } from "../ui/Toast";
 import { Term } from "../ui/Term";
 import { Tip } from "../ui/Tooltip";
 
@@ -42,15 +44,62 @@ function Step({ n, done, title, children, action }: { n: number; done: boolean; 
   );
 }
 
+// What Seer remembers about this game from earlier launches.
+export function HistoryNote({ history: h, game, engine, offsets, onOffsets, onForget }: {
+  history: GameHistory; game: string; engine: string; offsets: { total: number; moved: number; broken: number }; onOffsets: () => void; onForget: () => void;
+}) {
+  const first = new Date(h.firstSeen).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+  const files = h.changes.filter((c) => c.what === "file").map((c) => c.label);
+  const lines = h.changes.filter((c) => c.what !== "file").map((c) => `${c.label} ${[c.from, c.to].filter(Boolean).join(" to ")}.`);
+  if (files.length) lines.push(`Game code changed: ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}.`);
+  const { total, moved, broken } = offsets;
+  return (
+    <section className="card history-card" aria-label="What Seer remembers about this game">
+      <div className="card-body col" style={{ gap: 6 }} role="status">
+        {h.state === "waiting" && <div>Checking whether Seer has seen this game before...</div>}
+        {h.state === "new" && <div>New game. Seer will remember it from now on.</div>}
+        {(h.state === "same" || h.state === "changed") && <div>Seer has seen this game before. {game}, {engine}, first seen {first}, {h.launches} {h.launches === 1 ? "launch" : "launches"}.</div>}
+        {h.state === "same" && <div className="muted">Nothing changed since last time.</div>}
+        {h.state === "changed" && (
+          <>
+            <strong>The game was updated since last time.</strong>
+            {lines.map((l) => <div key={l}>{l}</div>)}
+            {total > 0 && (
+              <div>
+                {moved} of {total} saved offsets moved and were repaired.{broken > 0 && ` ${broken} ${broken === 1 ? "needs" : "need"} a look.`}{" "}
+                <button className="link" onClick={onOffsets}>Open Offsets &amp; Log</button>
+              </div>
+            )}
+          </>
+        )}
+        {h.state !== "waiting" && <button className="btn sm ghost" style={{ alignSelf: "flex-start" }} onClick={onForget}>Forget this game</button>}
+      </div>
+    </section>
+  );
+}
+
 export function Home({ go, featCount, problems }: { go: Go; featCount: number; problems: number }) {
-  const { settings, setSettings, hello } = useStore();
+  const { settings, setSettings, hello, t } = useStore();
   const info = useRequest<GameInfo>("game.info", {});
   const menu = useRequest<{ status: MenuStatus; hint: Hint }>("menu.status", {});
   const targets = useRequest<TargetList>("targets.list", {});
   useEvent("menu", () => menu.reload());
   const g = info.data;
+  const toast = useToast();
+  const [forgetting, setForgetting] = useState(false);
+  const forget = async () => {
+    setForgetting(false);
+    try {
+      await t.request("game.forget");
+      toast("success", "Forgotten", "Seer deleted what it remembered about this game.");
+      info.reload();
+    } catch (e) {
+      toast("error", "Could not forget this game", e instanceof Error ? e.message : String(e));
+    }
+  };
+  const saved = targets.data?.targets ?? [];
   // The game's own version and graphics API come from inside the game once it has loaded. Ask again until then.
-  const settled = !!g && g.graphicsConfirmed && !!g.version;
+  const settled = !!g && g.graphicsConfirmed && !!g.version && g.history?.state !== "waiting";
   useEffect(() => {
     if (settled) return;
     const id = setInterval(() => info.reload(), 4000);
@@ -70,6 +119,22 @@ export function Home({ go, featCount, problems }: { go: Go; featCount: number; p
           <p>Seer looks inside the running game so you can find values, change them, and turn them into features for your mod menu.</p>
         </div>
       </div>
+
+      {g?.history && (
+        <HistoryNote
+          history={g.history} game={g.product || g.display} engine={g.engineName}
+          offsets={{ total: saved.length, moved: saved.filter((x) => x.status === "healed").length, broken: problems }}
+          onOffsets={() => go("health")} onForget={() => setForgetting(true)}
+        />
+      )}
+      <Dialog
+        open={forgetting}
+        onClose={() => setForgetting(false)}
+        title="Forget this game?"
+        footer={<><button className="btn" onClick={() => setForgetting(false)}>Cancel</button><button className="btn primary" onClick={forget}>Forget this game</button></>}
+      >
+        <p>Seer will delete what it remembers about this game and treat it as new. Your saved features and offsets stay.</p>
+      </Dialog>
 
       <section className="card game-card" aria-labelledby="game-h">
         <div className="card-body">

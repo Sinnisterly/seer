@@ -442,9 +442,12 @@ public:
         json fields = json::array(), methods = json::array(), base = json::array();
         for (auto& f : fields_of(k)) {
             if (f.name.find('<') != std::string::npos) continue;
-            fields.push_back({ { "name", f.name }, { "type", f.type_name }, { "offset", util::hex(f.offset) }, { "static", f.is_static } });
+            fields.push_back({ { "name", f.name }, { "type", f.type_name }, { "offset", util::hex(f.offset) }, { "static", f.is_static },
+                               { "const", (f.flags & FIELD_LITERAL) != 0 }, { "readonly", (f.flags & FIELD_INITONLY) != 0 }, { "writable", writable(f) } });
         }
-        for (auto& p : props_of(k, false)) fields.push_back({ { "name", p.name }, { "type", friendly(p.type) }, { "property", true }, { "static", p.is_static } });
+        for (auto& p : props_of(k, false))
+            fields.push_back({ { "name", p.name }, { "type", friendly(p.type) }, { "property", true }, { "static", p.is_static },
+                               { "const", false }, { "readonly", !p.set }, { "writable", p.set && editable(p.type) } });
         for (void* m : methods_of(k)) methods.push_back(method_row(m));
         for (void* p = m_api.class_get_parent(k); p; p = m_api.class_get_parent(p)) base.push_back(full_name(p));
         return { { "name", full_name(k) }, { "base", base }, { "fields", fields }, { "methods", methods } };
@@ -500,12 +503,12 @@ public:
         }
         Operation lock(*this);
         if (!attach() || !r.contains("categories")) return r;
-        std::unordered_map<std::string, bool> live;
+        std::unordered_map<std::string, std::string> live;  // class id to its live object's name, or empty
         std::vector<std::string> todo;  // the best of every category first
         for (size_t i = 0; i < 40; i++)
             for (auto& cat : r["categories"])
                 if (i < cat["items"].size())
-                    if (std::string cid = cat["items"][i].value("classId", ""); live.emplace(cid, false).second) todo.push_back(cid);
+                    if (std::string cid = cat["items"][i].value("classId", ""); live.emplace(cid, "").second) todo.push_back(cid);
         try {
             // Short turns on the game's thread, so the game keeps running in between.
             const auto deadline = GetTickCount64() + 4000;
@@ -515,7 +518,7 @@ public:
                     do {
                         const auto& cid = todo[next++];
                         void* k = cls_from_id(cid);
-                        live[cid] = k && find_instance(k, true) != 0;
+                        if (uintptr_t o = k ? find_instance(k, true) : 0) live[cid] = obj_title(o);
                     } while (next < todo.size() && GetTickCount64() < stop);
                     return json();
                 }, 6000);
@@ -523,48 +526,68 @@ public:
         }
         for (auto& cat : r["categories"]) {
             json keep = json::array();
+            std::set<std::string> listed;  // overloads share a row
             for (auto& it : cat["items"]) {
                 void* k = cls_from_id(it.value("classId", ""));
                 if (!k) continue;
                 std::string mname = it.value("member", "");
+                if (mname.starts_with(".") || mname.find('<') != std::string::npos) continue;
+                if (!listed.insert(it.value("classId", "") + " " + mname).second) continue;
                 json ref = { { "ns", safe(m_api.class_get_namespace(k)) }, { "class", class_label(k) } };
                 bool st = false;
+                std::string why;
                 if (it.value("action", false)) {
+                    if (self::callback_name(mname)) continue;
+                    // Of several overloads, one Seer can supply wins.
                     void* m = nullptr;
-                    for (void* x : methods_of(k))
-                        if (safe(m_api.method_get_name(x)) == mname) { m = x; break; }
+                    Params params;
+                    for (void* x : methods_of(k)) {
+                        if (safe(m_api.method_get_name(x)) != mname) continue;
+                        Params p = params_of(x);
+                        if (!m || p.missing.empty()) m = x, params = std::move(p);
+                        if (params.missing.empty()) break;
+                    }
                     if (!m) continue;
-                    uint32_t pc = m_api.method_get_param_count(m);
-                    bool bool_arg = pc == 1 && m_api.method_get_param && m_api.type_get_type(m_api.method_get_param(m, 0)) == 0x02;
-                    if (pc != 0 && !bool_arg) continue;
+                    const uint32_t pc = m_api.method_get_param_count(m);
                     ref["method"] = mname;
                     ref["params"] = pc;
                     json signature = json::array();
                     for (uint32_t i = 0; i < pc && m_api.method_get_param; i++) signature.push_back(friendly(m_api.method_get_param(m, i)));
                     ref["signature"] = signature;
-                    it["argType"] = bool_arg ? "bool" : "";
+                    it["argType"] = pc == 1 && params.list.size() == 1 && params.list[0]["kind"] == "bool" ? "bool" : "";
+                    it["params"] = std::move(params.list);
+                    if (!params.missing.empty()) why = self::reason::needs(params.missing);
+                    if (pc) it["score"] = it.value("score", 0) - 5;
                     st = is_static(m);
                 } else {
-                    auto f = field_named(k, mname);
-                    if (f) {
+                    if (auto f = field_named(k, mname)) {
+                        if (f->flags & FIELD_LITERAL) continue;  // a constant
                         ref["field"] = mname;
                         st = f->is_static;
-                    } else if (auto p = prop_named(k, mname)) {
+                        if (!writable(*f)) why = self::reason::read_only;
+                    } else if (auto p = prop_named(k, mname); p && p->get) {
                         ref["property"] = mname;
                         st = p->is_static;
+                        if (!p->set || !editable(p->type)) why = self::reason::read_only;
                     } else {
                         continue;
                     }
                     ref["type"] = it.value("type", "");
                 }
+                const std::string& object = live[it.value("classId", "")];
+                const bool is_live = st || !object.empty();
+                if (why.empty() && !is_live) why = self::reason::no_object;
                 ref["instance"] = st ? "static" : "first";
                 it["ref"] = ref;
-                it["live"] = st || live[it.value("classId", "")];
-                if (it["live"].get<bool>()) it["score"] = it.value("score", 0) + 20;
+                it["live"] = is_live;
+                it["usable"] = why.empty();
+                it["reason"] = why;
+                it["target"] = st ? "static" : object;
+                if (is_live) it["score"] = it.value("score", 0) + 20;
                 keep.push_back(it);
             }
+            // Not cut here: discover_split keeps the best usable rows.
             std::stable_sort(keep.begin(), keep.end(), [](const json& x, const json& y) { return x.value("score", 0) > y.value("score", 0); });
-            if (keep.size() > 10) keep.erase(keep.begin() + 10, keep.end());
             cat["items"] = keep;
         }
         try {
@@ -645,6 +668,8 @@ public:
                 }
                 cs += is_enum ? "enum " : is_vt ? "struct " : is_if ? "interface " : "class ";
                 cs += cn;
+                if (is_enum && enum_base(k) != 0x08 && m_api.class_enum_basetype)
+                    if (void* bt = m_api.class_enum_basetype(k)) cs += " : " + friendly(bt, true);
                 void* parent = m_api.class_get_parent(k);
                 if (parent && !is_enum && !is_vt) {
                     std::string pn = full_name(parent);
@@ -657,7 +682,7 @@ public:
                 for (auto& f : fields_of(k, false)) {
                     if (is_enum && !(f.flags & FIELD_LITERAL)) continue;
                     if (is_enum) {
-                        json v = enum_literal(f);
+                        json v = enum_literal(f, k);
                         fields_text += std::format("    {} = {},\n", f.name, v.is_null() ? "?" : v.dump());
                         continue;
                     }
@@ -666,7 +691,10 @@ public:
                     else if (f.is_static) mods += "static ";
                     if (f.flags & FIELD_INITONLY) mods += "readonly ";
                     std::string off = (f.flags & FIELD_LITERAL) ? "" : std::format(" // 0x{:X}", f.is_static ? f.offset : f.offset - std::min(f.offset, adjust));
-                    fields_text += std::format("    {}{} {};{}\n", mods, friendly(f.type, true), f.name, off);
+                    std::string value;
+                    if (f.flags & FIELD_LITERAL)
+                        if (json v = enum_literal(f); !v.is_null()) value = " = " + v.dump();
+                    fields_text += std::format("    {}{} {}{};{}\n", mods, friendly(f.type, true), f.name, value, off);
                 }
                 if (!fields_text.empty()) cs += "    // Fields\n" + fields_text;
                 std::string props_text;
@@ -1077,7 +1105,7 @@ private:
     {
         std::string n = safe(m_api.class_get_name(k));
         if (m_api.class_get_declaring_type)
-            for (void* d = m_api.class_get_declaring_type(k); d; d = m_api.class_get_declaring_type(d)) n = safe(m_api.class_get_name(d)) + "." + n;
+            for (void* d = m_api.class_get_declaring_type ? m_api.class_get_declaring_type(k) : nullptr; d; d = m_api.class_get_declaring_type(d)) n = safe(m_api.class_get_name(d)) + "." + n;
         return n;
     }
 
@@ -1299,10 +1327,43 @@ private:
         if (m_api.type_is_byref && m_api.type_is_byref(t)) return false;
         if (kPrim.count(te) || te == T_STRING) return true;
         if (te == T_VALUETYPE) {
-            void* k = m_api.class_from_type ? m_api.class_from_type(t) : nullptr;
+            void* k = class_from(t);
             return k && (is_enum(k) || struct_fields(k).size() > 0);
         }
         return te == T_CLASS || te == T_OBJECT;  // an obj: id
+    }
+
+    // A function's parameters for Discover. missing names the first one Seer cannot supply.
+    struct Params
+    {
+        json list = json::array();
+        std::string missing;
+    };
+    Params params_of(void* m)
+    {
+        Params out;
+        const uint32_t pc = m_api.method_get_param_count(m);
+        if (pc > 6) out.missing = "more than six values";
+        if (m_api.method_is_generic && m_api.method_is_generic(m)) out.missing = "a generic type";
+        for (uint32_t i = 0; i < pc && out.missing.empty(); i++) {
+            void* t = m_api.method_get_param ? m_api.method_get_param(m, i) : nullptr;
+            if (!t) { out.missing = "an unknown type"; break; }
+            const int te = m_api.type_get_type(t);
+            std::string name = m_api.method_get_param_name ? safe(m_api.method_get_param_name(m, i)) : "";
+            json p = { { "name", name.empty() ? "arg" + std::to_string(i + 1) : name }, { "type", friendly(t) } };
+            void* k = te == T_VALUETYPE ? class_from(t) : nullptr;
+            if (m_api.type_is_byref && m_api.type_is_byref(t)) out.missing = friendly(t);
+            else if (te == 0x02) p["kind"] = "bool";
+            else if (te >= 0x04 && te <= 0x0D) p["kind"] = "number";  // int8 to double
+            else if (te == T_STRING) p["kind"] = "string";
+            else if (is_enum(k)) {
+                p["kind"] = "enum";
+                p["choices"] = json::array();
+                for (auto& [n, v] : enum_values(k)) p["choices"].push_back({ { "name", n }, { "value", v } });
+            } else out.missing = friendly(t);
+            if (out.missing.empty()) out.list.push_back(std::move(p));
+        }
+        return out;
     }
 
     json method_row(void* m)
@@ -1325,6 +1386,16 @@ private:
 
     // ---- types and values ---------------------------------------------------
 
+    // Optional exports: null without them.
+    void* class_from(void* t) { return t && m_api.class_from_type ? m_api.class_from_type(t) : nullptr; }
+    void* class_named(void* img, const std::string& ns, const std::string& name)
+    {
+        if (m_api.class_from_name) return m_api.class_from_name(img, ns.c_str(), name.c_str());
+        for (void* k : classes_of(img))
+            if (class_label(k) == name && safe(m_api.class_get_namespace(k)) == ns) return k;
+        return nullptr;
+    }
+
     bool is_enum(void* k) { return m_api.class_is_enum && k && m_api.class_is_enum(k); }
 
     // A type stored inline (struct, enum, primitive) rather than as a reference.
@@ -1334,7 +1405,7 @@ private:
         int te = m_api.type_get_type(t);
         if (kPrim.count(te) || te == T_VALUETYPE) return true;
         if (te == T_GENERICINST && m_api.class_from_type && m_api.class_is_valuetype) {
-            void* k = m_api.class_from_type(t);
+            void* k = class_from(t);
             return k && m_api.class_is_valuetype(k);
         }
         return false;
@@ -1345,7 +1416,7 @@ private:
         int te = m_api.type_get_type(t);
         if (size_t s = kPrimSize(te)) return s;
         if (!value_type(t)) return P;
-        void* k = m_api.class_from_type(t);
+        void* k = class_from(t);
         uint32_t align = 0;
         int32_t s = k && m_api.class_value_size ? m_api.class_value_size(k, &align) : 0;
         return s > 0 ? (size_t)s : 0;
@@ -1354,16 +1425,18 @@ private:
     // The underlying number type of an enum.
     int enum_base(void* k)
     {
-        void* bt = m_api.class_enum_basetype ? m_api.class_enum_basetype(k) : nullptr;
+        void* bt = k && m_api.class_enum_basetype ? m_api.class_enum_basetype(k) : nullptr;
         int te = bt ? m_api.type_get_type(bt) : 0x08;
         return kPrimSize(te) ? te : 0x08;
     }
 
-    json enum_literal(const Field& f)
+    // A constant's number. owner is the enum that declares it, when that is what is being read.
+    json enum_literal(const Field& f, void* owner = nullptr)
     {
+        const int te = f.tenum == T_VALUETYPE ? enum_base(owner ? owner : class_from(f.type)) : f.tenum;
         alignas(16) uint8_t buf[16] = {};
-        if (!m_api.field_static_get_value || !guarded([&] { m_api.field_static_get_value(f.f, buf); }).ok) return nullptr;
-        return read_typed((uintptr_t)buf, kPrim.at(f.tenum == T_VALUETYPE ? 0x08 : (kPrim.count(f.tenum) ? f.tenum : 0x08)));
+        if (!kPrim.count(te) || !m_api.field_static_get_value || !guarded([&] { m_api.field_static_get_value(f.f, buf); }).ok) return nullptr;
+        return read_typed((uintptr_t)buf, kPrim.at(te));
     }
 
     // name -> value for every value of an enum.
@@ -1419,7 +1492,7 @@ private:
         if (auto it = kPrim.find(te); it != kPrim.end()) return read_typed(at, it->second);
         if (te == T_STRING) return managed_string(ptr_at(at));
         if (value_type(t)) {
-            void* k = m_api.class_from_type(t);
+            void* k = class_from(t);
             if (is_enum(k)) {
                 json n = read_typed(at, kPrim.at(enum_base(k)));
                 if (!n.is_number()) return nullptr;
@@ -1448,11 +1521,13 @@ private:
         int te = m_api.type_get_type(t);
         if (kPrim.count(te) || te == T_STRING) return true;
         if (te == T_VALUETYPE) {
-            void* k = m_api.class_from_type(t);
+            void* k = class_from(t);
             return is_enum(k) || !struct_fields(k).empty();
         }
         return false;
     }
+
+    bool writable(const Field& f) { return editable(f.type, f.flags) && !(f.flags & FIELD_INITONLY && f.is_static); }
 
     // Turns a dashboard value into what the runtime stores for type t.
     // Value types fill buf; reference types return the object pointer in ref.
@@ -1475,7 +1550,7 @@ private:
             return;
         }
         if (value_type(t)) {
-            void* k = m_api.class_from_type(t);
+            void* k = class_from(t);
             if (is_enum(k)) {
                 json n = v;
                 if (v.is_string()) {
@@ -1635,7 +1710,7 @@ private:
         for (void* img : m_images) {
             std::string n = safe(m_api.image_get_name(img));
             if (n.rfind("UnityEngine", 0) != 0) continue;
-            if ((hit = m_api.class_from_name(img, "UnityEngine", name.c_str()))) break;
+            if ((hit = class_named(img, "UnityEngine", name))) break;
         }
         m_unity[name] = hit;
         return hit;
@@ -1820,7 +1895,7 @@ private:
     json field_row(const Field& f, uintptr_t o)
     {
         json v = o ? value_of(f.type, o + f.offset) : value_of(f.type, 0, &f);
-        json r = member(f.name, f.type_name, v, "field", editable(f.type, f.flags) && !(f.flags & FIELD_INITONLY && f.is_static));
+        json r = member(f.name, f.type_name, v, "field", writable(f));
         if (!o && f.is_static) r["static"] = true;
         if (o) {
             r["offset"] = util::hex(f.offset);
@@ -2010,7 +2085,7 @@ private:
         for (void* img : m_images) {
             std::string in = safe(m_api.image_get_name(img));
             if (!asmn.empty() && in != asmn && in != asmn + ".dll") continue;
-            if (void* k = m_api.class_from_name(img, ns.c_str(), cn.c_str())) return k;
+            if (void* k = class_named(img, ns, cn)) return k;
             if (leaf != cn)
                 for (void* k : classes_of(img))
                     if (safe(m_api.class_get_name(k)) == leaf && class_label(k) == cn && safe(m_api.class_get_namespace(k)) == ns) return k;
@@ -2293,7 +2368,7 @@ private:
                 if (instance_for(ref, k) != o || !value_of(f.type, o + f.offset).is_number()) continue;
                 out.push_back({{"category","nested"},{"owner",path.substr(path.find("::")+2)},{"member",f.name},
                     {"label",f.name},{"type",f.type_name},{"kind","field"},{"action",false},{"score",100},
-                    {"classId",cls_id(k)},{"live",true},{"ref",ref}});
+                    {"classId",cls_id(k)},{"live",true},{"ref",ref},{"usable",true},{"reason",""},{"target",obj_title(o)}});
             }
         }
         return out;

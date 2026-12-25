@@ -1,8 +1,10 @@
 #pragma once
 // Self-finding: what game this is, what it runs on, and tools that find things
 // in it without names (value scanner) or write everything out (dumper).
+#include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 
 #include "loathe/engine.hpp"
 #include "loathe/json.hpp"
@@ -17,6 +19,20 @@ json game_info();                 // everything the Home page shows
 std::string graphics();           // dx11, dx12, vulkan, opengl, dx9 or ""
 void set_graphics(const std::string& api, bool confirmed);  // the overlay confirms what actually draws
 std::string version_string(const std::filesystem::path& file, const wchar_t* key);  // StringFileInfo value
+
+// ---- game records (history.cpp) ----
+std::filesystem::path install_folder(const std::filesystem::path& exe);
+std::string record_name(const std::filesystem::path& exe);       // file name under %AppData%\Seer\games
+std::string steam_build(const std::filesystem::path& folder);    // buildid from the app manifest, or ""
+std::string module_id(std::string_view file);                    // a .NET file's MVID, or ""
+uint32_t pe_stamp(const std::filesystem::path& file);            // PE build stamp, or 0
+std::string code_stamp(const std::filesystem::path& exe);        // Unity code file's stamp for the build name, or ""
+json fingerprint(const std::string& engine, const std::filesystem::path& exe);  // {file name: stamp}
+json compare_game(const std::filesystem::path& record, const json& now);        // reads, compares, saves
+void history_tick();              // worker thread: compares once the engine has answered
+json game_history();              // null in an exported menu
+bool forget_game();
+bool engine_reported();           // gameinfo.cpp: the engine has said what it can about the game
 
 // ---- value scanner (value_scan.cpp) ----
 json scan_first(const json& args);   // {type, value}
@@ -75,5 +91,16 @@ struct Candidate
 // "m_maxHealth" to {"max", "health"}
 std::vector<std::string> words_of(const std::string& name);
 json discover_rank(const std::vector<Candidate>& list, int scanned, size_t keep = 10);
+
+// Why a Discover row cannot be used. managed/LoatheBridge/Discover.cs has the same texts.
+namespace reason {
+inline constexpr const char* no_object = "No live object. Load into the world and press Look again.";
+inline constexpr const char* read_only = "Read-only.";
+inline constexpr const char* no_call = "Seer has not found how to call functions in this game.";
+std::string needs(const std::string& type);
+}
+bool callback_name(const std::string& name);
+// Moves rows with usable = false out of the categories into reply["unusable"], at most 40.
+json discover_split(json reply, size_t keep = 10);
 
 }

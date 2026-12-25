@@ -38,6 +38,14 @@ func is_god_mode() -> bool:
 func on_debug_pressed() -> void:
 	pass
 
+func god_burst(on: bool, power: int, label: String) -> void:
+	invincible = on
+	lives = power
+	title = label
+
+func fly_to(where: Vector2) -> void:
+	position = where
+
 func heal() -> void:
 	stats.health = stats.max_health
 

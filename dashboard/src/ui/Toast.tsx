@@ -57,16 +57,23 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     }
   }, [close]);
 
+  const newest = toasts.at(-1)?.id ?? 0;
+  const raised = useRef(0);
   useLayoutEffect(() => {
     const el = region.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
     if (!el) return;
     try {
-      if (toasts.length) el.showPopover?.();
-      else el.hidePopover?.();
+      if (!toasts.length) el.hidePopover?.();
+      else if (newest > raised.current) {
+        // Shown again for each new toast, so it is above a dialog that opened after the last one.
+        raised.current = newest;
+        if (el.matches(":popover-open")) el.hidePopover?.();
+        el.showPopover?.();
+      }
     } catch {
       /* state already matches */
     }
-  }, [toasts.length]);
+  }, [toasts.length, newest]);
 
   useEffect(() => {
     const onError = (e: PromiseRejectionEvent) => console.warn(e.reason);

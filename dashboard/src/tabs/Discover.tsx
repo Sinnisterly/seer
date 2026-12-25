@@ -11,19 +11,23 @@ import { Term } from "../ui/Term";
 import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
 import { FeatureDialog } from "./dialogs";
+import { CallDialog, show } from "./CallDialog";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-function pickedOf(engine: EngineId, it: DiscoverItem): Picked | null {
+function pickedOf(engine: EngineId, it: DiscoverItem): (Picked & { params?: DiscoverItem["params"] }) | null {
   if (!it.ref) return null;
   const { engine: _e, ...entry } = it.ref as Record<string, Json>;
   return {
     engine, label: `${it.owner}.${it.member}`, ref: { engine, ...it.ref }, valueType: it.action ? "float" : valueTypeOf(engine, it.type),
-    value: it.value, isMethod: it.action, boolArg: it.argType === "bool", pin: { section: engine === "unity" ? "unity" : engine, name: `${it.owner}.${it.member}`, entry },
+    value: it.value, isMethod: it.action, boolArg: it.action && takesBool(it), params: it.action ? it.params : undefined, pin: { section: engine === "unity" ? "unity" : engine, name: `${it.owner}.${it.member}`, entry },
   };
 }
 
 const keyOf = (it: DiscoverItem) => JSON.stringify([it.owner, it.member, it.ref]);
+
+// A function with one true or false parameter gets On and Off buttons instead of a dialog.
+const takesBool = (it: DiscoverItem) => it.argType === "bool" || (it.params?.length === 1 && it.params[0].kind === "bool");
 
 // "t:Player, assembly_valheim": what the Explorer and the bridge use to find a class.
 export function classIdOf(it: DiscoverItem) {
@@ -77,15 +81,16 @@ function Value({ engine, it, live }: { engine: EngineId; it: DiscoverItem; live:
 function Action({ engine, it }: { engine: EngineId; it: DiscoverItem }) {
   const { t } = useStore();
   const toast = useToast();
+  const [asking, setAsking] = useState(false);
   const call = async (args: Json[]) => {
     try {
-      await t.request("ref.call", { ref: { engine, ...it.ref }, args });
-      toast("success", `Ran ${it.member}${args.length ? `(${args.join(", ")})` : ""}`, "Check the game.");
+      const r = await t.request<{ result?: Json } | null>("ref.call", { ref: { engine, ...it.ref }, args });
+      toast("success", `Ran ${it.member}${args.length ? `(${args.join(", ")})` : ""}`, r?.result == null ? "Check the game." : `It returned ${show(r.result)}.`);
     } catch (e) {
       toast("error", `Could not run ${it.member}`, errText(e));
     }
   };
-  if (it.argType === "bool") {
+  if (takesBool(it)) {
     return (
       <div className="seg" role="group" aria-label={it.label}>
         <Tip content={`Call ${it.member}(true)`}><button onClick={() => call([true])}>On</button></Tip>
@@ -93,10 +98,42 @@ function Action({ engine, it }: { engine: EngineId; it: DiscoverItem }) {
       </div>
     );
   }
+  if (it.params?.length) {
+    return (
+      <>
+        <Tip content="Type the values, then run it in the game">
+          <button className="btn sm" onClick={() => setAsking(true)} aria-label={`Run ${it.label} with values`}><Icon name="play" size={12} /> Run...</button>
+        </Tip>
+        {asking && <CallDialog name={it.member} params={it.params} onCall={call} onClose={() => setAsking(false)} />}
+      </>
+    );
+  }
   return (
     <Tip content="Run it once in the game">
       <button className="btn sm" onClick={() => call([])}><Icon name="play" size={12} /> Run</button>
     </Tip>
+  );
+}
+
+// Rows Seer found but cannot change or run yet, each with why. Closed until asked for.
+export function Unusable({ items, onOpen }: { items: DiscoverItem[]; onOpen?: (it: DiscoverItem) => void }) {
+  if (!items.length) return null;
+  return (
+    <details className="card unusable">
+      <summary>Not usable right now ({items.length})</summary>
+      <ul className="disc-list">
+        {items.map((it, i) => (
+          <li key={i} className="disc-row">
+            <div className="grow" style={{ minWidth: 0 }}>
+              <div className="disc-label ellipsis">{it.label}</div>
+              <div className="disc-where mono ellipsis">{it.owner}.{it.member}</div>
+              <div className="muted">{it.reason}</div>
+            </div>
+            {onOpen && (it.classId || it.ref) && <IconBtn icon="explorer" tip={`Open ${it.owner}.${it.member} in the Explorer`} onClick={() => onOpen(it)} />}
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
@@ -111,6 +148,8 @@ export function Discover({ openInExplorer, go }: { openInExplorer: (engine: Engi
   const empty = (r.data?.categories ?? []).filter((c) => c.items.length === 0).map((c) => c.label);
 
   // Keep the shown values live: one batched read every 2 seconds while the page is visible.
+  const unusable = r.data?.unusable ?? [];
+  const openRow = (it: DiscoverItem) => openInExplorer(engine, classIdOf(it), it.owner, it.kind === "accessor" ? undefined : it.member);
   const [live, setLive] = useState<Record<string, Json>>({});
   const shownItems = useMemo(
     () => cats.flatMap((c) => (open[c.id] ? c.items : c.items.slice(0, 4))).filter((it) => it.ref && !it.action),
@@ -156,6 +195,13 @@ export function Discover({ openInExplorer, go }: { openInExplorer: (engine: Engi
         <Empty icon="alert" title="Could not look through the game">{r.error}</Empty>
       ) : r.loading && !r.data ? (
         <div className="discover-grid">{Array.from({ length: 4 }, (_, i) => <div key={i} className="card skeleton" style={{ height: 180 }} />)}</div>
+      ) : cats.length === 0 && unusable.length > 0 ? (
+        <>
+          <Empty icon="search" title="Nothing here can be used yet" action={<button className="btn primary" onClick={() => r.reload()} disabled={r.loading}><Icon name="refresh" size={14} /> Look again</button>}>
+            Seer found things in the game, but none can be changed or run right now. That is normal on the main menu. Load into the world, then press Look again.
+          </Empty>
+          <Unusable items={unusable} onOpen={openRow} />
+        </>
       ) : cats.length === 0 ? (
         <Empty icon="search" title="Nothing found by name" action={<button className="btn primary" onClick={() => go("scanner")}>Find a value instead</button>}>
           {r.data?.note ?? "This game uses names Seer does not recognize, or it has not loaded the world yet. Load into the game and press Look again, or find a value by its number."}
@@ -187,14 +233,15 @@ export function Discover({ openInExplorer, go }: { openInExplorer: (engine: Engi
                         <Tip content={<>{it.label}<br /><span className="mono">{it.owner}.{it.member}{!it.action && ` (${it.type})`}</span></>}>
                           <div className="grow" style={{ minWidth: 0 }} tabIndex={0}>
                             <div className="disc-label ellipsis">{it.label}{i === 0 && <span className="badge ok best">Best match</span>}</div>
-                            <div className="disc-where mono ellipsis">{it.owner}.{it.member} <span className="faint">{it.action ? (it.argType === "bool" ? "on or off" : "action") : it.type}</span></div>
+                            <div className="disc-where mono ellipsis">{it.owner}.{it.member} <span className="faint">{it.action ? (takesBool(it) ? "on or off" : "action") : it.type}</span></div>
+                            {it.target && <div className="faint ellipsis" style={{ fontSize: 12 }}>{it.target === "static" ? "Shared by the whole game" : `On ${it.target}`}</div>}
                           </div>
                         </Tip>
                         <Value engine={engine} it={it} live={live[keyOf(it)]} />
                         {it.action && it.ref && <Action engine={engine} it={it} />}
-                        {it.ref && <IconBtn icon="features" tip={it.argType === "bool" ? "Save as an on/off feature" : "Save as a feature"} onClick={() => setFeature(pickedOf(engine, it))} />}
+                        {it.ref && <IconBtn icon="features" tip={takesBool(it) ? "Save as an on/off feature" : "Save as a feature"} onClick={() => setFeature(pickedOf(engine, it))} />}
                         {(it.classId || it.ref) && (
-                          <IconBtn icon="explorer" tip="Open it in the Explorer" onClick={() => openInExplorer(engine, classIdOf(it), it.owner, it.kind === "accessor" ? undefined : it.member)} />
+                          <IconBtn icon="explorer" tip="Open it in the Explorer" onClick={() => openRow(it)} />
                         )}
                       </li>
                     ))}
@@ -209,6 +256,7 @@ export function Discover({ openInExplorer, go }: { openInExplorer: (engine: Engi
             })}
           </div>
           {empty.length > 0 && <p className="faint" style={{ marginTop: 14 }}>Nothing found for: {empty.join(", ")}. Try Find a value for those.</p>}
+          <Unusable items={unusable} onOpen={openRow} />
           <p className="faint">Looked through {r.data?.scanned ?? 0} classes.</p>
         </>
       )}

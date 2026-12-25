@@ -4,7 +4,7 @@
 import type { FeatureDef, FeatureView, HookRow, Inspection, Json, LogLine, Reply, Request, Settings, Status, Target, TreeNode } from "../protocol";
 import { makeGodot, makeUnity, makeUnreal, sim, type MockEngine } from "./engines";
 import * as M from "./memory";
-import { SelfFind } from "./selffind";
+import { SelfFind, type MockOptions } from "./selffind";
 
 type Emit = (event: string, data: unknown) => void;
 type Args = Record<string, Json>;
@@ -96,9 +96,10 @@ export class MockBackend {
   private self: SelfFind;
   private tick = 0;
 
-  constructor(private emit: Emit) {
+  constructor(private emit: Emit, options?: MockOptions) {
     this.engines = { unity: makeUnity(), unreal: makeUnreal(), godot: makeGodot(), native: this.makeNative() };
     this.self = new SelfFind({
+      options,
       emit: (ev, d) => this.emit(ev, d),
       engines: this.engines,
       features: () => this.features.map((f) => this.view(f)),
@@ -251,7 +252,7 @@ export class MockBackend {
     const hasValue = ["set", "freeze", "scale", "clamp"].includes(d.kind);
     return {
       id: d.id, name: d.name, description: d.description ?? "", group: d.group ?? "", kind: d.kind, valueType: d.value_type ?? "float",
-      enabled: f.enabled, available: f.available, reason: f.reason, hasValue, value: (d.value ?? 0) as number | string, min: d.min ?? 0, max: d.max ?? (d.kind === "scale" ? 10 : 100),
+      enabled: f.enabled, available: f.available, reason: f.reason, hasValue, value: ((d.kind === "clamp" ? d.clamp_min : undefined) ?? d.value ?? 0) as number | string, min: d.min ?? 0, max: d.max ?? (d.kind === "scale" ? 10 : 100),
       step: d.step ?? (d.kind === "scale" ? 0.1 : 1), hotkey: d.hotkey ?? "", isAction: d.kind === "call" || d.kind === "set",
     };
   }
@@ -565,7 +566,10 @@ export class MockBackend {
         const f = this.features.find((x) => x.def.id === a.id);
         if (!f) return { ok: false };
         // Values too large for a double stay as their digits.
-        f.def.value = typeof a.value === "string" ? a.value : Number(a.value);
+        const next = typeof a.value === "string" ? a.value : Number(a.value);
+        // A clamp's slider is its lower limit, which stays at or below the upper one.
+        if (f.def.kind === "clamp") f.def.clamp_min = Math.min(Number(next), f.def.clamp_max ?? Infinity);
+        else f.def.value = next;
         this.featuresChanged();
         return { ok: true };
       }

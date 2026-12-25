@@ -420,6 +420,9 @@ dialog.modal[open] { animation: modal-in 0.18s var(--ease); }
 
 /* ---------- Discover ---------- */
 .discover-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; align-items: start; }
+.history-card { margin-bottom: 14px; }
+.unusable { margin-top: 14px; }
+.unusable summary { cursor: pointer; padding: 10px 12px; font-weight: 600; }
 .disc-list { list-style: none; margin: 0; padding: 4px 0; }
 .disc-row { display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line); }
 .disc-row:first-child { border-top: 0; }

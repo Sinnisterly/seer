@@ -1,7 +1,7 @@
 // Checks the Unreal engine against a fake game with the memory layout of each engine version.
 // node tests/unreal/run.mjs path/to/FakeUE-Win64-Shipping.exe path/to/linked/version.dll [case...]
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { play } from "../live.mjs";
@@ -117,13 +117,17 @@ async function check(version) {
       const item = (name) => rows.find((i) => `${i.owner}.${i.member}` === name);
       for (const name of ["HeroCharacter.HP", "HeroCharacter.MaxHP", "BP_Hero_C.Coins", "HeroCharacter.SetGodMode", "HeroCheatManager.ForceGetItem", "Pawn.Health"])
         assert.ok(item(name), `${name} in ${names}`);
-      for (const bad of [/LifeSpan/, /HeroHealthBar/, /HeroAnimator/, /GiveGodItem/, /AddMoney/, /ExecuteUbergraph/, /Receive/])
+      for (const bad of [/LifeSpan/, /HeroHealthBar/, /HeroAnimator/, /ExecuteUbergraph/, /Receive/])
         assert.doesNotMatch(names.join(" "), bad);
       assert.equal(new Set(names).size, names.length, `each member once: ${names}`);
       assert.equal(found.categories.find((c) => c.id === "health").items[0].member, "Health", "the engine's own health comes first");
       const hp = item("HeroCharacter.HP");
       assert.deepEqual([hp.live, hp.value, hp.ref.class], [true, 40, "BP_Hero_C"]);
       assert.equal(item("HeroCharacter.SetGodMode").argType, "bool");
+      assert.deepEqual(item("HeroCharacter.GiveGodItem").params, [{ name: "Count", type: "int32", kind: "number" }]);
+      assert.deepEqual(item("HeroCheatManager.GiveGodWeapon").params, [{ name: "Kind", type: "EWeapon", kind: "enum",
+        choices: [{ name: "Fist", value: 0 }, { name: "Rifle", value: 1 }, { name: "Rocket", value: 10 }] }]);
+      assert.deepEqual([hp.usable, hp.reason, hp.target], [true, "", "Champion"]);
       await g.ask("ref.write", { ref: { engine, ...hp.ref }, value: 77 });
       assert.equal(await value("BP_Hero_C", "HP"), 77);
       await g.ask("ref.call", { ref: { engine, ...item("HeroCheatManager.ForceGetItem").ref }, args: [] });
@@ -138,6 +142,9 @@ async function check(version) {
       for (const line of ["TArray<std::int32_t>", "TMap<std::int32_t, std::int32_t>", "TSet<std::int32_t>", "TArray<ObjectRef<AWeapon>>", "FPlayerStats"]) assert.ok(sdk.includes(line), `${line}\n${sdk.slice(0, 1500)}`);
       assert.match(at("enums.txt"), /EWeapon::Rifle = 1\r?\n\s+EWeapon::Rocket = 10/);
       assert.match(at("unresolved.txt"), /No unresolved/);
+      assert.match(at("sdk/Types.hpp"), /enum class EEWeapon : std::uint8_t \{\r?\n\s+Fist = 0,\r?\n\s+Rifle = 1,\r?\n\s+Rocket = 10,/);
+      assert.ok(at("sdk/Pkg_Hud.hpp").includes("UHudWidget_C"), "widget Blueprint classes are dumped");
+      if (process.env.SEER_KEEP_DUMP) cpSync(join(dir, "dump"), process.env.SEER_KEEP_DUMP, { recursive: true });
     });
     await test("a table that is only late is not an error", async () => {
       // A pending binding also writes a dump, so 5.3 only checks for errors.

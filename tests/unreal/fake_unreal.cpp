@@ -301,7 +301,9 @@ static void world()
     prop(actor, "FloatProperty", "InitialLifeSpan", b + 0x20, 4), prop(actor, "FloatProperty", "LifeSpan", b + 0x24, 4);
     U weapon = make_class("Weapon", "Actor", g_game);
     prop(weapon, "IntProperty", "Ammo", b + 0x18, 4);
-    refers(prop(weapon, "EnumProperty", "Kind", b + 0x1C, 1), 0), at<U>(prop(weapon, "ByteProperty", "Slot", b + 0x1D, 1), F.own) = 0;
+    U kind = prop(weapon, "EnumProperty", "Kind", b + 0x1C, 1);
+    refers(kind, 0), at<U>(kind, F.own + 8) = weapon_enum;
+    at<U>(prop(weapon, "ByteProperty", "Slot", b + 0x1D, 1), F.own) = 0;
 
     U pawn = make_class("Pawn", "Actor", g_engine);
     prop(pawn, "FloatProperty", "Health", b + 0x40, 4);
@@ -373,6 +375,13 @@ static void world()
     U hero_cheats = make_class("HeroCheatManager", "CheatManager", g_game);
     function(hero_cheats, "ForceGetItem", 0x04020400);
     prop(function(hero_cheats, "AddMoney", 0x04020400), "IntProperty", "Amount", 0, 4, Parm);
+
+    kind = prop(function(hero_cheats, "GiveGodWeapon", 0x04020400), "EnumProperty", "Kind", 0, 1, Parm);
+    at<U>(kind, F.own + 8) = weapon_enum;
+    make_class("WidgetBlueprintGeneratedClass", "Class", g_engine);
+    U hud = alloc(0x300);
+    add(hud, C["WidgetBlueprintGeneratedClass"], "HudWidget_C", package("/Game/Hud"));
+    at<U>(hud, F.super) = user_widget, at<int>(hud, F.size) = at<int>(user_widget, F.size);
 
     U default_pawn = object("Pawn", "Default__Pawn", g_engine);
     object("MathLibrary", "Default__MathLibrary", g_game), object("Turret", "Default__Turret", g_game);

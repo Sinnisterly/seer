@@ -80,12 +80,21 @@ try {
   const search = (await godot("explorer.search", { query: "health" })).results;
   assert.ok(search.some((r) => r.title === "Player" || /health/i.test(r.title)));
   assert.ok((await godot("explorer.search", { query: "Label" })).results.some((r) => r.group === "object"));
-  const found = (await godot("discover")).categories.flatMap((c) => c.items);
+  const reply = await godot("discover");
+  const found = reply.categories.flatMap((c) => c.items);
   const item = (member) => found.find((i) => i.member === member);
   assert.deepEqual([item("stats:health").live, item("gold").value, item("speed").value], [true, 50, 300.5]);
   assert.ok(item("save:party:#0:hp"), "Discover looks inside dictionaries and lists");
   assert.deepEqual([item("set_god_mode").action, item("set_god_mode").argType], [true, "bool"]);
   assert.deepEqual(found.filter((i) => /^(get|is|has|can|on)_/.test(i.member)), [], "getters and signal callbacks are not buttons");
+  assert.equal(reply.partial, false, "values are read live, so these are not matches by name only");
+  assert.deepEqual([item("speed").usable, item("speed").reason, item("speed").target], [true, "", "Player"]);
+  const burst = item("god_burst");
+  assert.deepEqual([burst.usable, burst.params.map((p) => p.kind)], [true, ["bool", "number", "string"]]);
+  assert.equal(reply.unusable.find((i) => i.member === "fly_to").reason, "Needs a value Seer cannot supply: Vector2.");
+  const script = await godot("explorer.inspect", { id: "gs:res://player.gd" });
+  const methods = script.sections.find((x) => x.name === "Methods").members;
+  assert.ok(methods.length && methods.every((m) => m.editable === false), "a class page has no object to call");
   done("search and Discover");
 
   await set(player.id, "invincible", false);

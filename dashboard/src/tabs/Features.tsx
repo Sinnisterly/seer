@@ -66,7 +66,7 @@ function ValueSlider({ f, onCommit }: { f: FeatureView; onCommit: (v: number | b
   return (
     <div className="vs">
       <div className="vs-head">
-        <span className="vs-label">{f.kind === "scale" ? "Multiplier" : f.kind === "clamp" ? "Start value" : "Value"}</span>
+        <span className="vs-label">{f.kind === "scale" ? "Multiplier" : f.kind === "clamp" ? "Lowest value" : "Value"}</span>
         <div className="stepper">
           <IconBtn icon="minus" tip={`Lower by ${fmt(step)}`} onClick={() => nudge(-1)} disabled={!f.available || v <= f.min} />
           <input

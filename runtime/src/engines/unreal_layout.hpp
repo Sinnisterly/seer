@@ -71,6 +71,7 @@ inline Layout layout_for(const std::string& id)
         l.array_dim = P == 4 ? 0x40 : 0x68;
         l.elem_size = l.array_dim + 4;
         l.offset = P == 4 ? 0x60 : 0x90;
+        l.bool_bytes = -1;  // the mask's place differs between builds: measured
     } else if (id == "ue4.13") {
         l = layout_for("ue4");
         l.name = id;

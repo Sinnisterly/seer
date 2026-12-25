@@ -3,6 +3,7 @@
 #include "loathe/log.hpp"
 #include "loathe/paths.hpp"
 #include "loathe/util.hpp"
+#include "self/self.hpp"
 
 #include <windows.h>
 
@@ -94,6 +95,8 @@ std::string game_build()
     auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     auto nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
     cached = std::format("{}{}pe-{:08X}", ver, ver.empty() ? "" : " ", nt->FileHeader.TimeDateStamp);
+    // A Unity update can leave the exe alone and change only the game's code.
+    if (auto code = self::code_stamp(paths::exe_path()); !code.empty()) cached += " " + code;
     return cached;
 }
 

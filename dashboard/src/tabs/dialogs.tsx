@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { FeatureDef, FeatureKind, Json } from "../protocol";
+import type { DiscoverParam, FeatureDef, FeatureKind, Json } from "../protocol";
 import { useStore } from "../lib/store";
 import { refFromExpr, type Picked } from "../lib/refs";
 import { parseNumber, parseValue } from "../lib/num";
@@ -7,6 +7,7 @@ import { Dialog } from "../ui/Dialog";
 import { HotkeyInput } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 import { useToast } from "../ui/Toast";
+import { ParamFields, parseArgs, show } from "./CallDialog";
 
 const kinds: { value: FeatureKind; label: string; help: string; method?: boolean }[] = [
   { value: "toggle", label: "On / off", help: "A switch. On writes the on value, off writes the off value. Good for god mode and other true or false settings." },
@@ -25,7 +26,7 @@ export function niceName(raw: string) {
   return words ? words[0].toUpperCase() + words.slice(1) : raw;
 }
 
-export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | null; onClose: () => void; onSaved?: () => void }) {
+export function FeatureDialog({ picked, onClose, onSaved }: { picked: (Picked & { params?: DiscoverParam[] }) | null; onClose: () => void; onSaved?: () => void }) {
   const { t } = useStore();
   const toast = useToast();
   const [name, setName] = useState("");
@@ -41,6 +42,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
   const [offValue, setOffValue] = useState("0");
   const [hold, setHold] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [argText, setArgText] = useState<string[]>([]);
   const isMethod = !!picked?.isMethod;
   const native = picked?.engine === "native";
 
@@ -61,6 +63,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
     setMax(digits && Number(v) > 100 ? String(Math.ceil(Number(v) * 2)) : "100");
     setBytes(picked.bytes ?? "90 90 90 90 90");
     setHotkey("");
+    setArgText([]);
   }, [picked]);
 
   const boolArg = !!picked?.boolArg;
@@ -72,15 +75,18 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
   const num = (x: string) => (isBool ? Number(x) !== 0 : parseValue(x));
   const hasValue = ["freeze", "set", "scale", "clamp"].includes(kind);
 
+  // A "call" feature keeps the values typed here and sends them every time it runs.
+  const params = kind === "call" ? picked?.params ?? [] : [];
+
   // Writes the value (or calls the method) once, so the user sees it work before saving.
-  const canTest = isMethod ? (kind === "call" && !Number(picked?.ref.params ?? 0)) || kind === "toggle" : ["toggle", "freeze", "set", "clamp"].includes(kind);
+  const canTest = isMethod ? (kind === "call" && (params.length > 0 || !Number(picked?.ref.params ?? 0))) || kind === "toggle" : ["toggle", "freeze", "set", "clamp"].includes(kind);
   async function test() {
     if (!picked) return;
     setBusy(true);
     try {
       if (isMethod) {
-        await t.request("ref.call", { ref: picked.ref, args: kind === "toggle" ? [true] : [] });
-        toast("success", kind === "toggle" ? "Called it with true" : "Called it once", "Check the game to see what it did.");
+        const r = await t.request<{ result?: Json } | null>("ref.call", { ref: picked.ref, args: kind === "toggle" ? [true] : parseArgs(params, argText) });
+        toast("success", kind === "toggle" ? "Called it with true" : "Called it once", r?.result == null ? "Check the game to see what it did." : `It returned ${show(r.result)}.`);
       } else {
         const v = kind === "toggle" ? num(onValue) : num(value);
         const ref = native ? { ...picked.ref, value_type: valueType } : picked.ref;
@@ -100,6 +106,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
     try {
       if (hasValue) Object.assign(def, { value: parseValue(value), min: parseNumber(min), max: parseNumber(max), step: valueType.includes("int") ? 1 : kind === "scale" ? 0.1 : 0.5 });
       if (kind === "clamp") Object.assign(def, { clamp_min: parseNumber(min), clamp_max: parseNumber(max) });
+      if (params.length) def.args = parseArgs(params, argText);
       if (kind === "toggle" && !isMethod) Object.assign(def, { on_value: Number(num(onValue)), off_value: Number(num(offValue)), hold });
     } catch (e) {
       return toast("warn", "Check the values", e instanceof Error ? e.message : String(e));
@@ -149,6 +156,12 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
           ))}
         </div>
       </div>
+      {params.length > 0 && (
+        <fieldset className="col" style={{ gap: 8 }}>
+          <legend>Values sent when it runs</legend>
+          <ParamFields params={params} text={argText} onChange={setArgText} />
+        </fieldset>
+      )}
       {hasValue && (
         <div style={{ display: "grid", gridTemplateColumns: "110px repeat(3, minmax(0, 1fr))", gap: 10 }}>
           <label className="field"><span>Type</span>
@@ -156,7 +169,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: Picked | n
               {types.map((x) => <option key={x}>{x}</option>)}
             </select>
           </label>
-          <label className="field"><span>{kind === "scale" ? "Multiplier" : kind === "clamp" ? "Start value" : "Value"}</span><input className="input mono" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} /></label>
+          <label className="field"><span>{kind === "scale" ? "Multiplier" : kind === "clamp" ? "Test value" : "Value"}</span><input className="input mono" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} /></label>
           <label className="field"><span>Min</span><input className="input mono" value={min} onChange={(e) => setMin(e.target.value)} /></label>
           <label className="field"><span>Max</span><input className="input mono" value={max} onChange={(e) => setMax(e.target.value)} /></label>
         </div>

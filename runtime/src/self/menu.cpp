@@ -179,11 +179,14 @@ json resolve(const json& layout)
         for (auto& it : t["items"]) {
             std::string type = it["type"];
             if (type == "all-features") {
-                std::string group = "\x01";
-                for (auto& v : list) {
-                    if (v.group != group && !v.group.empty()) tab["items"].push_back({ { "type", "header" }, { "text", v.group } });
-                    group = v.group;
-                    tab["items"].push_back(feature_item(v, json::object()));
+                // Ungrouped first, so nothing sits under another group's heading, then each group once.
+                std::vector<std::string> groups{ "" };
+                for (auto& v : list)
+                    if (std::find(groups.begin(), groups.end(), v.group) == groups.end()) groups.push_back(v.group);
+                for (auto& group : groups) {
+                    if (!group.empty()) tab["items"].push_back({ { "type", "header" }, { "text", group } });
+                    for (auto& v : list)
+                        if (v.group == group) tab["items"].push_back(feature_item(v, json::object()));
                 }
                 if (list.empty())
                     tab["items"].push_back({ { "type", "text" }, { "text", "No features yet. Make some in the web dashboard." } });

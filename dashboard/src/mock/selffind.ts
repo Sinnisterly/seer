@@ -1,7 +1,7 @@
 // Mock answers for the self-finding ops: game info, search, discover, the value
 // scanner, the in-game menu and the dumper. Kept apart from backend.ts so the
 // shapes are easy to compare with runtime/src/self/*.cpp.
-import type { FeatureView, Json } from "../protocol";
+import type { FeatureView, GameHistory, Json } from "../protocol";
 import type { MockEngine } from "./engines";
 import { sim } from "./engines";
 import * as M from "./memory";
@@ -9,7 +9,16 @@ import * as M from "./memory";
 type Args = Record<string, Json>;
 type Emit = (event: string, data: unknown) => void;
 
+// Which situation the mock pretends to be in. In a browser: ?history=new and ?menu=1.
+export interface MockOptions { history?: GameHistory["state"]; mainMenu?: boolean }
+
+function fromUrl(): MockOptions {
+  const q = new URLSearchParams(globalThis.location?.search ?? "");
+  return { history: (q.get("history") as GameHistory["state"] | null) ?? undefined, mainMenu: q.has("menu") };
+}
+
 interface Hooks {
+  options?: MockOptions;
   emit: Emit;
   engines: Record<string, MockEngine>;
   features: () => FeatureView[];
@@ -39,11 +48,19 @@ export class SelfFind {
   private claimed = "";
   private dump: Args = { busy: false, files: [], notes: [], errors: [], folder: "C:\\Games\\Mock\\dump", step: "" };
 
-  constructor(private h: Hooks) {}
+  private history: GameHistory["state"];
+  private mainMenu: boolean;
+
+  constructor(private h: Hooks) {
+    const o = h.options ?? fromUrl();
+    this.history = o.history ?? "changed";
+    this.mainMenu = !!o.mainMenu;
+  }
 
   handle(op: string, a: Args): unknown | undefined {
     switch (op) {
       case "game.info": return this.gameInfo();
+      case "game.forget": this.history = "new"; return { ok: true };
       case "ref.read": {
         const r = (a.ref ?? {}) as Args;
         return { value: this.h.engines[String(r.engine ?? "native")]?.read(r) ?? null };
@@ -58,6 +75,7 @@ export class SelfFind {
         const r = (a.ref ?? {}) as Args;
         const args = (a.args as Json[]) ?? [];
         this.h.log("info", "Explorer", `Called ${r.method}(${args.map((x) => JSON.stringify(x)).join(", ")})`);
+        if (r.method === "AddGold") return { result: (sim.gold += Number(args[0])) };
         return { result: null };
       }
       case "ref.many": {
@@ -110,6 +128,13 @@ export class SelfFind {
       product: "Example Game", company: "Mock Studio", version: "1.4.2.0", build: "1.4.2.0 pe-6578A1F0",
       engine: "unity-mono", engineName: "Unity (Mono)", engineVersion: "2022.3.21f1", scripting: "Mono (C#)",
       graphics: "dx11", graphicsName: "DirectX 11", graphicsConfirmed: true, arch: "x64",
+      history: {
+        state: this.history, firstSeen: "2026-12-01T18:30:00Z", lastSeen: "2026-12-20T21:05:00Z", launches: this.history === "new" ? 1 : 6,
+        changes: this.history !== "changed" ? [] : [
+          { what: "version", label: "Version", from: "1.4.1.0", to: "1.4.2.0" },
+          { what: "file", label: "Assembly-CSharp.dll", from: "", to: "" },
+        ],
+      },
     };
   }
 
@@ -159,7 +184,18 @@ export class SelfFind {
     if (engine === "native") return { categories: [], scanned: 0, note: "This game has no class names to go on. Use Find a value instead." };
     const item = (category: string, owner: string, member: string, type: string, ref: Args, value: Json, score: number, action = false) => ({
       category, label: plain(member), owner, member, kind: action ? "method" : "field", type, action, score, ref: { engine: "unity", ...ref }, value, live: value != null,
+      usable: true, reason: "", target: owner, params: [] as Json[],
     });
+    const run = (owner: string, member: string, score: number, ...params: { name: string; type: string; kind: string; choices?: { name: string; value: Json }[] }[]) =>
+      ({ ...item("cheats", owner, member, "action", { class: owner, method: member, params: params.length, instance: "first" }, null, score, true), params });
+    const not = (owner: string, member: string, type: string, reason: string, score: number, action = false) =>
+      ({ ...item("cheats", owner, member, type, { class: owner, [action ? "method" : "field"]: member }, null, score, action), usable: false, reason, live: false });
+    const unusable = [
+      not("Boss", "health", "Single", "No live object. Load into the world and press Look again.", 64),
+      not("PlayerHealth", "deathCount", "Int32", "Read-only.", 48),
+      not("PlayerMovement", "Teleport", "action", "Needs a value Seer cannot supply: Vector3.", 45, true),
+      not("DebugMenu", "ToggleFly", "action", "Seer has not found how to call functions in this game.", 40, true),
+    ];
     const items: Record<string, Args[]> = {
       health: [
         item("health", "PlayerHealth", "currentHealth", "Single", { class: "PlayerHealth", field: "currentHealth", instance: "first" }, sim.unityHealth, 92),
@@ -179,8 +215,11 @@ export class SelfFind {
       damage: [item("damage", "EnemyAI", "damage", "Single", { class: "EnemyAI", field: "damage", instance: "first" }, 8, 40)],
       cheats: [
         item("cheats", "PlayerHealth", "isInvincible", "Boolean", { class: "PlayerHealth", field: "isInvincible", instance: "first" }, false, 90),
-        { ...item("cheats", "PlayerHealth", "SetInvincible", "action", { class: "PlayerHealth", method: "SetInvincible", params: 1, instance: "first" }, null, 70, true), argType: "bool" },
-        item("cheats", "PlayerHealth", "Kill", "action", { class: "PlayerHealth", method: "Kill", params: 0, instance: "first" }, null, 55, true),
+        { ...run("PlayerHealth", "SetInvincible", 70, { name: "on", type: "Boolean", kind: "bool" }), argType: "bool" },
+        run("Wallet", "AddGold", 68, { name: "amount", type: "Int32", kind: "number" }),
+        run("Inventory", "GiveItem", 66, { name: "itemName", type: "String", kind: "string" },
+          { name: "rarity", type: "Rarity", kind: "enum", choices: [{ name: "Common", value: 0 }, { name: "Rare", value: 1 }, { name: "Epic", value: 2 }] }),
+        run("PlayerHealth", "Kill", 55),
       ],
       time: [item("time", "GameManager", "timeScale", "Single", { class: "GameManager", field: "timeScale", instance: "first" }, 1, 70)],
       stamina: [],
@@ -188,7 +227,9 @@ export class SelfFind {
     return {
       engine,
       scanned: 214,
-      categories: categories.map((c) => ({ ...c, items: items[c.id] ?? [] })),
+      categories: categories.map((c) => ({ ...c, items: this.mainMenu ? [] : (items[c.id] ?? []) })),
+      // Nothing is live on a main menu, so every row waits for the world.
+      unusable: this.mainMenu ? [...unusable, ...items.health.map((i) => ({ ...i, usable: false, live: false, value: null, reason: unusable[0].reason }))] : unusable,
     };
   }
 

@@ -88,6 +88,10 @@ uint64_t g_written = 0;             // on disk, guarded by g_file_mutex
 std::atomic<bool> g_save_failed{ false };
 std::thread& g_saver = *new std::thread;
 
+// What a menu slider and the player's file hold: a clamp's lower limit, any other feature's value.
+const char* slider_key(const State& s) { return s.def.value("kind", "") == "clamp" ? "clamp_min" : "value"; }
+double slider_value(const State& s) { return s.def.value(slider_key(s), s.def.value("value", 0.0)); }
+
 // What goes on disk: each def plus whether it was on. Runtime state such as
 // "available" and "reason" is worked out again on every load. An exported menu only
 // keeps the player's choices.
@@ -99,7 +103,8 @@ json file_doc()
         doc["features"] = json::object();
         for (auto& id : g_order) {
             auto& st = g_items[id];
-            doc["features"][id] = { { "enabled", st.enabled }, { "value", st.def.value("value", json(0.0)) }, { "hotkey", hotkey::format(st.key) } };
+            json& entry = doc["features"][id] = { { "enabled", st.enabled }, { "hotkey", hotkey::format(st.key) } };
+            if (const char* key = slider_key(st); st.def.contains(key)) entry[key] = st.def[key];
         }
         return doc;
     }
@@ -746,7 +751,7 @@ std::vector<View> snapshot()
         v.reason = s.reason;
         v.is_action = is_action(v.kind);
         v.has_value = v.kind == "freeze" || v.kind == "set" || v.kind == "scale" || v.kind == "clamp";
-        v.value = s.def.value("value", 0.0);
+        v.value = slider_value(s);
         v.min = s.def.value("min", 0.0);
         v.max = s.def.value("max", v.kind == "scale" ? 10.0 : 1000.0);
         v.step = s.def.value("step", v.kind == "scale" ? 0.1 : 1.0);
@@ -820,9 +825,12 @@ bool loathe::detail::set_feature_value(const std::string& id, const json& value)
     if (it == g_items.end() || !value.is_number() || !std::isfinite(value.get<double>())) return false;
     // Only this key: the caller may be inside an engine call that is reading the rest of def.
     auto& def = it->second.def;
+    const char* key = slider_key(it->second);
+    // A clamp's lower limit stays at or below its upper one.
+    const json next = kind_of(it->second) == "clamp" && def.contains("clamp_max") && def["clamp_max"] < value ? def["clamp_max"] : value;
     // Same type too: 5 and 5.0 are saved differently.
-    if (def.contains("value") && def["value"].type() == value.type() && def["value"] == value) return true;
-    def["value"] = value;
+    if (def.contains(key) && def[key].type() == next.type() && def[key] == next) return true;
+    def[key] = next;
     queue_save();
     changed();
     return true;
@@ -878,7 +886,9 @@ void load_player()
             if (choices.contains(id) && choices[id].is_object()) {
                 const json& c = choices[id];
                 if (c.contains("enabled") && c["enabled"].is_boolean()) on = c["enabled"];
-                if (c.contains("value") && c["value"].is_number()) f["value"] = c["value"];
+                // Older files hold a clamp's "value", which never moved its limits, so it is not read for one.
+                const char* key = f.value("kind", "") == "clamp" ? "clamp_min" : "value";
+                if (c.contains(key) && c[key].is_number()) f[key] = c[key];
                 if (c.contains("hotkey") && c["hotkey"].is_string()) f["hotkey"] = c["hotkey"];
             }
             add_state(f, on);
