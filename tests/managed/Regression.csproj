@@ -9,5 +9,6 @@
     <Compile Include="../../managed/LoatheBridge/*.cs" />
     <Compile Include="../dotnet/DotnetGame/Game.cs" />
     <None Include="menu_rows_fixture.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="dump_old_fixture.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

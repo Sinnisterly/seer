@@ -1,9 +1,10 @@
-// Writes every game type to dump/mono (or dump/dotnet): dump.cs (fields, properties, methods) and
+// Reports every game type in pages ("types", in the runtime's types::to_json shape) and writes
 // assemblies.txt (where each assembly came from). Runs off the main thread; it only
 // uses reflection, which Unity allows from any thread.
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Text;
 
@@ -14,20 +15,15 @@ namespace Loathe.Bridge
         const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
 
         // One unreadable member (a type from a missing DLL) must not hide the rest.
-        static void Guard(StringBuilder cs, string name, Action write)
+        static void Guard(List<object> notes, string name, Action read)
         {
-            int start = cs.Length;
-            try { write(); }
-            catch (Exception e)
-            {
-                cs.Length = start;
-                cs.Append("    // could not read ").Append(name).Append(": ").Append(e.Message).Append('\n');
-            }
+            try { read(); }
+            catch (Exception e) { notes.Add("could not read " + name + ": " + e.Message); }
         }
 
-        static void Each<T>(StringBuilder cs, Func<T[]> list, Action<T> write) where T : MemberInfo
+        static void Each<T>(List<object> notes, Func<T[]> list, Action<T> read) where T : MemberInfo
         {
-            Guard(cs, typeof(T).Name, () => { foreach (var m in list()) Guard(cs, m.Name, () => write(m)); });
+            Guard(notes, typeof(T).Name, () => { foreach (var m in list()) Guard(notes, m.Name, () => read(m)); });
         }
 
         static bool CompilerMade(MemberInfo m)
@@ -44,68 +40,201 @@ namespace Loathe.Bridge
         static string Literal(object v)
         {
             if (v == null) return "null";
-            if (v is string || v is char) return Json.Write(v.ToString());
+            if (v is char) return "'" + Json.Write(v.ToString()).Trim('"') + "'";
+            if (v is string) return Json.Write(v);
             if (v is bool) return (bool)v ? "true" : "false";
             return Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture);
         }
 
-        static string Arguments(MethodBase m)
+        // "Outer<T>.Inner<U>": a type's name without its namespace.
+        static string Name(Type t)
         {
-            var ps = m.GetParameters();
-            var parts = new string[ps.Length];
-            for (int i = 0; i < ps.Length; i++) parts[i] = Unity.Friendly(ps[i].ParameterType) + " " + ps[i].Name;
-            return "(" + string.Join(", ", parts) + ");";
+            string name = t.Name;
+            int tick = name.IndexOf('`');
+            if (tick > 0) name = name.Substring(0, tick);
+            var outer = t.DeclaringType;
+            if (t.IsGenericType)
+            {
+                var args = t.GetGenericArguments().Skip(outer != null && outer.IsGenericType ? outer.GetGenericArguments().Length : 0).ToArray();
+                if (args.Length > 0) name += "<" + string.Join(", ", args.Select(x => Unity.Friendly(x)).ToArray()) + ">";
+            }
+            return outer == null ? name : Name(outer) + "." + name;
         }
 
-        static int Members(StringBuilder cs, Type t)
+        // The parent's full name, the way its own entry is named. A filled-in generic keeps its arguments.
+        static string Full(Type t)
         {
-            int count = 0;
-            if (t.IsEnum)
+            string name = !t.IsGenericType ? Name(t) : (t.DeclaringType == null ? "" : Name(t.DeclaringType) + ".") + Unity.Friendly(t);
+            return string.IsNullOrEmpty(t.Namespace) ? name : t.Namespace + "." + name;
+        }
+
+        static string Access(bool pub, bool priv, bool family, bool familyOrAssembly)
+        {
+            return pub ? "public" : priv ? "private" : family || familyOrAssembly ? "protected" : "internal";
+        }
+
+        static string Access(MethodBase m) { return Access(m.IsPublic, m.IsPrivate, m.IsFamily, m.IsFamilyOrAssembly); }
+
+        static List<object> Params(MethodBase m)
+        {
+            var list = new List<object>();
+            foreach (var p in m.GetParameters())
             {
-                Each(cs, () => t.GetFields(BindingFlags.Public | BindingFlags.Static), f =>
-                    cs.Append("    ").Append(f.Name).Append(" = ").Append(Literal(f.GetRawConstantValue())).Append(",\n"));
-                return count;
+                var t = p.ParameterType;
+                var d = J.Obj("name", p.Name);
+                if (t.IsByRef)
+                {
+                    bool isOut = p.IsOut && !p.IsIn;
+                    d["type"] = (isOut ? "out " : p.IsIn ? "in " : "ref ") + Unity.Friendly(t.GetElementType());
+                    if (isOut) d["out"] = true;
+                }
+                else d["type"] = Unity.Friendly(t);
+                list.Add(d);
             }
-            var events = new HashSet<string>();
-            Each(cs, () => t.GetEvents(All), e =>
+            return list;
+        }
+
+        static Dictionary<string, object> Member(string name, string type, string access, bool isStatic)
+        {
+            var d = J.Obj("name", name, "type", type);
+            if (access.Length > 0) d["access"] = access;
+            if (isStatic) d["static"] = true;
+            return d;
+        }
+
+        static Dictionary<string, object> Method(MethodBase m, string name)
+        {
+            var d = J.Obj("name", name, "access", Access(m), "params", Params(m));
+            if (m is MethodInfo)
             {
-                events.Add(e.Name);
+                d["returns"] = Unity.Friendly(((MethodInfo)m).ReturnType);
+                if (m.IsStatic) d["static"] = true;
+                if (m.IsVirtual && !m.IsFinal) d["virtual"] = true;
+                if (m.IsAbstract) d["abstract"] = true;
+            }
+            else d["constructor"] = true;
+            return d;
+        }
+
+        static void Members(Dictionary<string, object> type, List<object> notes, Type t)
+        {
+            var events = new List<object>();
+            var fields = new List<object>();
+            var properties = new List<object>();
+            var methods = new List<object>();
+            var staticEvents = new List<object>();
+            var eventNames = new HashSet<string>();
+            Each(notes, () => t.GetEvents(All), e =>
+            {
+                eventNames.Add(e.Name);
                 var add = e.GetAddMethod(true);
-                cs.Append("    ").Append(add != null && add.IsStatic ? "static " : "").Append("event ")
-                  .Append(Unity.Friendly(e.EventHandlerType)).Append(' ').Append(e.Name).Append(";\n");
-                count++;
+                events.Add(J.Obj("type", Unity.Friendly(e.EventHandlerType), "name", e.Name));
+                if (add != null && add.IsStatic) staticEvents.Add(e.Name);
             });
-            Each(cs, () => t.GetFields(All), f =>
+            Each(notes, () => t.GetFields(All), f =>
             {
-                if (CompilerMade(f) || events.Contains(f.Name)) return;  // an event keeps its handlers in a field of the same name
-                cs.Append("    ").Append(f.IsLiteral ? "const " : f.IsStatic ? "static " : "")
-                  .Append(Unity.Friendly(f.FieldType)).Append(' ').Append(f.Name);
-                if (f.IsLiteral) cs.Append(" = ").Append(Literal(f.GetRawConstantValue()));
-                cs.Append(";\n");
-                count++;
+                if (CompilerMade(f) || eventNames.Contains(f.Name)) return;  // an event keeps its handlers in a field of the same name
+                var d = Member(f.Name, Unity.Friendly(f.FieldType), Access(f.IsPublic, f.IsPrivate, f.IsFamily, f.IsFamilyOrAssembly), f.IsStatic && !f.IsLiteral);
+                if (f.IsLiteral) { d["const"] = true; d["value"] = Literal(f.GetRawConstantValue()); }
+                if (f.IsInitOnly) d["extra"] = J.Obj("readonly", true);
+                fields.Add(d);
             });
-            Each(cs, () => t.GetProperties(All), p =>
+            Each(notes, () => t.GetProperties(All), p =>
             {
                 if (p.Name.StartsWith("<")) return;
-                cs.Append("    ").Append(Unity.Friendly(p.PropertyType)).Append(' ').Append(p.Name).Append(" {")
-                  .Append(p.CanRead ? " get;" : "").Append(p.CanWrite ? " set;" : "").Append(" }\n");
-                count++;
+                var accessors = p.GetAccessors(true);
+                var widest = accessors.OrderBy(x => x.IsPublic ? 0 : x.IsFamily || x.IsFamilyOrAssembly ? 1 : x.IsPrivate ? 3 : 2).FirstOrDefault();
+                var d = Member(p.Name, Unity.Friendly(p.PropertyType), widest == null ? "" : Access(widest), widest != null && widest.IsStatic);
+                if (p.CanRead) d["get"] = true;
+                if (p.CanWrite) d["set"] = true;
+                properties.Add(d);
             });
-            Each(cs, () => t.GetConstructors(All), c =>
+            Each(notes, () => t.GetConstructors(All), c =>
             {
-                if (c.IsStatic || CompilerMade(c)) return;
-                cs.Append("    ").Append(t.Name.Split('`')[0]).Append(Arguments(c)).Append('\n');
-                count++;
+                if (!c.IsStatic && !CompilerMade(c)) methods.Add(Method(c, ".ctor"));
             });
-            Each(cs, () => t.GetMethods(All), m =>
+            Each(notes, () => t.GetMethods(All), m =>
             {
                 // Property and event accessors are special names; so are operators, which stay.
                 if (m.IsSpecialName && !m.Name.StartsWith("op_") || CompilerMade(m)) return;
-                cs.Append("    ").Append(m.IsStatic ? "static " : "").Append(Unity.Friendly(m.ReturnType)).Append(' ')
-                  .Append(m.Name).Append(Arguments(m)).Append('\n');
-                count++;
+                methods.Add(Method(m, m.Name));
             });
-            return count;
+            if (events.Count > 0) type["events"] = events;
+            if (fields.Count > 0) type["fields"] = fields;
+            if (properties.Count > 0) type["properties"] = properties;
+            if (methods.Count > 0) type["methods"] = methods;
+            if (staticEvents.Count > 0) Extra(type)["static_events"] = staticEvents;
+        }
+
+        static Dictionary<string, object> Extra(Dictionary<string, object> type)
+        {
+            if (!type.ContainsKey("extra")) type["extra"] = new Dictionary<string, object>();
+            return (Dictionary<string, object>)type["extra"];
+        }
+
+        public static Dictionary<string, object> Describe(Type t)
+        {
+            var notes = new List<object>();
+            var type = J.Obj("kind", "class", "name", t.Name);
+            Guard(notes, "the name", () =>
+            {
+                type["module"] = t.Assembly.GetName().Name;
+                if (!string.IsNullOrEmpty(t.Namespace)) type["namespace"] = t.Namespace;
+                type["name"] = Name(t);
+            });
+            Guard(notes, "the declaration", () =>
+            {
+                bool isDelegate = t.BaseType == typeof(MulticastDelegate);
+                string kind = t.IsEnum ? "enum" : t.IsValueType ? "struct" : t.IsInterface ? "interface" : isDelegate ? "delegate" : "class";
+                type["kind"] = kind;
+                Extra(type)["access"] = Access(t.IsPublic || t.IsNestedPublic, t.IsNestedPrivate, t.IsNestedFamily, t.IsNestedFamORAssem);
+                if (kind == "class" && (t.IsSealed || t.IsAbstract))
+                    Extra(type)["modifiers"] = t.IsSealed && t.IsAbstract ? "static" : t.IsSealed ? "sealed" : "abstract";
+                if (!t.IsEnum && t.BaseType != null && t.BaseType != typeof(object) && t.BaseType != typeof(ValueType))
+                    type["base"] = Full(t.BaseType);
+            });
+            if (t.IsEnum)
+            {
+                var values = new List<object>();
+                Guard(notes, "the number type", () => type["underlying"] = Keyword(Enum.GetUnderlyingType(t)));
+                // The raw constant keeps every 64-bit value exact.
+                Each(notes, () => t.GetFields(BindingFlags.Public | BindingFlags.Static), f =>
+                    values.Add(J.Obj("name", f.Name, "value", f.GetRawConstantValue())));
+                if (values.Count > 0) type["values"] = values;
+            }
+            else
+            {
+                Guard(notes, "interfaces", () =>
+                {
+                    var inherited = t.BaseType == null ? Type.EmptyTypes : t.BaseType.GetInterfaces();
+                    var own = t.GetInterfaces().Where(i => !inherited.Contains(i)).Select(i => (object)Full(i)).ToList();
+                    if (own.Count > 0) type["interfaces"] = own;
+                });
+                Members(type, notes, t);
+            }
+            if (notes.Count > 0) type["notes"] = notes;
+            return type;
+        }
+
+        static List<Type> paged;  // held from the first page, so the list cannot shift under the reader
+
+        // A page ends after this many types or milliseconds, so other requests get a turn in between.
+        internal static int PageTypes = 200;
+        const int PageMs = 100;
+
+        public static object Types(Dictionary<string, object> a)
+        {
+            int from = (int)J.Num(a, "from");
+            if (from <= 0 || paged == null) paged = Discover.GameTypes();
+            var page = new List<object>();
+            var time = System.Diagnostics.Stopwatch.StartNew();
+            int i = Math.Max(from, 0);
+            while (i < paged.Count && page.Count < PageTypes && (page.Count == 0 || time.ElapsedMilliseconds < PageMs))
+                page.Add(Describe(paged[i++]));
+            int next = i < paged.Count ? i : -1;
+            int total = paged.Count;
+            if (next < 0) paged = null;
+            return J.Obj("types", page, "next", next, "total", total);
         }
 
         public static object Run(Dictionary<string, object> a)
@@ -132,26 +261,6 @@ namespace Loathe.Bridge
                 notes.Add(GodotApi.Present ? fromMemory + " assemblies have no file on disk. Godot loads the game's own code from memory, so this is normal."
                                            : fromMemory + " assemblies have no file on disk. They were loaded from memory, often by other mods.");
 
-            var cs = new StringBuilder("// Dumped by Seer. Game code only, engine and system assemblies are left out.\n\n");
-            int types = 0, members = 0;
-            foreach (var t in Discover.GameTypes())
-            {
-                types++;
-                cs.Append("// ").Append(t.Assembly.GetName().Name).Append('\n');
-                Guard(cs, t.Name, () =>
-                {
-                    cs.Append(t.IsEnum ? "enum " : t.IsValueType ? "struct " : t.IsInterface ? "interface " : "class ").Append(t.FullName);
-                    if (t.IsEnum) cs.Append(" : ").Append(Keyword(Enum.GetUnderlyingType(t)));
-                    else if (t.BaseType != null && t.BaseType != typeof(object) && t.BaseType != typeof(ValueType))
-                        cs.Append(" : ").Append(t.BaseType.IsGenericType ? Unity.Friendly(t.BaseType) : t.BaseType.FullName);
-                });
-                cs.Append("\n{\n");
-                members += Members(cs, t);
-                cs.Append("}\n\n");
-            }
-            File.WriteAllText(Path.Combine(dir, "dump.cs"), cs.ToString());
-            files.Add(folder + "/dump.cs");
-            notes.Add(types + " game types, " + members + " members");
             notes.Add(Unity.GameObject != null ? "The game's own DLLs are already readable: open the Managed folder in dnSpy or ILSpy for the full code."
                                                : "The game's own DLLs are already readable: open them in dnSpy or ILSpy for the full code.");
             return J.Obj("files", files, "notes", notes);

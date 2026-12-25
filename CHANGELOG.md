@@ -14,6 +14,12 @@ New:
 - Values that have names in the game bring them along as dropdown choices. Unreal's one-byte enum values can now be changed.
 - When Seer cannot draw inside a game, the same menu opens in a window on top of it. It replaces the plain text list of the old Windows overlay and covers games on DirectX 8, DirectX 10 and DirectDraw. The game has to be windowed or borderless.
 - Seer's hotkeys pause while the player types in the menu.
+- Unreal dumps make a C++ SDK you can build a mod with: the game's structs with their fields in place, its functions ready to call, and an example that finds the player. `offsets.hpp`, `offsets.json` and `functions.csv` list the global offsets (GObjects, GNames, GWorld, ProcessEvent), every field, and every function with its flags and address.
+- Unreal dumps also name the game's functions in IDA and Ghidra, and write a `.usmap` file for FModel and UAssetGUI (Unreal 4 and 5).
+- IL2CPP dumps add `il2cpp.h`, full function signatures, all of the game's text, and the addresses of the text and classes the game has loaded.
+- After a game update, a new dump shows what was added, removed, moved or changed type since the last version, with anything your features use first.
+- Every engine writes `types.jsonl`, one type on each line in the same form, for your own scripts.
+- The Dumper page asks what you want to do and says what to open each file with.
 
 Fixes:
 
@@ -21,6 +27,8 @@ Fixes:
 - The menu in Unity games is as tall as its rows and has a solid background.
 - Dumps: enums are written as enums, with their values. Unity Mono and .NET dumps gain constants with values, events and constructors, and one unreadable member no longer hides the rest of its class. Unreal dumps include widget and animation Blueprints.
 - Unreal: when several objects share a class, Seer picks the local player's.
+- Unreal: in games without Unreal's usual player functions, calling functions no longer works on one launch and fails on the next.
+- Editing values and using your features stays quick while a dump runs. In big games they could wait several seconds.
 - Unity: an update that changes only the game's code now counts as a new build.
 - Unity IL2CPP: games that leave out some optional engine functions no longer stop answering.
 - The slider of a clamp feature moves its lowest value. It used to do nothing. Players of an exported menu set their clamp sliders once more.

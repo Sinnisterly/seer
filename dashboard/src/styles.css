@@ -493,6 +493,11 @@ dialog.modal[open] { animation: modal-in 0.18s var(--ease); }
 .dump-part input { margin-top: 3px; }
 .dump-part span { display: flex; flex-direction: column; gap: 2px; }
 .dump-part small { color: var(--muted); }
+.dump-files li > span { display: flex; flex-direction: column; }
+.dump-files small { color: var(--muted); }
+.dump-changes h4 { margin: 4px 0 0; }
+.dump-changes ul { margin: 4px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+.dump-changes summary { cursor: pointer; }
 .dump-notes { margin: 0 0 10px; padding-left: 18px; }
 .dump-folders { display: grid; gap: 12px; }
 .dump-folder h4 { display: flex; gap: 6px; align-items: center; margin: 0 0 6px; font-size: 12px; font-weight: 650; color: var(--text); }

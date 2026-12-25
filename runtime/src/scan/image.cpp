@@ -260,31 +260,44 @@ std::vector<uintptr_t> Image::find_string(const std::string& s, bool wide_too) c
 
 std::vector<uintptr_t> Image::code_refs(uintptr_t target, size_t limit) const
 {
-    std::vector<uintptr_t> out;
-    std::set<uintptr_t> seen;
+    auto found = code_refs(std::vector{ target }, limit);
+    return found.empty() ? std::vector<uintptr_t>{} : std::move(found.begin()->second);
+}
+
+std::map<uintptr_t, std::vector<uintptr_t>> Image::code_refs(std::vector<uintptr_t> targets, size_t limit) const
+{
+    std::map<uintptr_t, std::vector<uintptr_t>> out;
+    std::sort(targets.begin(), targets.end());
+    targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+    size_t open = limit ? targets.size() : 0;  // targets that still want more
     for (auto& r : m_code) {
         if (!mem::readable(r.begin, r.end - r.begin)) continue;
         auto p = reinterpret_cast<const uint8_t*>(r.begin);
         size_t n = r.end - r.begin;
-        for (size_t i = 0; i + 4 <= n && out.size() < limit; i++) {
+        for (size_t i = 0; i + 4 <= n && open; i++) {
             int32_t v;
             memcpy(&v, p + i, 4);
             uintptr_t at = r.begin + i;
 #if defined(_WIN64)
             // RIP relative: target = end of instruction + disp. The instruction may
             // have up to 4 immediate bytes after the displacement.
-            intptr_t delta = (intptr_t)target - (intptr_t)(at + 4) - v;
-            if (delta < 0 || delta > 4) continue;
+            const uintptr_t low = at + 4 + v, high = low + 4;
 #else
-            if ((uintptr_t)(uint32_t)v != target) continue;
+            const uintptr_t low = (uint32_t)v, high = low;
 #endif
-            // Confirm by decoding from a few bytes earlier.
-            for (int back = 1; back <= 10; back++) {
-                auto ins = decode(at - back);
-                if (!ins || ins->addr + ins->len <= at) continue;
-                if (ins->mem_target && *ins->mem_target == target && seen.insert(ins->addr).second) {
-                    out.push_back(ins->addr);
-                    break;
+            if (high < targets.front() || low > targets.back()) continue;
+            for (auto t = std::lower_bound(targets.begin(), targets.end(), low); t != targets.end() && *t <= high; ++t) {
+                auto& refs = out[*t];
+                if (refs.size() >= limit) continue;
+                // Confirm by decoding from a few bytes earlier.
+                for (int back = 1; back <= 10; back++) {
+                    auto ins = decode(at - back);
+                    if (!ins || ins->addr + ins->len <= at) continue;
+                    if (ins->mem_target && *ins->mem_target == *t && std::find(refs.begin(), refs.end(), ins->addr) == refs.end()) {
+                        refs.push_back(ins->addr);
+                        open -= refs.size() == limit;
+                        break;
+                    }
                 }
             }
         }

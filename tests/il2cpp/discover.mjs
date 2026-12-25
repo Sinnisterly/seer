@@ -1,17 +1,63 @@
 // Discover, dump and missing optional exports, against the fake IL2CPP game.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const [host, assembly, dll, noFromType, noFromName] = process.argv.slice(2);
+const [host, assembly, dll, noFromType, noFromName, compiler] = process.argv.slice(2);
+
+// Plain version 39 metadata holding only string literals.
+function literals(values) {
+  const data = values.map(v => Buffer.from(v, "utf8"));
+  const offsets = Buffer.alloc((data.length + 1) * 4);
+  let at = 0;
+  data.forEach((d, i) => { offsets.writeUInt32LE(at, i * 4); at += d.length; });
+  offsets.writeUInt32LE(at, data.length * 4);
+  const header = Buffer.alloc(8 + 12 * 5);
+  header.writeUInt32LE(0xFAB11BAF, 0);
+  header.writeUInt32LE(39, 4);
+  const sections = [[offsets, data.length + 1], [Buffer.concat(data), data.length]];
+  let start = header.length;
+  for (let i = 0; i < 5; i++) {
+    const [bytes, count] = sections[i] ?? [Buffer.alloc(0), 0];
+    header.writeUInt32LE(start, 8 + i * 12);
+    header.writeUInt32LE(bytes.length, 12 + i * 12);
+    header.writeUInt32LE(count, 16 + i * 12);
+    start += bytes.length;
+  }
+  return Buffer.concat([header, ...sections.map(s => s[0])]);
+}
+
+// il2cpp.h must be C, and its structs must put every field where the game has it.
+function compile({dir, out}, unknown = []) {
+  const lines = readFileSync(join(dir, "fake_offsets.txt"), "utf8").trim().split(/\r?\n/);
+  const checks = lines.filter(line => !unknown.includes(line.split(" ")[1])).map((line, i) => {
+    const [type, field, offset] = line.split(" ");
+    return `typedef char check_${i}_${type}_${field}[(long long)&((${type}_o*)0)->${field} == ${offset} ? 1 : -1];`;
+  });
+  assert.ok(checks.length > 20, "offsets to check: " + checks.length);
+  writeFileSync(join(dir, "check.c"), `#include "il2cpp.h"\n${checks.join("\n")}\n`);
+  writeFileSync(join(dir, "il2cpp.h"), out("il2cpp.h"));
+  const msvc = /cl(\.exe)?$/i.test(compiler);
+  const args = msvc ? ["/nologo", "/c", "/TC", "/std:c11", "/W3", "check.c"] : ["-std=c11", "-fsyntax-only", "check.c"];
+  // cl finds its own stdbool.h without a developer prompt.
+  const env = msvc ? {...process.env, INCLUDE: join(dirname(compiler), "../../../include")} : process.env;
+  try {
+    execFileSync(compiler, args, {cwd: dir, env, stdio: "pipe"});
+  } catch (e) {
+    assert.fail("il2cpp.h does not compile:\n" + String(e.stdout).slice(0, 3000) + String(e.stderr));
+  }
+}
 
 async function session(ga, body) {
   const dir = mkdtempSync(join(process.cwd(), "seer-il2cpp-"));
   for (const path of [host, ga, dll]) copyFileSync(path, join(dir, basename(path)));
+  const metadata = join(dir, "FakeUnity_Data", "il2cpp_data", "Metadata");
+  mkdirSync(metadata, {recursive: true});
+  writeFileSync(join(metadata, "global-metadata.dat"), literals(["Hello", "Loaded literal", "", "caf\u00e9 \"x\""]));
   const child = spawn(join(dir, basename(host)), ["40", "600", "--test-pipe"], {cwd: dir, windowsHide: true});
   const exited = once(child, "exit");
   try {
@@ -46,7 +92,9 @@ async function session(ga, body) {
     const dump = async () => {
       await request("dump.run", {parts: ["engine"]});
       for (let i = 0; i < 100 && (await request("dump.status")).busy; i++) await sleep(100);
-      return readFileSync(join(dir, "dump", "il2cpp", "dump.cs"), "utf8");
+      const out = name => readFileSync(join(dir, "dump", "il2cpp", name), "utf8");
+      const types = out("types.jsonl").trim().split("\n").map(line => JSON.parse(line));
+      return {dir, out, types, type: name => types.find(t => (t.namespace ? t.namespace + "." : "") + t.name === name)};
     };
     await body({request, refused, classPage, dump});
     socket.close();
@@ -130,9 +178,58 @@ await session(assembly, async ({request, refused, classPage, dump}) => {
   await refused("ref.call", {ref: {...phantom, method: "Roar"}}, /no live Phantom/);
   await refused("ref.write", {ref: {...phantom, field: "hp"}, value: 1}, /./);
 
-  const cs = await dump();
-  for (const line of ["All = 4294967295,", "Huge = 1099511627776,", "Minus = -1,", "const int Max = 5;"])
+  const d = await dump();
+  const value = name => d.type("Game." + name).values[0];
+  assert.deepEqual([value("Mask"), value("Big"), value("Small")],
+    [{name: "All", value: 4294967295}, {name: "Huge", value: 1099511627776}, {name: "Minus", value: -1}]);
+  const max = d.type("Game.DebugTuning").fields.find(f => f.name === "Max");
+  assert.deepEqual([max.type, max.const, max.value], ["int", true, "5"]);
+
+  const soldier = d.type("Game.Soldier");
+  assert.deepEqual([soldier.base, soldier.interfaces, soldier.extra.access], ["Game.Unit", ["Game.ITarget"], "public"]);
+  assert.equal(d.type("Game.OnDied").kind, "delegate");
+  assert.equal(d.type("Game.ITarget").kind, "interface");
+  assert.equal(d.type("Game.Two").kind, "struct");
+  assert.equal(d.type("Game.Two").size, 8);
+  assert.deepEqual(d.type("Game.Unit").events, [{type: "OnDied", name: "Died"}, {type: "OnDied", name: "Spawned"}]);
+  assert.deepEqual(d.type("Game.Unit").extra.static_events, ["Spawned"]);
+  const cs = d.out("dump.cs");
+  for (const line of ["public class Soldier : Game.Unit, Game.ITarget", "All = 4294967295,", "const int Max = 5;", "static event OnDied Spawned"])
     assert.ok(cs.includes(line), "dump.cs lacks " + line);
+  assert.deepEqual(d.type("Game.GameManager").extra.nested, ["Settings", "SessionState"]);
+  assert.ok(d.type("Game.GameManager.Settings"));
+  assert.ok(d.type("System.Collections.Generic.List`1").notes);
+  assert.ok(d.type("Game.Broken").notes, "an unreadable class is listed with a note");
+  assert.equal(d.type("Game.Broken").fields[0].name, "ok");
+  assert.ok(d.types.indexOf(d.type("Game.Broken")) < d.types.length - 1, "types after it are still listed");
+
+  const method = (type, name) => d.type(type).methods.find(m => m.name === name);
+  assert.equal(method("Game.Soldier", "Aim").signature,
+    "int32_t Game_Soldier__Aim (Game_Soldier_o* __this, UnityEngine_Vector3_o at, Team_o _int, const MethodInfo* method);");
+  assert.equal(method("Game.Combat", "Two").signature, "Game_Two_o Game_Combat__Two (const MethodInfo* method);");
+  assert.equal(method("Game.Combat", "Ref").signature, "int32_t* Game_Combat__Ref (const MethodInfo* method);");
+  assert.equal(method("Game.Combat", "Ref").returns, "ref int");
+  assert.ok(method("Game.Timer", "Tick").rva > 0);
+
+  const script = JSON.parse(d.out("script.json"));
+  const aim = script.ScriptMethod.find(m => m.Name === "Game.Soldier$$Aim");
+  assert.equal(aim.Address, method("Game.Soldier", "Aim").rva);
+  assert.equal(aim.Signature, method("Game.Soldier", "Aim").signature);
+  assert.deepEqual(script.Addresses, [...new Set(script.ScriptMethod.map(m => m.Address))].sort((a, b) => a - b));
+  const literal = script.ScriptString.find(s => s.Value === "Loaded literal");
+  assert.ok(literal.Address > 0);
+  assert.ok(script.ScriptMetadata.some(m => m.Name === "Game.Player_TypeInfo" && m.Signature === "Il2CppClass*" && m.Address > 0));
+  assert.ok(script.ScriptMetadataMethod.some(m => m.Name.startsWith("Method$Game.Player.") && m.MethodAddress > 0));
+
+  const strings = JSON.parse(d.out("stringliteral.json"));
+  assert.deepEqual(strings.map(s => s.value), ["Hello", "Loaded literal", "", "caf\u00e9 \"x\""]);
+  assert.equal(Number(strings[1].address), literal.Address);
+
+  const header = d.out("il2cpp.h");
+  assert.match(header, /struct Game_Loadout_StaticFields/);
+  assert.match(header, /Team__Blue = 1,/);
+  assert.match(header, /Il2CppValue_8 bonus;/);
+  compile(d);
 });
 
 await session(noFromType, async ({request, classPage, dump}) => {
@@ -140,7 +237,11 @@ await session(noFromType, async ({request, classPage, dump}) => {
   assert.ok((await classPage("Player")).methods.length);
   await request("ref.read", {ref: unity({class: "Player", field: "team", instance: "first"})});
   await request("ref.read", {ref: unity({class: "Player", field: "spawn", instance: "first"})});
-  assert.ok((await dump()).includes("All = 4294967295,"));
+  const d = await dump();
+  assert.equal(d.type("Game.Mask").values[0].value, 4294967295);
+  // Without class_from_type the size of a struct or enum field is unknown, and the header says so.
+  assert.match(d.out("il2cpp.h"), /team at 0x[0-9A-F]+ is left out: its size is unknown/);
+  compile(d, ["team", "spawn", "bonus"]);
 });
 
 await session(noFromName, async ({request}) => {

@@ -2,6 +2,7 @@
 // Read-only analysis of a loaded PE image: sections, functions, string references,
 // callers, callees and RTTI. Used by the target resolver and the repair engine.
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -48,6 +49,8 @@ public:
 
     std::vector<uintptr_t> find_string(const std::string& s, bool wide_too = true) const;
     std::vector<uintptr_t> code_refs(uintptr_t target, size_t limit = 64) const;  // instructions that point at target
+    // The same for many targets in one pass over the code.
+    std::map<uintptr_t, std::vector<uintptr_t>> code_refs(std::vector<uintptr_t> targets, size_t limit) const;
     std::vector<uintptr_t> callers(uintptr_t func, size_t limit = 64) const;     // functions that call func
     std::vector<uintptr_t> callees(uintptr_t func, int depth = 1) const;
     std::vector<uintptr_t> vtables(const std::string& cls) const;  // MSVC and GCC/Clang RTTI

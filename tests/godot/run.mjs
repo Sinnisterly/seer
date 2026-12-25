@@ -126,6 +126,15 @@ try {
   assert.match(text("scene_tree.txt"), /GameState \(Node, res:\/\/game_state\.gd\)/);
   assert.ok(text("classes.txt").split("\nclass ").length > 500);
   assert.match(text("classes.txt"), /class CharacterBody2D : PhysicsBody2D/);
+  const types = text("types.jsonl").trim().split("\n").map((line) => JSON.parse(line));
+  const playerType = types.find((t) => t.module === "res://player.gd" && t.kind === "class");
+  assert.equal(playerType.base, "Node2D");
+  const field = (name) => playerType.fields.find((f) => f.name === name);
+  assert.deepEqual([field("START_LIVES").const, field("START_LIVES").value], [true, "3"]);
+  assert.equal(field("big").type, "int64");
+  assert.ok(playerType.methods.some((m) => m.name === "take_damage" && m.returns === "int64" && m.params.length === 1));
+  const mood = types.find((t) => t.kind === "enum" && t.name === `${playerType.name}.mood`);
+  assert.deepEqual(mood.values, [{ name: "Calm", value: 0 }, { name: "Angry", value: 7 }]);
   done(`dump (${text("classes.txt").split("\nclass ").length} engine classes)`);
 
   await call("vanish");

@@ -231,6 +231,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { inspectorParams, parseArgs } from "../src/tabs/CallDialog";
 import { Unusable } from "../src/tabs/Discover";
 import { HistoryNote } from "../src/tabs/Home";
+import { Changes } from "../src/tabs/Dumper";
+import { choicesFor, fileHint, groupFiles } from "../src/lib/dump";
+import { dumpResult, mockChanges, type MockOptions } from "../src/mock/selffind";
+import type { DumpChanges, DumpStatus, GameInfo } from "../src/protocol";
 import { newTabName } from "../src/tabs/MenuBuilder";
 import type { DiscoverItem, DiscoverReply, FeatureView, GameHistory, GameInfo } from "../src/protocol";
 
@@ -241,7 +245,7 @@ const reasons = [
   "Seer has not found how to call functions in this game.",
 ];
 
-function mock(options?: { history?: GameHistory["state"]; mainMenu?: boolean }) {
+function mock(options?: MockOptions) {
   const backend = new MockBackend(() => {}, options);
   const call = <T>(op: string, args: object = {}) => {
     const reply = backend.handle({ id: 1, op, args });
@@ -298,7 +302,7 @@ test("unusable rows sit in a closed group that names each reason", () => {
 test("Start here says what Seer remembers about the game", () => {
   const history: GameHistory = { state: "new", firstSeen: "2026-12-24T12:00:00Z", lastSeen: "2026-12-24T12:00:00Z", launches: 6, changes: [] };
   const note = (over: Partial<GameHistory>) => renderToStaticMarkup(createElement(HistoryNote, {
-    history: { ...history, ...over }, game: "Valheim", engine: "Unity (Mono)", offsets: { total: 14, moved: 2, broken: 1 }, onOffsets() {}, onForget() {},
+    history: { ...history, ...over }, game: "Valheim", engine: "Unity (Mono)", offsets: { total: 14, moved: 2, broken: 1 }, onOffsets() {}, onForget() {}, onDump() {},
   })).replace(/<[^>]+>/g, "");
   assert.match(note({ state: "waiting" }), /Checking whether Seer has seen this game before\.\.\./);
   assert.match(note({}), /New game\. Seer will remember it from now on\./);
@@ -532,4 +536,49 @@ test("A value with named choices is saved with them, on its current one", () => 
   // Discover hands over a setter's choices as they are, which may be too many for a dropdown.
   assert.equal(choiceRows(Array.from({ length: 65 }, (_, i) => ({ name: `V${i}`, value: i }))).length, 0);
   assert.equal(choiceRows(choices).length, 2);
+});
+
+test("the Dumper offers what each engine can do, C++ first for Unreal", () => {
+  const titles = (engine: string) => choicesFor(engine).map((c) => c.id);
+  assert.deepEqual(titles("ue5"), ["cpp", "code", "ida", "usmap", "native"]);
+  assert.deepEqual(titles("ue3"), ["cpp", "code", "ida", "usmap", "native"]);
+  assert.deepEqual(titles("unity-il2cpp"), ["code", "ida", "native"]);
+  for (const engine of ["unity-mono", "godot", "dotnet"]) assert.deepEqual(titles(engine), ["code", "native"]);
+  assert.deepEqual(titles("native"), ["native"]);
+  assert.ok(choicesFor("native")[0].on);
+  assert.deepEqual(choicesFor("ue5").filter((c) => c.on).flatMap((c) => c.formats), ["sdk", "offsets", "code", "ida"]);
+});
+
+test("every dumped file says what to open it with, and an SDK is one line", () => {
+  for (const engine of ["ue5", "ue4", "unity-il2cpp", "unity-mono", "godot", "dotnet", "native"]) {
+    const { files } = dumpResult(engine, ["code", "ida", "sdk", "offsets", "usmap", "metadata", "native"], "changed");
+    for (const f of files) assert.ok(fileHint(f), `${engine}: ${f}`);
+  }
+  const unreal = groupFiles(["unreal/sdk/a.hpp", "unreal/sdk/b.hpp", "unreal/offsets.json"]);
+  assert.deepEqual(unreal.map(([dir, list]) => [dir, list.map((f) => f.name)]), [["unreal", ["offsets.json", "sdk/ (2 files)"]]]);
+});
+
+test("the Dumper shows the user's changes first and a sentence when there is nothing to compare", () => {
+  const show = (state: DumpChanges["state"]) => renderToStaticMarkup(createElement(Changes, { results: [mockChanges("mono", "Unity (Mono)", state)] })).replace(/<[^>]+>/g, "");
+  const changed = show("changed");
+  assert.match(changed, /What changed since version 1\.4\.1\.0/);
+  assert.match(changed, /Infinite health: PlayerHealth\.currentHealth moved from 0x30 to 0x38/);
+  assert.ok(changed.indexOf("Your features and bindings") < changed.indexOf("Game.Economy.Shop added"));
+  assert.match(show("same"), /Nothing changed since version 1\.4\.1\.0\./);
+  assert.match(show("first"), /nothing to compare yet/);
+  assert.match(show("damaged"), /was damaged/);
+  assert.match(show("unavailable"), /no types/);
+});
+
+test("the mock dump writes only what was asked, keeps the old request and reports a failed format", () => {
+  const { call, stop } = mock({ engine: "ue5", failed: true });
+  assert.equal(call<GameInfo>("game.info").engine, "ue5");
+  assert.ok(call<DumpStatus>("dump.run", { formats: ["sdk"] }).busy);
+  stop();
+  const some = dumpResult("ue5", ["sdk"], "first");
+  assert.ok(some.files.includes("unreal/sdk/Engine.hpp") && !some.files.includes("unreal/offsets.json") && !some.files.includes("native/strings.txt"));
+  assert.equal(dumpResult("ue5", ["usmap"], "first", true).errors.length, 1);
+  const old = mock();
+  assert.ok(old.call<DumpStatus>("dump.run", { parts: ["native"] }).busy);
+  old.stop();
 });

@@ -9,7 +9,7 @@ export async function play(exe, dll, args = [], { as = "version.dll", env = {} }
   const dir = dirname(exe), link = join(dir, "seer-test-link.txt");
   for (const f of [link, join(dir, "seer.log"), join(dir, "mod_features.json")]) rmSync(f, { force: true });
   copyFileSync(dll, join(dir, as));
-  const game = spawn(exe, args, { cwd: dir, stdio: "ignore", env: { ...process.env, ...env } });
+  const game = spawn(exe, args, { cwd: dir, stdio: "ignore", env: { SEER_GAMES_DIR: join(dir, "seer-games"), ...process.env, ...env } });
   let ended = null;
   game.on("exit", (code) => { ended = code; });
   const log = () => (existsSync(join(dir, "seer.log")) ? readFileSync(join(dir, "seer.log"), "utf8") : "");

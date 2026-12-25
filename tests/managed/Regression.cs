@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -665,27 +667,106 @@ class Regression
         Require(EnumBox.Mood == DiscoverMood.Angry, "A number did not set the enum: " + EnumBox.Mood);
     }
 
-    static void DumpText()
+    // Every page of the "types" op, through the same JSON the runtime reads.
+    static List<System.Text.Json.JsonElement> TypePages(out int pages)
     {
+        var all = new List<System.Text.Json.JsonElement>();
+        pages = 0;
+        for (long from = 0; from >= 0; pages++)
+        {
+            var reply = System.Text.Json.JsonDocument.Parse(Entry.Handle("{\"op\":\"types\",\"args\":{\"from\":" + from + "}}")).RootElement.GetProperty("result");
+            all.AddRange(reply.GetProperty("types").EnumerateArray());
+            long next = reply.GetProperty("next").GetInt64();
+            Require(next < 0 || next > from, "The page did not advance: " + next);
+            Require(next >= 0 || all.Count == reply.GetProperty("total").GetInt32(), "Pages lost types: " + all.Count);
+            from = next;
+        }
+        return all;
+    }
+
+    // One type as the lines the old text dump wrote for it.
+    static List<string> OldLines(System.Text.Json.JsonElement t)
+    {
+        IEnumerable<System.Text.Json.JsonElement> List(System.Text.Json.JsonElement of, string key) =>
+            of.TryGetProperty(key, out var v) ? v.EnumerateArray() : Enumerable.Empty<System.Text.Json.JsonElement>();
+        string Text(System.Text.Json.JsonElement of, string key) => of.TryGetProperty(key, out var v) ? v.ToString() : "";
+        bool Is(System.Text.Json.JsonElement of, string key) => of.TryGetProperty(key, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.True;
+        string Args(System.Text.Json.JsonElement m) => "(" + string.Join(", ", List(m, "params").Select(p =>
+        {
+            var type = System.Text.RegularExpressions.Regex.Match(Text(p, "type"), "^(ref |out |in )?(.*)$");
+            return type.Groups[2].Value + (type.Groups[1].Success ? "&" : "") + " " + Text(p, "name");
+        })) + ");";
+        var lines = new List<string>();
+        var statics = t.TryGetProperty("extra", out var extra) ? List(extra, "static_events").Select(x => x.GetString()).ToList() : new List<string>();
+        foreach (var v in List(t, "values")) lines.Add(Text(v, "name") + " = " + v.GetProperty("value").GetRawText() + ",");
+        foreach (var e in List(t, "events")) lines.Add((statics.Contains(Text(e, "name")) ? "static " : "") + "event " + Text(e, "type") + " " + Text(e, "name") + ";");
+        foreach (var f in List(t, "fields"))
+            lines.Add((Is(f, "const") ? "const " : Is(f, "static") ? "static " : "") + Text(f, "type") + " " + Text(f, "name") +
+                      (Is(f, "const") ? " = " + Text(f, "value") : "") + ";");
+        foreach (var p in List(t, "properties")) lines.Add(Text(p, "type") + " " + Text(p, "name") + " {" + (Is(p, "get") ? " get;" : "") + (Is(p, "set") ? " set;" : "") + " }");
+        foreach (var m in List(t, "methods"))
+            lines.Add(Is(m, "constructor") ? Regex(Text(t, "name").Split('.').Last()) + Args(m)
+                                           : (Is(m, "static") ? "static " : "") + Text(m, "returns") + " " + Text(m, "name") + Args(m));
+        return lines;
+    }
+
+    static string Regex(string name) => System.Text.RegularExpressions.Regex.Replace(name, "<.*>|`\\d+", "");
+
+    class NoFields : System.Reflection.TypeDelegator
+    {
+        public NoFields(Type t) : base(t) { }
+        public override System.Reflection.FieldInfo[] GetFields(System.Reflection.BindingFlags f) => throw new TypeLoadException("missing DLL");
+    }
+
+    static void DumpTypes()
+    {
+        Dumper.PageTypes = 3;
+        var types = TypePages(out int pages);
+        Dumper.PageTypes = 200;
+        Require(pages > 3, "The dump was not paged");
+
+        // "DumpOuter`1+Pair`1" in the old text and "DumpOuter<T>.Pair<U>" now are one type.
+        var byName = types.ToLookup(t => System.Text.RegularExpressions.Regex.Replace(t.GetProperty("name").GetString(), "<[^<>]*>", ""));
+        System.Text.Json.JsonElement Type(string name)
+        {
+            Require(byName[name].Count() == 1, "Types named " + name + ": " + byName[name].Count());
+            return byName[name].Single();
+        }
+        foreach (var block in System.IO.File.ReadAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "dump_old_fixture.txt")).Replace("\r", "").Split("\n\n", StringSplitOptions.RemoveEmptyEntries))
+        {
+            var rows = block.Split('\n');
+            if (rows.Length < 4) continue;
+            var header = rows[1].Split(' ');
+            var t = Type(System.Text.RegularExpressions.Regex.Replace(header[1], "`\\d+", "").Replace('+', '.'));
+            Require(t.GetProperty("kind").GetString() == header[0] || t.GetProperty("kind").GetString() == "delegate", rows[1] + " became " + t);
+            Require(t.GetProperty("module").GetString() == rows[0].Substring(3), "Module of " + rows[1]);
+            if (header.Length == 4 && header[0] == "enum") Require(t.GetProperty("underlying").GetString() == header[3], rows[1] + " " + t);
+            else if (header.Length == 4) Require(t.GetProperty("base").GetString() == header[3], rows[1] + " " + t);
+            var now = OldLines(t);
+            foreach (var row in rows.Skip(3).Where(r => r != "}"))
+                Require(now.Contains(row.Trim()), "Dump misses \"" + row.Trim() + "\" in " + rows[1] + ": " + string.Join(" | ", now));
+        }
+
+        Require(Type("DumpWide").GetProperty("values")[0].GetProperty("value").GetInt64() == long.MinValue, "Long enum");
+        Require(Type("DumpHuge").GetProperty("values")[0].GetProperty("value").GetUInt64() == ulong.MaxValue, "Ulong enum");
+        var thing = Type("DumpThing").ToString();
+        foreach (var junk in new[] { "k__BackingField", "add_Changed", "get_Auto", "<" + "Auto" }) Require(!thing.Contains(junk), "Dump lists " + junk + thing);
+        Require(thing.Split("\"Changed\"").Length == 2, "The event's backing field is listed " + thing);
+        var pair = Type("DumpOuter.Pair");
+        Require(pair.GetProperty("name").GetString() == "DumpOuter<T>.Pair<U>", "Nested generic name " + pair);
+        var swap = pair.GetProperty("methods").EnumerateArray().Single(m => m.GetProperty("name").GetString() == "Swap");
+        Require(swap.GetProperty("access").GetString() == "internal" && swap.GetProperty("params")[1].GetProperty("type").GetString() == "out U" &&
+                swap.GetProperty("params")[1].GetProperty("out").GetBoolean(), "out parameter " + swap);
+        Require(Type("DumpPoint").GetProperty("interfaces")[0].GetString() == "IDumpThing<Int32>", "Interfaces " + Type("DumpPoint"));
+
+        var broken = Json.Write(Dumper.Describe(new NoFields(typeof(DumpThing))));
+        Require(broken.Contains("could not read FieldInfo: missing DLL") && broken.Contains("\"Fill\""), "One unreadable member hid the rest: " + broken);
+
         var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "seer-dump-" + Environment.ProcessId, "mono");
         Dumper.Run(J.Obj("dir", dir));
-        var text = System.IO.File.ReadAllText(System.IO.Path.Combine(dir, "dump.cs"));
+        Require(System.IO.File.ReadAllText(System.IO.Path.Combine(dir, "assemblies.txt")).Contains("Regression | "), "assemblies.txt");
+        Require(!System.IO.File.Exists(System.IO.Path.Combine(dir, "dump.cs")), "The bridge still writes dump.cs");
         System.IO.Directory.Delete(System.IO.Path.GetDirectoryName(dir), true);
-        string Block(string header)
-        {
-            int at = text.IndexOf(header + "\n{", StringComparison.Ordinal);
-            Require(at >= 0, "Dump has no \"" + header + "\"");
-            return text.Substring(at, text.IndexOf("\n}\n", at, StringComparison.Ordinal) - at);
-        }
-        var colors = Block("enum DumpColor : byte");
-        Require(colors.Contains("A = 4,") && !colors.Contains("value__"), colors);
-        var thing = Block("class DumpThing : DumpBase<DumpThing>");
-        foreach (var line in new[] { "const Int32 Max = 5;", "const String Greeting = \"a\\nb\";", "DumpThing(Int32 size);",
-                 "static DumpThing op_Addition(DumpThing a, DumpThing b);", "event Action Changed;", "List<Int32>[] Buckets;", "Int32 Auto { get; set; }" })
-            Require(thing.Contains("    " + line), "Dump misses " + line + thing);
-        foreach (var junk in new[] { "k__BackingField", "add_Changed", "get_Auto", "Action Changed;\n    Action Changed", "<" + "Auto" })
-            Require(!thing.Contains(junk), "Dump lists " + junk + thing);
-        Require(thing.Split("Changed").Length == 2, "The event's backing field is listed" + thing);
 
         // Features saved before arrays of generics had readable names must still match.
         foreach (var saved in new[] { "List<Int32>[] buckets", "List`1[] buckets" })
@@ -716,7 +797,7 @@ class Regression
         GodotMenuSteps();
         UnityMenuSteps();
         DiscoverRows();
-        DumpText();
+        DumpTypes();
         Check("\"field\":\"Health\",\"type\":\"Int32\"", "ok");
         Check("\"field\":\"Health\",\"type\":\"String\"", "broken");
         Check("\"field\":\"Healt\",\"type\":\"Int32\"", "pending");
@@ -884,4 +965,15 @@ public class DumpThing : DumpBase<DumpThing>
     public DumpThing(int size) { Changed?.Invoke(); }
     public static DumpThing operator +(DumpThing a, DumpThing b) => a;
     public void Fill(System.Collections.Generic.List<int>[] buckets) { }
+}
+public enum DumpWide : long { Low = long.MinValue, High = long.MaxValue }
+public enum DumpHuge : ulong { Max = ulong.MaxValue }
+public interface IDumpThing<T> { T Get(); }
+public delegate void DumpHandler<T>(T value);
+public struct DumpPoint : IDumpThing<int> { public float X; public static int Count { get; private set; } public int Get() => 0; }
+public class DumpOuter<T>
+{
+    public class Pair<U> { public T First; protected U Second; internal void Swap(ref T a, out U b) { b = default(U); } }
+    public static event Action Reset;
+    static void Raise() => Reset?.Invoke();
 }

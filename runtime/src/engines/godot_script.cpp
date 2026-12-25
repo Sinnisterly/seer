@@ -426,6 +426,27 @@ public:
         }, 8000);
     }
 
+    // The game's own scripts as types. The engine's classes stay in classes.txt.
+    bool types(const types::Sink& sink) override
+    {
+        std::vector<types::Type> found;
+        on_main([&] {
+            for (auto& [path, s] : scripts()) {
+                try {
+                    script_types(path, s, found);
+                } catch (const std::exception& e) {
+                    types::Type t;
+                    t.module = path;
+                    t.name = s.name;
+                    t.notes.push_back(std::string("could not read this script: ") + e.what());
+                    found.push_back(std::move(t));
+                }
+            }
+            return json();
+        }, 20000);
+        for (auto& t : found) sink(t);
+        return true;
+    }
     json dump(const std::filesystem::path& dir) override
     {
         const auto out = dir / L"godot";
@@ -885,6 +906,46 @@ private:
         for (auto& m : methods(s.script.call("get_script_method_list")))
             if (m["name"].get<std::string>().rfind('@', 0) != 0) out += "func " + signature(m) + "\n";
         return out + "\n";
+    }
+
+    // One script, and an enum type for each variable exported with an enum hint.
+    static void script_types(const std::string& path, const Script& s, std::vector<types::Type>& out)
+    {
+        types::Type t;
+        t.module = path;
+        t.name = s.name;
+        Var base = s.script.call("get_base_script");
+        t.base = base ? script_name(base, base.call("get_path").str()) : s.script.call("get_instance_base_type").str();
+        Var consts = s.script.call("get_script_constant_map");
+        for (auto& [k, v] : children(consts, 1000))
+            t.fields.push_back({ .type = godot::type_name(v.type()), .name = k[0] == '?' ? k.substr(1) : k, .is_const = true,
+                                 .value = v.type() == godot::String ? json(v.str()).dump(-1, ' ', false, json::error_handler_t::replace) : util::trim(v.str()) });
+        for (auto& p : script_vars(s)) {
+            types::Field f{ .type = p.cls.empty() ? godot::type_name(p.type) : p.cls, .name = p.name };
+            // PROPERTY_HINT_ENUM on an int: the names of an exported enum.
+            if (auto values = p.type == godot::Int && p.hint == 2 ? enum_hint(p.hint_string) : decltype(enum_hint("")){}; !values.empty()) {
+                types::Type e;
+                e.kind = "enum";
+                e.module = path;
+                e.name = s.name + "." + p.name;
+                e.underlying = "int64";
+                for (auto& [name, value] : values) e.values.push_back({ name, value });
+                f.extra = { { "enum", e.name } };
+                out.push_back(std::move(e));
+            }
+            t.fields.push_back(std::move(f));
+        }
+        for (auto& m : methods(s.script.call("get_script_method_list"))) {
+            if (m["name"].get<std::string>().rfind('@', 0) == 0) continue;
+            types::Method method{ .ret = m.value("type", "Variant"), .name = m["name"].get<std::string>() };
+            for (auto& p : m["params"]) {
+                const std::string text = p;  // "type name"
+                const auto space = text.find(' ');
+                method.params.push_back({ text.substr(0, space), text.substr(space + 1) });
+            }
+            t.methods.push_back(std::move(method));
+        }
+        out.push_back(std::move(t));
     }
 
     static std::string class_text(const Var& db, const std::string& name)

@@ -5,7 +5,9 @@
 // Cases: 4.18 4.20 4.24 4.27 5.2 5.3 5.6 5.7 5.8, plus
 //   outline   5.4 with name numbers in the name pool (UE_FNAME_OUTLINE_NUMBER)
 //   case      5.2 with case-preserving names
-//   studio    5.4 with a reordered object table and moved UObject fields
+//   studio    5.4 with a reordered object table, moved UObject fields and none of
+//             the PlayerController functions whose flags Seer knows
+//   blind     5.3 where the dump's extras cannot be verified
 #include <windows.h>
 
 #include <cstdint>
@@ -37,6 +39,19 @@ struct Family
 
 template <class T> T& at(U a, int64_t off) { return *reinterpret_cast<T*>(a + off); }
 static U alloc(size_t n) { return (U)calloc(1, n); }
+
+// ---- code ---------------------------------------------------------------------------
+
+// Where the engine keeps these in UClass. UFunction's are relative to FunctionFlags.
+constexpr int CastFlags = 0x100, DefaultObject = 0x180, NumParms = 4, ParmsSize = 6, ReturnOffset = 8, Func = 0x28;
+static bool g_blind;
+
+// Native thunks, the script interpreter, GWorld and two more slots for a World: a cache
+// the code never reads, and a twin it reads as often as GWorld, filled in the blind case.
+template <int N> __declspec(noinline) void Thunk() { OutputDebugStringA(N ? N == 1 ? "one" : "two" : "none"); }
+static volatile U g_world, g_cached_world, g_twin_world;
+template <int N> __declspec(noinline) void UseWorld() { if (g_world == N) OutputDebugStringA("world"); }
+template <int N> __declspec(noinline) void UseTwin() { if (g_twin_world == N) OutputDebugStringA("twin"); }
 
 // ---- names ----------------------------------------------------------------
 
@@ -133,6 +148,7 @@ static U make_class(const char* name, const char* super, U package)
     add(c, C["Class"], name, package);
     at<U>(c, F.super) = super ? C.at(super) : 0;
     at<int>(c, F.size) = super ? at<int>(C.at(super), F.size) : F.base;
+    at<int>(c, F.size + 4) = 8;  // MinAlignment
     return c;
 }
 
@@ -179,6 +195,12 @@ static U prop(U owner, const std::string& type, const std::string& name, int off
     U p = new_property(type, name, owner, offset, size);
     if (flags) at<uint64_t>(p, F.dim + 8) = flags;
     link(owner, p, true);
+    if (flags & 0x80) {  // a parameter: the function counts them
+        ++at<uint8_t>(owner, F.func_flags + NumParms);
+        auto& end = at<uint16_t>(owner, F.func_flags + ParmsSize);
+        if (offset + size > end) end = uint16_t(offset + size);
+        if (flags & 0x400) at<uint16_t>(owner, F.func_flags + ReturnOffset) = uint16_t(offset);
+    }
     if (int end = offset + size; at<int>(owner, F.size) < end) at<int>(owner, F.size) = end;
     return p;
 }
@@ -189,6 +211,7 @@ static U make_struct(const char* name, U package)
 {
     U s = S[name] = alloc(0x200);
     add(s, C["ScriptStruct"], name, package);
+    at<int>(s, F.size + 4) = 4;
     return s;
 }
 
@@ -198,6 +221,10 @@ static U function(U owner, const char* name, uint32_t flags)
     add(f, C["Function"], name, owner);
     link(owner, f, false);
     at<uint32_t>(f, F.func_flags) = flags;
+    at<uint16_t>(f, F.func_flags + ReturnOffset) = 0xFFFF;
+    static int made;
+    void (*code)() = !(flags & 0x400) ? (g_blind && ++made % 2 ? &Thunk<2> : &Thunk<0>) : &Thunk<1>;
+    at<U>(f, F.func_flags + Func) = (U)code;
     return f;
 }
 enum : uint64_t { Parm = 0x80, Out = 0x100, Return = 0x400 | 0x100 | 0x80 };
@@ -254,6 +281,7 @@ static void world()
     auto package = [](const char* n) { U p = alloc(0x100); add(p, C["Package"], n, 0); return p; };
     g_core = package("/Script/CoreUObject");
     make_class("Object", nullptr, g_core);
+    at<int>(C["Object"], F.size + 4) = 1;  // no properties, so no more than a byte
     make_class("Field", "Object", g_core), at<int>(C["Field"], F.size) = F.base + 8;
     make_class("Struct", "Field", g_core), at<int>(C["Struct"], F.size) = F.func_flags;
     make_class("Class", "Struct", g_core), make_class("ScriptStruct", "Struct", g_core), make_class("Function", "Struct", g_core);
@@ -285,7 +313,9 @@ static void world()
     } else {
         const int stride = (F.name_bytes + 7) / 8 * 8 + 8;
         U n = alloc(128);
-        for (int i = 0; i < 3; i++) put_name(n + i * stride, names[i]), at<int64_t>(n, i * stride + stride - 8) = values[i];
+        // Before 4.15 the value is one byte, and the rest of its eight bytes is left over memory.
+        const uint64_t junk = F.flat ? 0x1e93590000 : 0;
+        for (int i = 0; i < 3; i++) put_name(n + i * stride, names[i]), at<uint64_t>(n, i * stride + stride - 8) = junk | values[i];
         at<U>(weapon_enum, F.base + 0x18) = n, at<int>(weapon_enum, F.base + 0x20) = 3, at<int>(weapon_enum, F.base + 0x24) = 4;
     }
 
@@ -334,13 +364,18 @@ static void world()
     g_shift = function(pawn, "Shift", 0x04C20400);
     refers(prop(g_shift, "StructProperty", "By", 0, 3 * w, Parm), vector);
     refers(prop(g_shift, "StructProperty", "ReturnValue", 3 * w, 3 * w, Return), vector);
+    // Blueprint events: not native, so their Func is the script interpreter.
+    prop(function(pawn, "OnDamaged", 0x08020800), "FloatProperty", "Amount", 0, 4, Parm);
+    prop(function(pawn, "OnHealed", 0x08420800), "FloatProperty", "Amount", 0, 4, Parm | Out);
     U library = make_class("MathLibrary", "Object", g_game);
     g_double = function(library, "Double", 0x14022401);
     prop(g_double, "Int64Property", "Value", 0, 8, Parm), prop(g_double, "Int64Property", "ReturnValue", 8, 8, Return);
 
     U pc = make_class("PlayerController", "Actor", g_engine);
     refers(prop(pc, "ObjectProperty", "Pawn", b + 0x18, 8), pawn);
-    function(pc, "WasInputKeyJustPressed", 0x54020401), function(pc, "ToggleSpeaking", 0x20600), function(pc, "SwitchLevel", 0x20600);
+    const bool unknown = F.index == 8;  // studio
+    function(pc, unknown ? "WasKeyPressed" : "WasInputKeyJustPressed", 0x54020401);
+    function(pc, unknown ? "Talk" : "ToggleSpeaking", 0x20600), function(pc, unknown ? "Travel" : "SwitchLevel", 0x20600);
     U lp = make_class("LocalPlayer", "Object", g_engine);
     refers(prop(lp, "ObjectProperty", "PlayerController", b + 8, 8), pc);
     U gi = make_class("GameInstance", "Object", g_engine);
@@ -366,7 +401,14 @@ static void world()
     U blueprint_class = C["BP_Hero_C"] = alloc(0x300);
     add(blueprint_class, C["BlueprintGeneratedClass"], "BP_Hero_C", package("/Game/BP_Hero"));
     at<U>(blueprint_class, F.super) = hero_class, at<int>(blueprint_class, F.size) = at<int>(hero_class, F.size);
+    at<int>(blueprint_class, F.size + 4) = 8;
     prop(blueprint_class, "IntProperty", "Coins", b + 0x160, 4);
+    // Blueprint events have none of public, private and protected, and a Blueprint-heavy
+    // game has more of them than native functions. One keeps a return offset of its own.
+    for (int i = 0; i < 30; i++) {
+        U f = function(blueprint_class, ("BndEvt_" + std::to_string(i)).c_str(), 0x08000000);
+        if (i == 0) at<uint16_t>(f, F.func_flags + ReturnOffset) = 4;
+    }
     U user_widget = make_class("UserWidget", "Object", package("/Script/UMG"));
     prop(make_class("HeroHealthBar", "UserWidget", g_game), "IntProperty", "MaxHP", at<int>(user_widget, F.size), 4);
     U anim = make_class("AnimInstance", "Object", g_engine);
@@ -383,9 +425,20 @@ static void world()
     U hud = alloc(0x300);
     add(hud, C["WidgetBlueprintGeneratedClass"], "HudWidget_C", package("/Game/Hud"));
     at<U>(hud, F.super) = user_widget, at<int>(hud, F.size) = at<int>(user_widget, F.size);
+    at<int>(hud, F.size + 4) = 8;
 
+    object("Function", "Default__Function", g_core);  // every game has this blank one: no flags and no code
     U default_pawn = object("Pawn", "Default__Pawn", g_engine);
-    object("MathLibrary", "Default__MathLibrary", g_game), object("Turret", "Default__Turret", g_game);
+    U default_math = object("MathLibrary", "Default__MathLibrary", g_game), default_turret = object("Turret", "Default__Turret", g_game);
+    at<U>(C["Pawn"], DefaultObject) = default_pawn;
+    at<U>(C["MathLibrary"], DefaultObject) = default_math, at<U>(C["Turret"], DefaultObject) = default_turret;
+    const std::pair<const char*, uint64_t> casts[] = { { "Class", 0x29 }, { "ScriptStruct", 0x19 }, { "Function", 0x80009 },
+                                                      { "Package", 0x400000000 }, { "Actor", 0x1000000000 } };
+    for (auto& [name, bits] : casts) at<uint64_t>(C[name], CastFlags) = bits;
+    make_class("World", "Object", g_engine);
+    g_world = object("World", "Arena", g_game);
+    g_cached_world = object("World", "Menu", g_game);
+    if (g_blind) g_twin_world = g_cached_world;
     // Templates come before the live component: a default subobject and a Blueprint component template.
     at<float>(object("MoveComp", "CharMoveComp", default_pawn), b) = 100;
     U blueprint = C["BP_Hero_C"];
@@ -470,6 +523,7 @@ int main(int argc, char** argv)
         F.index = 8, F.name = 0x10, F.outer = 0x18, F.cls = 0x20;
         F.data = 0x18, F.max = 0x10, F.num = 0, F.max_chunks = 0x14, F.num_chunks = 0x20;
     }
+    g_blind = v == "blind";
     g_main = GetCurrentThreadId();
     if (F.func_flags == 0x88) fill_vtable<0x88>(F.process_event);
     else if (F.func_flags == 0x98) fill_vtable<0x98>(F.process_event);
@@ -479,6 +533,17 @@ int main(int argc, char** argv)
     GetFileVersionInfoSizeW(L"kernel32.dll", &handle);  // imports version.dll, so Seer loads
     world();
     if (v != "never") publish();  // "never": the object table stays empty
+
+    // The code a game reads GWorld with.
+    UseWorld<1>(), UseWorld<2>(), UseWorld<3>(), UseWorld<4>(), UseWorld<5>(), UseWorld<6>();
+    UseTwin<1>(), UseTwin<2>(), UseTwin<3>(), UseTwin<4>(), UseTwin<5>(), UseTwin<6>();
+    wchar_t path[MAX_PATH];
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    wcscpy(wcsrchr(path, L'\\') + 1, L"world.txt");
+    if (FILE* out = _wfopen(path, L"w")) {
+        fprintf(out, "%llu", (unsigned long long)((U)&g_world - (U)GetModuleHandleW(nullptr)));
+        fclose(out);
+    }
 
     WNDCLASSW wc{};
     wc.lpfnWndProc = DefWindowProcW, wc.hInstance = GetModuleHandleW(nullptr), wc.lpszClassName = L"UnrealWindow";

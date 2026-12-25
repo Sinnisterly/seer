@@ -107,25 +107,31 @@ if(WIN32 AND NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD AND LOATHE_ANY_G
       set_tests_properties(seer.fallback PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE)
       add_test(NAME seer.il2cpp_discover COMMAND "${SEER_NODE}" "${PROJECT_SOURCE_DIR}/tests/il2cpp/discover.mjs"
         "$<TARGET_FILE:loathe_test_fake_unity>" "$<TARGET_FILE:loathe_test_fake_ga>" "$<TARGET_FILE:seer>"
-        "$<TARGET_FILE:loathe_test_fake_ga_no_from_type>" "$<TARGET_FILE:loathe_test_fake_ga_no_from_name>")
+        "$<TARGET_FILE:loathe_test_fake_ga_no_from_type>" "$<TARGET_FILE:loathe_test_fake_ga_no_from_name>"
+        "${CMAKE_C_COMPILER}")
       set_tests_properties(seer.il2cpp_discover PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
     endif()
   endif()
 endif()
 
-add_executable(seer_signature_test unreal_signature.cpp)
-target_include_directories(seer_signature_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
-target_compile_features(seer_signature_test PRIVATE cxx_std_20)
-if(NOT CMAKE_CROSSCOMPILING)
-  add_test(NAME seer.unreal_signature COMMAND seer_signature_test)
-endif()
-
 add_executable(seer_sdk_test unreal_sdk.cpp)
-target_include_directories(seer_sdk_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src ${PROJECT_SOURCE_DIR}/runtime/include)
-target_link_libraries(seer_sdk_test PRIVATE nlohmann_json::nlohmann_json)
-target_compile_features(seer_sdk_test PRIVATE cxx_std_20)
+target_include_directories(seer_sdk_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
+target_link_libraries(seer_sdk_test PRIVATE loathe_runtime)
 if(NOT CMAKE_CROSSCOMPILING)
-  add_test(NAME seer.unreal_sdk COMMAND seer_sdk_test)
+  set(sdk_out "${CMAKE_CURRENT_BINARY_DIR}/unreal_sdk_out")
+  add_test(NAME seer.unreal_sdk COMMAND seer_sdk_test "${sdk_out}")
+  set_tests_properties(seer.unreal_sdk PROPERTIES FIXTURES_SETUP unreal_sdk TIMEOUT 300)
+  # The generated SDK is compiled and run for both pointer sizes, as a mod would.
+  if(MSVC)
+    foreach(arch x64 Win32)
+      add_test(NAME seer.unreal_sdk_${arch} COMMAND ${CMAKE_CTEST_COMMAND}
+        --build-and-test "${CMAKE_CURRENT_SOURCE_DIR}/sdk_check" "${CMAKE_CURRENT_BINARY_DIR}/sdk_check_${arch}"
+        --build-generator "${CMAKE_GENERATOR}" --build-generator-platform ${arch} --build-config Release
+        --build-options "-DSEER_SDK_ROOT=${sdk_out}"
+        --test-command sdk_check)
+      set_tests_properties(seer.unreal_sdk_${arch} PROPERTIES FIXTURES_REQUIRED unreal_sdk TIMEOUT 300)
+    endforeach()
+  endif()
 endif()
 
 # Repair decisions on hand-written code. The fixtures use MSVC sections.
@@ -255,6 +261,10 @@ if(MSVC AND NOT CMAKE_CROSSCOMPILING)
   target_link_libraries(seer_history_test PRIVATE loathe_runtime)
   target_include_directories(seer_history_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
   add_test(NAME seer.history COMMAND seer_history_test)
+  add_executable(seer_writers_test writers.cpp)
+  target_link_libraries(seer_writers_test PRIVATE loathe_runtime)
+  target_include_directories(seer_writers_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
+  add_test(NAME seer.writers COMMAND seer_writers_test)
   add_executable(seer_menu_managed_test menu_managed.cpp)
   target_link_libraries(seer_menu_managed_test PRIVATE loathe_runtime)
   target_include_directories(seer_menu_managed_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)

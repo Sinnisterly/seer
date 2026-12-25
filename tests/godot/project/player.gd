@@ -5,6 +5,7 @@ signal hurt(amount: int)
 const START_LIVES := 3
 
 @export var speed: float = 220.0
+@export_enum("Calm", "Angry:7") var mood := 7
 var lives := START_LIVES
 var big: int = 9007199254740993
 var invincible := false

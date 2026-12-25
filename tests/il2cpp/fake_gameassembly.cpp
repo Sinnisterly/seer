@@ -76,6 +76,17 @@ struct Class
     Class* element = nullptr;
     Class* declaring = nullptr;
     std::vector<Class*> interfaces;
+    std::vector<Class*> nested;
+    std::vector<struct Event*> events;
+};
+
+// Like libil2cpp's EventInfo, it starts with the name, the type and the declaring class.
+struct Event
+{
+    const char* name;
+    Type* type;
+    Class* parent;
+    Method* add = nullptr;
 };
 
 struct Image
@@ -185,6 +196,9 @@ Class *g_object, *g_string, *g_int, *g_float, *g_bool, *g_void, *g_type, *g_exce
 Class *u_object, *u_component, *u_transform, *u_go, *u_behaviour, *u_mono, *u_vec3, *u_app, *u_sysinfo, *u_gdt;
 Class *p_player, *p_team, *p_stats, *p_manager, *p_globals, *p_nested;
 Field* f_cached;
+}  // namespace
+extern "C" __declspec(dllexport) void* fake_slots[3] = {};
+namespace {
 
 void* str(const std::string& s)
 {
@@ -705,10 +719,28 @@ void build()
     memcpy(field(session_state, "state", party, P, 0x10 | 6)->sdata, &nested_party, P);
     // Reference fields of a base class, an interface, object and an array, and values to put in them.
     auto unit = cls(game, "Game", "Unit", g_object);
+    // For the type list: a derived class, statics, a value type that is a generic instance,
+    // an event, a nested type and a class that cannot be read.
+    field(unit, "hp", g_int, 4);
+    field(unit, "origin", u_vec3, 12, 0x10 | 6);
+    auto died = cls(game, "Game", "OnDied", cls(core, "System", "MulticastDelegate", g_object));
+    unit->events = { new Event{ "Died", T(died), unit },
+                     new Event{ "Spawned", T(died), unit, method(unit, "add_Spawned", g_void, { { died, "value" } }, [](void*, void**) { return (void*)nullptr; }, true) } };
+    p_manager->nested = { p_nested, session_state };
+    auto nullable = cls(game, "System", "Nullable`1", g_object, 0x15);
+    game->classes.pop_back();
+    nullable->valuetype = true;
+    nullable->size = H + 8;
+    auto broken = cls(game, "Game", "Broken", g_object);
+    field(broken, "ok", g_int, 4);
+    broken->interfaces = { (Class*)(uintptr_t)8 };
     auto target = cls(game, "Game", "ITarget", nullptr);
     target->flags |= 0x20;
     auto soldier = cls(game, "Game", "Soldier", unit);
     soldier->interfaces = { target };
+    field(soldier, "rank", g_int, 4);
+    field(soldier, "bonus", nullable, 8);
+    method(soldier, "Aim", g_int, { { u_vec3, "at" }, { p_team, "int" } }, [I](void*, void**) { return I(0); });
     auto holder = cls(game, "Game", "Holder", g_object);
     auto keep = [&](const char* name, Class* type, void* value, int te = 0x12) {
         Field* f = field(holder, name, type, P, 0x10 | 6);
@@ -726,6 +758,25 @@ void build()
     keep("asTarget", target, nullptr);
     keep("asObject", g_object, nullptr, 0x1C);
     keep("asUnits", *(Class**)units, nullptr, 0x1D);
+    // What a game's data section holds once it has used a class, a method and a string.
+    fake_slots[0] = p_player;
+    fake_slots[1] = p_player->methods.back();
+    fake_slots[2] = str("Loaded literal");
+    // The real field offsets, for the test that compiles il2cpp.h.
+    FILE* f = nullptr;
+    if (fopen_s(&f, "fake_offsets.txt", "w") || !f) return;
+    for (auto* c : game->classes) {
+        if (c->enumt || strchr(c->name, '`') || (c->flags & 0x20)) continue;
+        std::string cn = *c->ns ? std::string(c->ns) + "_" + c->name : c->name;
+        if (c->declaring) cn = *c->ns ? std::string(c->ns) + "_" + c->declaring->name + "_" + c->name : std::string(c->declaring->name) + "_" + c->name;
+        for (Class* k = c; k; k = k->parent)
+            for (auto* x : k->fields) {
+                if (k->image != game && k != c) continue;
+                if ((x->flags & (0x40 | 0x10)) || x->name[0] == '<') continue;
+                fprintf(f, "%s %s %zu\n", cn.c_str(), x->name, x->offset - (c->valuetype ? H : 0));
+            }
+    }
+    fclose(f);
 }
 
 size_t value_size(Type* t)
@@ -808,6 +859,10 @@ template <class V> void* iterate(std::vector<V*>& list, void** it)
 API void* il2cpp_class_get_fields(void* k, void** it) { return iterate(((Class*)k)->fields, it); }
 API void* il2cpp_class_get_methods(void* k, void** it) { return iterate(((Class*)k)->methods, it); }
 API void* il2cpp_class_get_properties(void* k, void** it) { return iterate(((Class*)k)->props, it); }
+API void* il2cpp_class_get_events(void* k, void** it) { return iterate(((Class*)k)->events, it); }
+API void* il2cpp_class_get_interfaces(void* k, void** it) { return iterate(((Class*)k)->interfaces, it); }
+API void* il2cpp_class_get_nested_types(void* k, void** it) { return iterate(((Class*)k)->nested, it); }
+API int32_t il2cpp_class_instance_size(void* k) { return (int32_t)((Class*)k)->size; }
 #ifndef FAKE_NO_CLASS_FROM_NAME
 API void* il2cpp_class_from_name(void* i, const char* ns, const char* name)
 {
@@ -903,3 +958,6 @@ API uint32_t il2cpp_array_length(void* a) { return (uint32_t)at<uintptr_t>(a, 3 
 API void il2cpp_gc_wbarrier_set_field(void*, void** at_, void* v) { *at_ = v; }
 API void il2cpp_format_exception(void* e, char* out, int n) { snprintf(out, n, "%s", text(at<void*>(e, H)).c_str()); }
 API void il2cpp_free(void* p) { free(p); }
+
+struct SeerRttiProbe { virtual int probe() { return 1; } };  // for the dump's C++ class list
+API void* fake_rtti() { static SeerRttiProbe probe; return &probe; }

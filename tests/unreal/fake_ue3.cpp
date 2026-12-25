@@ -9,12 +9,14 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "core/internal.hpp"
+#include "core/types.hpp"
 #include "engines/factories.hpp"
 #include "loathe/engine.hpp"
 #include "loathe/targets.hpp"
@@ -329,9 +331,33 @@ static void calls_and_values()
 
     const auto dir = std::filesystem::current_path() / "dump";
     e->dump(dir);
-    const auto types = slurp(dir / "unreal" / "sdk" / "Types.hpp");
-    CHECK(types.find("enum class EEStance : std::uint8_t") != std::string::npos);
-    CHECK(slurp(dir / "unreal" / "sdk" / "Pkg_Game.hpp").find("HudWidget_C") != std::string::npos);
+    CHECK(slurp(dir / "unreal" / "enums.txt").find("EStance") != std::string::npos);
+
+    std::map<std::string, loathe::types::Type> listed;
+    // The dashboard reads values while a dump runs, so the engine is not locked while a type is written.
+    std::vector<std::future<nlohmann::json>> reads;
+    bool answered = true;
+    CHECK(e->types([&](const loathe::types::Type& t) {
+        listed[t.name] = t;
+        if (answered) {
+            reads.push_back(std::async(std::launch::async, [&] { return e->read_ref(ref("HP")); }));
+            answered = reads.back().wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+        }
+    }));
+    CHECK(answered);
+    CHECK(listed["ASoldier"].base == "APawn");
+    CHECK(listed["EStance"].kind == "enum");
+    // Function flags are not guessed on UE3, so there are none and no native addresses.
+    bool parameters = false;
+    for (auto& m : listed["ASoldier"].methods) {
+        CHECK(m.flags.empty() && m.rva < 0);
+        if (m.name == "GodHealth") parameters = m.params.size() == 3 && m.ret == "float";
+    }
+    CHECK(parameters);
+    const auto facts = e->dump_facts();
+    CHECK(facts["layout"]["layout"] == "ue3" && !facts["layout"].contains("UFunction.FunctionFlags"));
+    CHECK(facts["missing"].dump().find("Function flags were not found") != std::string::npos);
+    CHECK(!facts.contains("GWorld"));
 }
 
 static void unmeasured()

@@ -1,7 +1,7 @@
 // Mock answers for the self-finding ops: game info, search, discover, the value
 // scanner, the in-game menu and the dumper. Kept apart from backend.ts so the
 // shapes are easy to compare with runtime/src/self/*.cpp.
-import type { FeatureDef, FeatureView, GameHistory, Json, MenuTab } from "../protocol";
+import type { FeatureDef, FeatureView, GameHistory, Json, MenuTab, DumpChanges } from "../protocol";
 import type { MockEngine } from "./engines";
 import { sim } from "./engines";
 import * as M from "./memory";
@@ -11,11 +11,14 @@ type Args = Record<string, Json>;
 type Emit = (event: string, data: unknown) => void;
 
 // Which situation the mock pretends to be in. In a browser: ?history=new and ?menu=1.
-export interface MockOptions { history?: GameHistory["state"]; mainMenu?: boolean }
+export interface MockOptions { history?: GameHistory["state"]; mainMenu?: boolean; engine?: string; changes?: DumpChanges["state"]; failed?: boolean }
 
 function fromUrl(): MockOptions {
   const q = new URLSearchParams(globalThis.location?.search ?? "");
-  return { history: (q.get("history") as GameHistory["state"] | null) ?? undefined, mainMenu: q.has("menu") };
+  return {
+    history: (q.get("history") as GameHistory["state"] | null) ?? undefined, mainMenu: q.has("menu"),
+    engine: q.get("engine") ?? undefined, changes: (q.get("changes") as DumpChanges["state"] | null) ?? undefined, failed: q.has("failed"),
+  };
 }
 
 interface Hooks {
@@ -72,11 +75,17 @@ export class SelfFind {
 
   private history: GameHistory["state"];
   private mainMenu: boolean;
+  private engine: string;
+  private changes: DumpChanges["state"];
+  private failed: boolean;
 
   constructor(private h: Hooks) {
     const o = h.options ?? fromUrl();
     this.history = o.history ?? "changed";
     this.mainMenu = !!o.mainMenu;
+    this.engine = o.engine && o.engine in engineNames ? o.engine : "unity-mono";
+    this.changes = o.changes ?? "changed";
+    this.failed = !!o.failed;
   }
 
   handle(op: string, a: Args): unknown | undefined {
@@ -150,7 +159,7 @@ export class SelfFind {
     return {
       display: "Mock Game (all engines)", id: "mock", listed: true, universal: false, exe: "ExampleGame.exe", folder: "C:\\Games\\Mock",
       product: "Example Game", company: "Mock Studio", version: "1.4.2.0", build: "1.4.2.0 pe-6578A1F0",
-      engine: "unity-mono", engineName: "Unity (Mono)", engineVersion: "2022.3.21f1", scripting: "Mono (C#)",
+      engine: this.engine, engineName: engineNames[this.engine], engineVersion: "2022.3.21f1", scripting: "Mono (C#)",
       graphics: "dx11", graphicsName: "DirectX 11", graphicsConfirmed: true, arch: "x64",
       history: {
         state: this.history, firstSeen: "2026-12-01T18:30:00Z", lastSeen: "2026-12-20T21:05:00Z", launches: this.history === "new" ? 1 : 6,
@@ -357,8 +366,12 @@ export class SelfFind {
   // ---- dumper ----
   private runDump(a: Args) {
     if (this.dump.busy) throw new Error("a dump is already running");
+    // The older request named whole parts.
     const parts = (a.parts as string[] | undefined) ?? ["engine", "metadata", "native"];
-    const steps = ["Game info", ...(parts.includes("engine") ? ["Dumping Unity (Mono)"] : []), ...(parts.includes("native") ? ["Native dump", "Finding C++ classes (RTTI)", "Collecting strings", "Building an offsets scaffold"] : [])];
+    const formats = (a.formats as string[] | undefined) ?? parts.flatMap((p) => (p === "engine" ? ["code", "ida", "sdk", "offsets", "usmap"] : [p]));
+    const done = dumpResult(this.engine, formats, this.changes, this.failed);
+    const steps = ["Game info", ...(formats.some((f) => f !== "native" && f !== "metadata") ? [`Dumping ${engineNames[this.engine]}`] : []),
+      ...(formats.includes("native") ? ["Native dump", "Finding C++ classes (RTTI)", "Collecting strings", "Building an offsets scaffold"] : [])];
     this.dump = { ...this.dump, busy: true, step: steps[0] };
     let i = 0;
     const tick = setInterval(() => {
@@ -369,16 +382,68 @@ export class SelfFind {
         return;
       }
       clearInterval(tick);
-      const files = ["game.json", ...(parts.includes("engine") ? ["mono/assemblies.txt", "mono/dump.cs"] : []),
-        ...(parts.includes("native") ? ["native/modules.txt", "native/exports/ExampleGame.exe.txt", "native/rtti_classes.txt", "native/classes.hpp", "native/strings.txt", "native/offsets_scaffold.json"] : []), "README.txt"];
-      const notes = [...(parts.includes("engine") ? ["214 game types, 3911 members", "The game's own DLLs are already readable: open the Managed folder in dnSpy or ILSpy for the full code."] : []),
-        ...(parts.includes("native") ? ["38 C++ classes with vtables", "5120 strings", "12 functions in the offsets scaffold. Copy the ones you want into mod_offsets.json."] : [])];
-      this.dump = { busy: false, step: "", folder: "C:\\Games\\Mock\\dump", files, notes, errors: [], when: new Date().toISOString().slice(0, 19) };
-      this.h.log("info", "Dump", `Dump finished: ${files.length} files in C:\\Games\\Mock\\dump`);
+      this.dump = { busy: false, step: "", folder: "C:\\Games\\Mock\\dump", ...done, changes: done.changes as unknown as Json, when: new Date().toISOString().slice(0, 19) };
+      this.h.log("info", "Dump", `Dump finished: ${done.files.length} files in C:\\Games\\Mock\\dump`);
       this.h.emit("dump", this.dump);
     }, 350);
     return this.dump;
   }
+}
+
+const engineNames: Record<string, string> = {
+  "unity-mono": "Unity (Mono)", "unity-il2cpp": "Unity (IL2CPP)", ue3: "Unreal Engine 3", ue4: "Unreal Engine 4", ue5: "Unreal Engine 5",
+  godot: "Godot", dotnet: ".NET", native: "Native",
+};
+
+// What a finished dump reports, for one engine and the formats asked for.
+export function dumpResult(engine: string, formats: string[], state: DumpChanges["state"], failed = false) {
+  const ue = engine.startsWith("ue");
+  const folder = ue ? "unreal" : engine === "unity-il2cpp" ? "il2cpp" : engine === "unity-mono" ? "mono" : engine;
+  const managed = ["mono", "il2cpp", "dotnet"].includes(folder);
+  const has = (f: string) => formats.includes(f);
+  const typed = engine !== "native" && formats.some((f) => f !== "native" && f !== "metadata");
+  const files = ["game.json"];
+  const errors: string[] = [];
+  const add = (...names: string[]) => files.push(...names.map((n) => `${folder}/${n}`));
+  if (typed) {
+    add("types.jsonl", "changes.txt");
+    if (folder === "mono" || folder === "dotnet") add("assemblies.txt");
+    if (ue) add("objects.txt", "enums.txt", "facts.json");
+    if (folder === "godot") files.push("classes.txt");
+    if (has("code") && managed) add("dump.cs");
+    if (has("code") && folder === "il2cpp") add("methods.csv");
+    if (has("ida") && folder === "il2cpp") add("il2cpp.h", "script.json", "stringliteral.json");
+    if (has("ida") && ue) add("script.json", "names.idc", "names.py");
+    if (has("sdk") && ue) add("sdk/Engine.hpp", "sdk/CoreUObject.hpp", "example.cpp");
+    if (has("offsets") && ue) add("offsets.json", "offsets.hpp", "functions.csv");
+    if (has("usmap") && ue) {
+      if (failed) errors.push("Could not write unreal/mappings.usmap. The disk may be full.");
+      else add("mappings.usmap");
+    }
+  }
+  if (has("metadata") && folder === "il2cpp") add("global-metadata.dat", "metadata.txt");
+  if (has("native")) files.push("native/modules.txt", "native/exports/ExampleGame.exe.txt", "native/rtti_classes.txt", "native/classes.hpp", "native/strings.txt", "native/offsets_scaffold.json");
+  files.push("README.txt");
+  if (failed && !errors.length && typed) errors.push(`Could not write ${folder}/types.jsonl. The disk may be full.`);
+  const notes = [...(typed ? [`${engineNames[engine]}: 214 types.`] : []), ...(has("native") ? ["38 C++ classes with vtables", "5120 strings"] : [])];
+  return { files, notes, errors, changes: typed ? [mockChanges(folder, engineNames[engine], state)] : [] };
+}
+
+export function mockChanges(folder: string, engine: string, state: DumpChanges["state"]): DumpChanges {
+  const base = { folder, engine, state };
+  if (state === "first") return { ...base, note: "This is the first version of this game Seer has a type list for, so there is nothing to compare yet." };
+  if (state === "damaged") return { ...base, note: "The saved type list from the last version was damaged, so there is nothing to compare this time." };
+  if (state === "unavailable") return { ...base, note: "The game reported no types, so nothing was compared." };
+  if (state === "same") return { ...base, since: "1.4.1.0", note: "Nothing changed since version 1.4.1.0." };
+  return {
+    ...base, since: "1.4.1.0", total: 4, counts: { added: 1, removed: 1, moved: 1, changed: 1 },
+    items: [
+      { what: "moved", type: "PlayerHealth", member: "currentHealth", from: "0x30", to: "0x38", yours: "Infinite health" },
+      { what: "changed", type: "Game.Economy.Wallet", member: "Gold", from: "int", to: "long", yours: "Gold" },
+      { what: "added", type: "Game.Economy.Shop" },
+      { what: "removed", type: "PlayerHealth", member: "armor" },
+    ],
+  };
 }
 
 // "m_maxHealth" -> "max health"

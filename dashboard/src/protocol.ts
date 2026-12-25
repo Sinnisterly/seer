@@ -194,4 +194,14 @@ export interface ResolvedItem {
 }
 export interface ResolvedMenu { title: string; hotkey: string; accent: string; width: number; tabs: { name: string; items: ResolvedItem[] }[] }
 
-export interface DumpStatus { busy: boolean; step?: string; folder: string; files?: string[]; notes?: string[]; errors?: string[]; when?: string }
+export interface DumpStatus { busy: boolean; step?: string; folder: string; files?: string[]; notes?: string[]; errors?: string[]; changes?: DumpChanges[]; when?: string }
+
+// What changed since the last game version, one per engine. Changes to what the user's
+// features and bindings use come first and carry their name in "yours".
+export interface DumpChange { what: "added" | "removed" | "moved" | "changed"; type: string; member?: string; from?: string; to?: string; yours?: string }
+export interface DumpChanges {
+  folder: string; engine: string; state: "first" | "same" | "changed" | "damaged" | "unavailable";
+  since?: string; note?: string; total?: number;
+  counts?: { added: number; removed: number; moved: number; changed: number };
+  items?: DumpChange[];
+}

@@ -7,6 +7,7 @@
 #include "loathe/symbols.hpp"
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
+#include "self/self.hpp"
 
 #include <cmath>
 #include <format>
@@ -21,6 +22,7 @@ class NativeEngine : public Engine
 public:
     std::string id() const override { return "native"; }
     std::string label() const override { return "Native"; }
+    bool types(const types::Sink& sink) override { return self::rtti_types(sink); }
 
     json tree(const json& a) override
     {

@@ -14,6 +14,9 @@
 #include "engines/common.hpp"
 #include "engines/factories.hpp"
 #include "self/self.hpp"
+#include "self/il2cpp_writers.hpp"
+#include "loathe/image.hpp"
+#include "loathe/memory.hpp"
 #include "loathe/guard.hpp"
 #include "loathe/log.hpp"
 #include "loathe/files.hpp"
@@ -97,6 +100,10 @@ struct Api
     F(bool, class_is_interface, void*)
     F(bool, class_has_attribute, void*, void*)
     F(void*, class_get_declaring_type, void*)
+    F(int32_t, class_instance_size, void*)
+    F(void*, class_get_interfaces, void*, void**)
+    F(void*, class_get_events, void*, void**)
+    F(void*, class_get_nested_types, void*, void**)
     F(void*, class_get_element_class, void*)
     F(int, class_array_element_size, void*)
     F(bool, class_is_assignable_from, void*, void*)
@@ -169,7 +176,7 @@ public:
         L(image_get_class_count) L(image_get_class) L(class_get_name) L(class_get_namespace) L(class_get_parent)
         L(class_get_fields) L(class_get_methods) L(class_get_properties) L(class_from_name) L(class_get_type) L(class_from_type)
         L(class_is_enum) L(class_enum_basetype) L(class_is_valuetype) L(class_value_size) L(class_get_flags) L(class_is_interface) L(class_has_attribute)
-        L(class_get_declaring_type) L(class_get_element_class) L(class_array_element_size) L(class_is_assignable_from)
+        L(class_get_declaring_type) L(class_instance_size) L(class_get_interfaces) L(class_get_events) L(class_get_nested_types) L(class_get_element_class) L(class_array_element_size) L(class_is_assignable_from)
         L(field_get_name) L(field_get_offset) L(field_get_type) L(field_get_flags) L(field_static_get_value)
         L(field_static_set_value) L(property_get_name) L(property_get_get_method) L(property_get_set_method)
         L(type_get_name) L(type_get_type) L(type_get_object) L(type_is_byref)
@@ -631,121 +638,317 @@ public:
     }
 
     // ---- dumper ---------------------------------------------------------------
-    // dump.cs in the usual Il2CppDumper shape, methods.csv for spreadsheets and
-    // scripts, and script.json (method names by address) for IDA and Ghidra scripts.
-    json dump(const std::filesystem::path& dir) override
+    // Every type for the dump writers. Runs on the dump's own thread and takes the lock one
+    // class at a time, so features on the game's thread never wait for the whole dump.
+    std::string dump_folder() const override { return "il2cpp"; }
+
+    bool types(const types::Sink& sink) override
+    {
+        std::vector<void*> images;
+        std::vector<size_t> order;
+        {
+            Operation lock(*this);
+            if (!m_ok || !attach()) return false;
+            load_images();
+            images = m_images;
+            order = image_order();
+        }
+        Attached attached(*this);
+        const scan::Module ga = game_assembly();
+        // Signatures name other types, so every C name is chosen before the first type goes out.
+        CNames names;
+        std::unordered_set<std::string> taken = { "Il2CppObject", "Il2CppString", "Il2CppArray" };
+        for (size_t i : order)
+            for (void* k : classes_of(images[i]))
+                guarded([&] {
+                    const std::string base = self::c_name(full_name(k));
+                    std::string name = base;
+                    for (int n = 1; !taken.insert(name).second; n++) name = base + "_" + std::to_string(n);
+                    names.emplace(k, name);
+                });
+        for (size_t i : order) {
+            const std::string assembly = safe(m_api.image_get_name(images[i]));
+            for (void* k : classes_of(images[i])) {
+                types::Type t;
+                t.module = assembly;
+                t.native = "GameAssembly.dll";
+                {
+                    Operation lock(*this);
+                    if (detail::shutting_down() || detail::unity_closing()) throw std::runtime_error("the game is closing");
+                    if (!guarded([&] { describe(k, names, ga, t); }).ok) t.notes.push_back("Part of this type could not be read.");
+                }
+                if (t.name.empty()) t.name = "Unknown_" + util::hex((uintptr_t)k).substr(2);
+                sink(t);
+            }
+        }
+        return true;
+    }
+
+    // What script.json needs beside the types: the addresses where the game keeps string
+    // literals, classes and methods. Only the ones it has already loaded can be seen.
+    json dump_facts() override
+    {
+        std::vector<void*> images;
+        {
+            Operation lock(*this);
+            if (!m_ok || !attach()) return json::object();
+            load_images();
+            images = m_images;
+        }
+        Attached attached(*this);
+        const scan::Module ga = game_assembly();
+        auto img = ga.base ? Image::open(ga) : nullptr;
+        if (!img) return json::object();
+        std::unordered_map<uintptr_t, std::string> classes;
+        std::unordered_map<uintptr_t, std::pair<std::string, uintptr_t>> methods;  // MethodInfo -> name, code
+        void* string_class = nullptr;
+        for (void* image : images)
+            for (void* k : classes_of(image))
+                guarded([&] {
+                    const std::string full = full_name(k);
+                    if (full == "System.String") string_class = k;
+                    classes.emplace((uintptr_t)k, full);
+                    for (void* m : methods_of(k)) methods.emplace((uintptr_t)m, std::pair{ full + "." + safe(m_api.method_get_name(m)) + "()", ptr_at((uintptr_t)m) });
+                });
+        json strings = json::array(), metadata = json::array(), metadata_methods = json::array();
+        constexpr size_t kMost = 200000;
+        std::vector<uintptr_t> page(0x1000 / P);
+        for (auto& r : img->data())
+            for (uintptr_t a = (r.begin + P - 1) & ~(P - 1), first = 0, end = 0; a + P <= r.end; a += P) {
+                if (a >= end) {  // a page at a time, so a big game does not cost millions of reads
+                    if (detail::shutting_down()) return json::object();
+                    first = a;
+                    end = (std::min)((a | 0xFFF) + 1, r.end);
+                    if (!mem::read(first, page.data(), end - first)) std::fill(page.begin(), page.end(), 0);
+                }
+                const uintptr_t v = page[(a - first) / P];
+                if (v < 0x10000 || v % P) continue;
+                if (auto c = classes.find(v); c != classes.end()) {
+                    if (metadata.size() < kMost) metadata.push_back({ { "Address", img->rva(a) }, { "Name", c->second + "_TypeInfo" }, { "Signature", "Il2CppClass*" } });
+                } else if (auto m = methods.find(v); m != methods.end()) {
+                    const uintptr_t code = m->second.second;
+                    if (metadata_methods.size() < kMost)
+                        metadata_methods.push_back({ { "Address", img->rva(a) }, { "Name", "Method$" + m->second.first }, { "MethodAddress", img->contains(code) ? img->rva(code) : 0 } });
+                } else if (uintptr_t klass = 0; string_class && !img->contains(v) && strings.size() < kMost && mem::read(v, &klass, P) && klass == (uintptr_t)string_class) {
+                    int32_t length = -1;
+                    if (!mem::read(v + 2 * P, &length, sizeof length) || length < 0 || length > 0x10000) continue;
+                    std::wstring text(length, L'\0');
+                    if (length && !mem::read(v + 2 * P + 4, text.data(), length * sizeof(wchar_t))) continue;
+                    strings.push_back({ { "Address", img->rva(a) }, { "Value", util::narrow(text) } });
+                }
+            }
+        return { { "ScriptString", strings }, { "ScriptMetadata", metadata }, { "ScriptMetadataMethod", metadata_methods } };
+    }
+
+    json dump(const std::filesystem::path&) override
     {
         Operation lock(*this);
         if (!m_ok || !attach()) return { { "files", json::array() }, { "notes", { "IL2CPP is not ready, so only the metadata file and native dump ran" } } };
-        load_images();
-        namespace fs = std::filesystem;
-        std::error_code ec;
-        fs::path root = dir / L"il2cpp";
-        fs::create_directories(root, ec);
-        HMODULE ga = GetModuleHandleW(L"GameAssembly.dll");
-        uintptr_t gbase = reinterpret_cast<uintptr_t>(ga);
-        std::string cs = "// Dumped by Seer from the game's live IL2CPP metadata.\n"
-                         "// This listing is independent of the on-disk metadata export.\n"
-                         "// Offsets and RVAs are for this game build only. RVA is from GameAssembly.dll.\n\n";
-        std::string csv = "assembly,namespace,class,method,rva,return,params,static\n";
-        json script = json::array();
-        size_t n_cls = 0, n_m = 0;
-        for (size_t idx : image_order()) {
-            void* img = m_images[idx];
-            std::string aname = safe(m_api.image_get_name(img));
-            cs += "// Assembly: " + aname + "\n\n";
-            for (void* k : classes_of(img)) {
-                std::string ns = safe(m_api.class_get_namespace(k)), cn = class_label(k);
-                int cf = m_api.class_get_flags ? m_api.class_get_flags(k) : 0;
-                bool is_enum = m_api.class_is_enum && m_api.class_is_enum(k);
-                bool is_vt = !is_enum && m_api.class_is_valuetype && m_api.class_is_valuetype(k);
-                bool is_if = (m_api.class_is_interface && m_api.class_is_interface(k)) || (cf & CLASS_INTERFACE);
-                cs += "// Namespace: " + ns + "\n";
-                cs += access(cf & 7, true);
-                if (!is_if && !is_vt && !is_enum) {
-                    if ((cf & CLASS_ABSTRACT) && (cf & CLASS_SEALED)) cs += "static ";
-                    else if (cf & CLASS_ABSTRACT) cs += "abstract ";
-                    else if (cf & CLASS_SEALED) cs += "sealed ";
-                }
-                cs += is_enum ? "enum " : is_vt ? "struct " : is_if ? "interface " : "class ";
-                cs += cn;
-                if (is_enum && enum_base(k) != 0x08 && m_api.class_enum_basetype)
-                    if (void* bt = m_api.class_enum_basetype(k)) cs += " : " + friendly(bt, true);
-                void* parent = m_api.class_get_parent(k);
-                if (parent && !is_enum && !is_vt) {
-                    std::string pn = full_name(parent);
-                    if (pn != "System.Object") cs += " : " + pn;
-                }
-                cs += "\n{\n";
-                // Value type field offsets include the object header the runtime adds when boxing.
-                size_t adjust = (is_vt || is_enum) ? 2 * P : 0;
-                std::string fields_text;
-                for (auto& f : fields_of(k, false)) {
-                    if (is_enum && !(f.flags & FIELD_LITERAL)) continue;
-                    if (is_enum) {
-                        json v = enum_literal(f, k);
-                        fields_text += std::format("    {} = {},\n", f.name, v.is_null() ? "?" : v.dump());
-                        continue;
-                    }
-                    std::string mods = access(f.flags & 7, false);
-                    if (f.flags & FIELD_LITERAL) mods += "const ";
-                    else if (f.is_static) mods += "static ";
-                    if (f.flags & FIELD_INITONLY) mods += "readonly ";
-                    std::string off = (f.flags & FIELD_LITERAL) ? "" : std::format(" // 0x{:X}", f.is_static ? f.offset : f.offset - std::min(f.offset, adjust));
-                    std::string value;
-                    if (f.flags & FIELD_LITERAL)
-                        if (json v = enum_literal(f); !v.is_null()) value = " = " + v.dump();
-                    fields_text += std::format("    {}{} {}{};{}\n", mods, friendly(f.type, true), f.name, value, off);
-                }
-                if (!fields_text.empty()) cs += "    // Fields\n" + fields_text;
-                std::string props_text;
-                for (auto& p : props_of(k, true)) {
-                    uint32_t pf = 0, iflags = 0;
-                    if (void* any = p.get ? p.get : p.set) pf = m_api.method_get_flags(any, &iflags);
-                    props_text += std::format("    {}{}{} {} {{ {}{}}}\n", access(pf & 7, false), p.is_static ? "static " : "", friendly(p.type, true), p.name,
-                                              p.get ? "get; " : "", p.set ? "set; " : "");
-                }
-                if (!props_text.empty()) cs += "\n    // Properties\n" + props_text;
-                auto ms = methods_of(k);
-                if (!ms.empty()) cs += "\n    // Methods\n";
-                for (void* m : ms) {
-                    uintptr_t code = ptr_at((uintptr_t)m);
-                    std::string mn = safe(m_api.method_get_name(m));
-                    uint32_t iflags = 0;
-                    uint32_t mf = m_api.method_get_flags(m, &iflags);
-                    std::string rva = code && gbase && code > gbase ? util::hex(code - gbase) : "";
-                    std::string mods = access(mf & 7, false);
-                    if (mf & METHOD_STATIC) mods += "static ";
-                    if (mf & METHOD_ABSTRACT) mods += "abstract ";
-                    else if ((mf & METHOD_VIRTUAL) && !(mf & METHOD_FINAL)) mods += "virtual ";
-                    std::string ret = friendly(m_api.method_get_return_type(m), true);
-                    std::string params = param_list(m, true);
-                    cs += std::format("    // RVA: {}\n    {}{} {}({}) {{ }}\n\n", rva.empty() ? "none" : rva, mods, ret, mn, params);
-                    for (const auto* value : { &aname, &ns, &cn, &mn, &rva, &ret, &params }) {
-                        csv += '"';
-                        for (char ch : *value) {
-                            if (ch == '"') csv += '"';
-                            csv += ch;
-                        }
-                        csv += "\",";
-                    }
-                    csv += (mf & METHOD_STATIC) ? "1\n" : "0\n";
-                    if (!rva.empty()) script.push_back({ { "Address", code - gbase }, { "Name", script_name(ns, cn) + "$$" + mn } });
-                    n_m++;
-                }
-                cs += "}\n\n";
-                n_cls++;
-            }
+        return { { "files", json::array() },
+                 { "notes", { "script.json names the strings, classes and methods the game had loaded when you dumped. Play a little first to get more of them." } } };
+    }
+
+    using CNames = std::unordered_map<void*, std::string>;
+
+    static scan::Module game_assembly()
+    {
+        for (auto& m : scan::modules())
+            if (util::iequals(m.name, "GameAssembly.dll")) return m;
+        return {};
+    }
+
+    // The C type of a value of type t, matching il2cpp.h. "" when it cannot be known.
+    std::string c_type(void* t, const CNames& names)
+    {
+        if (!t) return "";
+        const int te = m_api.type_get_type(t);
+        if (m_api.type_is_byref && m_api.type_is_byref(t)) {
+            const std::string inner = c_value_type(t, te, names);
+            return inner.empty() ? "" : inner + "*";
         }
-        json sj = { { "ScriptMethod", script }, { "ScriptString", json::array() }, { "ScriptMetadata", json::array() },
-                    { "ScriptMetadataMethod", json::array() }, { "Addresses", json::array() } };
-        json out_files = json::array();
-        if (files::write_atomic(root / L"dump.cs", cs)) out_files.push_back("il2cpp/dump.cs");
-        if (files::write_atomic(root / L"methods.csv", csv)) out_files.push_back("il2cpp/methods.csv");
-        if (files::write_atomic(root / L"script.json", sj.dump(1))) out_files.push_back("il2cpp/script.json");
-        return { { "files", out_files },
-                 { "notes", { std::format("{} assemblies, {} classes, {} methods, read from the live runtime. {} methods have no standalone RVA in this listing.", m_images.size(), n_cls, n_m, n_m - script.size()),
-                              "script.json gives method names by address. Il2CppDumper's IDA and Ghidra scripts can load it." } } };
+        return c_value_type(t, te, names);
+    }
+
+    std::string c_value_type(void* t, int te, const CNames& names)
+    {
+        static const std::map<int, const char*> plain = {
+            { T_VOID, "void" }, { 0x02, "bool" }, { 0x03, "uint16_t" }, { 0x04, "int8_t" }, { 0x05, "uint8_t" }, { 0x06, "int16_t" },
+            { 0x07, "uint16_t" }, { 0x08, "int32_t" }, { 0x09, "uint32_t" }, { 0x0A, "int64_t" }, { 0x0B, "uint64_t" }, { 0x0C, "float" },
+            { 0x0D, "double" }, { 0x18, "void*" }, { 0x19, "void*" }, { T_PTR, "void*" }, { T_STRING, "Il2CppString_o*" },
+            { T_ARRAY, "Il2CppArray_o*" }, { T_SZARRAY, "Il2CppArray_o*" },
+        };
+        if (auto it = plain.find(te); it != plain.end()) return it->second;
+        void* k = class_from(t);
+        auto known = names.find(k);
+        if (te == T_VALUETYPE || (te == T_GENERICINST && value_type(t))) {
+            if (known != names.end() && (is_enum(k) || class_label(k).find('`') == std::string::npos)) return known->second + "_o";
+            const size_t size = value_size(t);
+            return size ? "Il2CppValue_" + std::to_string(size) : "";
+        }
+        if (te == 0x16) return "";  // TypedReference
+        return (known != names.end() ? known->second : "Il2CppObject") + "_o*";
+    }
+
+    // "float&" is written "ref float".
+    std::string cs_type(void* t)
+    {
+        std::string s = friendly(t, true);
+        if (t && m_api.type_is_byref && m_api.type_is_byref(t)) {
+            if (s.ends_with('&')) s.pop_back();
+            return "ref " + s;
+        }
+        return s;
+    }
+
+    static std::string trimmed_access(int a, bool type_level)
+    {
+        std::string s = access(a, type_level);
+        if (!s.empty()) s.pop_back();
+        return s;
+    }
+
+    // Fills t as it goes, so what was read before a bad pointer is kept.
+    void describe(void* k, const CNames& names, const scan::Module& ga, types::Type& t)
+    {
+        const int cf = m_api.class_get_flags ? m_api.class_get_flags(k) : 0;
+        const bool enumeration = is_enum(k);
+        const bool vt = !enumeration && m_api.class_is_valuetype && m_api.class_is_valuetype(k);
+        const bool iface = (m_api.class_is_interface && m_api.class_is_interface(k)) || (cf & CLASS_INTERFACE);
+        t.ns = safe(m_api.class_get_namespace(k));
+        t.name = class_label(k);
+        void* parent = m_api.class_get_parent(k);
+        const std::string base = parent ? full_name(parent) : "";
+        t.kind = enumeration ? "enum" : vt ? "struct" : iface ? "interface" : base == "System.MulticastDelegate" ? "delegate" : "class";
+        const bool plain_class = !enumeration && !vt && !iface;
+        if (plain_class && base != "System.Object") t.base = base;
+        t.extra = { { "access", trimmed_access(cf & 7, true) } };
+        if (plain_class) {
+            const bool abstract = cf & CLASS_ABSTRACT, sealed = cf & CLASS_SEALED;
+            if (abstract || sealed) t.extra["modifiers"] = abstract && sealed ? "static" : abstract ? "abstract" : "sealed";
+        }
+        if (auto it = names.find(k); it != names.end()) t.extra["c_name"] = it->second;
+        if (plain_class)
+            if (auto it = names.find(parent); it != names.end()) t.extra["c_base"] = it->second;
+        const bool generic = t.name.find('`') != std::string::npos;
+
+        if (enumeration) {
+            const int te = enum_base(k);
+            static const std::map<int, std::pair<const char*, const char*>> numbers = {
+                { 0x04, { "sbyte", "int8_t" } }, { 0x05, { "byte", "uint8_t" } }, { 0x06, { "short", "int16_t" } }, { 0x07, { "ushort", "uint16_t" } },
+                { 0x08, { "int", "int32_t" } }, { 0x09, { "uint", "uint32_t" } }, { 0x0A, { "long", "int64_t" } }, { 0x0B, { "ulong", "uint64_t" } },
+            };
+            if (auto it = numbers.find(te); it != numbers.end()) {
+                t.underlying = it->second.first;
+                t.extra["c_underlying"] = it->second.second;
+            }
+            t.size = kPrimSize(te);
+        } else if (vt && m_api.class_value_size) {
+            uint32_t align = 0;
+            if (int32_t size = m_api.class_value_size(k, &align); size > 0 && !generic) t.size = size, t.align = align;
+        } else if (plain_class && m_api.class_instance_size && !generic) {
+            if (int32_t size = m_api.class_instance_size(k); size > 0) t.size = size;
+        }
+        if (generic) t.notes.push_back("A generic type: its offsets depend on what it is used with, so il2cpp.h leaves them out.");
+
+        // Value type field offsets include the object header the runtime adds when boxing.
+        const size_t header = vt || enumeration ? 2 * P : 0;
+        for (auto& f : fields_of(k, false)) {
+            const bool literal = f.flags & FIELD_LITERAL;
+            if (enumeration) {
+                if (!literal) continue;
+                json v = enum_literal(f, k);
+                if (v.is_null()) t.notes.push_back("The value of " + f.name + " could not be read.");
+                else t.values.push_back({ f.name, v });
+                continue;
+            }
+            types::Field x;
+            x.name = f.name;
+            x.type = friendly(f.type, true);
+            x.access = trimmed_access(f.flags & 7, false);
+            x.is_const = literal;
+            x.is_static = f.is_static && !literal;
+            x.size = value_size(f.type);
+            if (f.flags & FIELD_INITONLY) x.extra["readonly"] = true;
+            if (literal) {
+                if (json v = enum_literal(f); !v.is_null()) x.value = v.dump();
+            } else {
+                // -1 marks a field that lives in thread storage.
+                if (f.offset != static_cast<size_t>(-1) && f.offset != 0xFFFFFFFFu) x.offset = f.is_static ? f.offset : f.offset - std::min(f.offset, header);
+                if (const std::string c = c_type(f.type, names); !c.empty()) x.extra["c_type"] = c;
+            }
+            t.fields.push_back(std::move(x));
+        }
+
+        for (auto& p : props_of(k, true)) {
+            uint32_t pf = 0, iflags = 0;
+            if (void* any = p.get ? p.get : p.set) pf = m_api.method_get_flags(any, &iflags);
+            t.properties.push_back({ friendly(p.type, true), p.name, trimmed_access(pf & 7, false), p.get != nullptr, p.set != nullptr, p.is_static });
+        }
+
+        const std::string cname = names.count(k) ? names.at(k) : "";
+        for (void* m : methods_of(k)) {
+            types::Method x;
+            x.name = safe(m_api.method_get_name(m));
+            uint32_t iflags = 0;
+            const uint32_t mf = m_api.method_get_flags(m, &iflags);
+            x.access = trimmed_access(mf & 7, false);
+            x.is_static = mf & METHOD_STATIC;
+            x.is_abstract = mf & METHOD_ABSTRACT;
+            x.is_virtual = !x.is_abstract && (mf & METHOD_VIRTUAL) && !(mf & METHOD_FINAL);
+            x.constructor = x.name == ".ctor" || x.name == ".cctor";
+            void* ret = m_api.method_get_return_type(m);
+            x.ret = cs_type(ret);
+            const uintptr_t code = ptr_at((uintptr_t)m);
+            if (code >= ga.base && code - ga.base < ga.size) x.rva = code - ga.base;
+
+            const std::string cret = c_type(ret, names);
+            bool known = !cname.empty() && !cret.empty();
+            std::string list;
+            std::unordered_set<std::string> used = { "__this", "method" };
+            if (!x.is_static) list = cname + "_o* __this, ";
+            const uint32_t pc = m_api.method_get_param_count(m);
+            for (uint32_t i = 0; i < pc && i < 256; i++) {
+                void* type = m_api.method_get_param ? m_api.method_get_param(m, i) : nullptr;
+                const std::string name = m_api.method_get_param_name ? safe(m_api.method_get_param_name(m, i)) : "";
+                x.params.push_back({ type ? cs_type(type) : "?", name });
+                const std::string c = c_type(type, names);
+                if (c.empty()) known = false;
+                std::string unique = self::c_name(name.empty() ? "arg" + std::to_string(i + 1) : name);
+                while (!used.insert(unique).second) unique += "_" + std::to_string(i + 1);
+                list += c + " " + unique + ", ";
+            }
+            if (known) x.signature = cret + " " + cname + "__" + self::c_name(x.name) + " (" + list + "const MethodInfo* method);";
+            t.methods.push_back(std::move(x));
+        }
+
+        void* it = nullptr;
+        for (int n = 0; m_api.class_get_interfaces && n < 512; n++) {
+            void* i = m_api.class_get_interfaces(k, &it);
+            if (!i) break;
+            t.interfaces.push_back(full_name(i));
+        }
+        it = nullptr;
+        for (int n = 0; m_api.class_get_events && n < 4096; n++) {
+            auto e = (uintptr_t)m_api.class_get_events(k, &it);
+            if (!e) break;
+            // EventInfo has no name export. It starts {name, type, declaring class}; the last must match.
+            if (ptr_at(e + 2 * P) != (uintptr_t)k || !ptr_at(e) || !ptr_at(e + P)) {
+                t.notes.push_back("Events are laid out in a way Seer does not know, so they are left out.");
+                break;
+            }
+            const std::string name = mem::read_cstr(ptr_at(e));
+            t.events.push_back({ friendly((void*)ptr_at(e + P), true), name });
+            // Its add method follows. Only one that the class lists is trusted.
+            const auto methods = methods_of(k);
+            if (void* add = (void*)ptr_at(e + 3 * P); std::find(methods.begin(), methods.end(), add) != methods.end() && is_static(add))
+                t.extra["static_events"].push_back(name);
+        }
+        it = nullptr;
+        for (int n = 0; m_api.class_get_nested_types && n < 4096; n++) {
+            void* nested = m_api.class_get_nested_types(k, &it);
+            if (!nested) break;
+            t.extra["nested"].push_back(safe(m_api.class_get_name(nested)));
+        }
     }
 
     // ---- user features ------------------------------------------------------
@@ -1117,9 +1320,6 @@ private:
         return ns.empty() ? class_label(k) : ns + "." + class_label(k);
     }
 
-    // Il2CppDumper style names for script.json: Namespace.Outer.Inner
-    std::string script_name(const std::string& ns, const std::string& cn) { return ns.empty() ? cn : ns + "." + cn; }
-
     static std::string cls_id(void* k) { return "cls:" + util::hex((uintptr_t)k); }
     static std::string obj_id(uintptr_t o) { return "obj:" + util::hex(o); }
     static void* cls_from_id(const std::string& id)
@@ -1306,19 +1506,6 @@ private:
     {
         uint32_t iflags = 0;
         return (m_api.method_get_flags(m, &iflags) & METHOD_STATIC) != 0;
-    }
-
-    std::string param_list(void* m, bool cs = false)
-    {
-        std::string out;
-        uint32_t pc = m_api.method_get_param_count(m);
-        for (uint32_t i = 0; i < pc; i++) {
-            if (i) out += ", ";
-            void* t = m_api.method_get_param ? m_api.method_get_param(m, i) : nullptr;
-            std::string pn = m_api.method_get_param_name ? safe(m_api.method_get_param_name(m, i)) : "";
-            out += (t ? friendly(t, cs) : "?") + (pn.empty() ? "" : " " + pn);
-        }
-        return out;
     }
 
     // Can the dashboard pass this type as an argument?

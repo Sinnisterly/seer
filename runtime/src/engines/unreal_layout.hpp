@@ -51,7 +51,11 @@ struct Layout
     int64_t array_inner = -1, map_key = -1, set_element = -1;  // -1: same place as obj_class
     int64_t func_flags = -1, enum_names = -1;
     bool enum_split = false;  // names and values in two arrays, UE5.6+
+    int64_t enum_value = 8;   // bytes of one value, 1 before UE4.15
     int64_t process_event = -1;  // vtable index, -1 means invoke is off
+    // Only dumps read these. -1: not found.
+    int64_t func = -1, num_parms = -1, parms_size = -1, return_offset = -1;  // UFunction
+    int64_t default_object = -1, cast_flags = -1, min_align = -1;           // UClass, UStruct
 };
 
 inline Layout layout_for(const std::string& id)
@@ -99,22 +103,34 @@ inline Layout layout_for(const std::string& id)
     return l;
 }
 
-inline void apply_overrides(Layout& l, const json& o)
+// Every offset and table number under the name mod_offsets.json and the dumps use.
+struct Key { const char* key; int64_t* v; };
+inline std::vector<Key> layout_keys(Layout& l)
 {
-    if (!o.is_object()) return;
-    struct { const char* key; int64_t* v; } map[] = {
+    return {
         { "UObject.Index", &l.index }, { "UObject.Class", &l.cls }, { "UObject.Name", &l.oname }, { "UObject.Outer", &l.outer },
-        { "FUObjectArray.ObjObjects", &l.objobjects }, { "FUObjectItem.Size", &l.item_size }, { "FUObjectItem.Object", &l.item_object }, { "FUObjectArray.ChunkSize", &l.chunk },
-        { "FNamePool.Blocks", &l.pool_blocks }, { "FNamePool.Stride", &l.name_stride }, { "FNameEntry.Name", &l.entry_name },
+        { "FUObjectArray.ObjObjects", &l.objobjects }, { "FUObjectArray.Objects", &l.arr_data }, { "FUObjectArray.Max", &l.arr_max }, { "FUObjectArray.Num", &l.arr_num },
+        { "FUObjectItem.Size", &l.item_size }, { "FUObjectItem.Object", &l.item_object }, { "FUObjectArray.ChunkSize", &l.chunk },
+        { "FName.Size", &l.name_size }, { "FName.Number", &l.name_number },
+        { "FNamePool.Blocks", &l.pool_blocks }, { "FNamePool.Stride", &l.name_stride }, { "FNamePool.Text", &l.pool_text }, { "FNamePool.LengthShift", &l.pool_shift },
+        { "FNameEntry.Name", &l.entry_name }, { "TNameEntryArray.ChunkSize", &l.names_chunk },
         { "UStruct.SuperStruct", &l.super }, { "UStruct.Children", &l.children }, { "UStruct.ChildProperties", &l.child_props },
-        { "UStruct.PropertiesSize", &l.props_size }, { "UField.Next", &l.field_next },
+        { "UStruct.PropertiesSize", &l.props_size }, { "UStruct.MinAlignment", &l.min_align }, { "UField.Next", &l.field_next },
         { "FField.Class", &l.ff_class }, { "FField.Next", &l.ff_next }, { "FField.Name", &l.ff_name }, { "FFieldClass.Name", &l.ffc_name },
         { "Property.PropertyFlags", &l.property_flags }, { "Property.ArrayDim", &l.array_dim }, { "Property.ElementSize", &l.elem_size }, { "Property.Offset", &l.offset },
         { "BoolProperty.FieldSize", &l.bool_bytes }, { "ObjectProperty.PropertyClass", &l.obj_class }, { "ArrayProperty.Inner", &l.array_inner },
-        { "MapProperty.KeyProp", &l.map_key }, { "SetProperty.ElementProp", &l.set_element }, { "UFunction.FunctionFlags", &l.func_flags },
+        { "MapProperty.KeyProp", &l.map_key }, { "SetProperty.ElementProp", &l.set_element }, { "UEnum.Names", &l.enum_names }, { "UEnum.ValueSize", &l.enum_value },
+        { "UFunction.FunctionFlags", &l.func_flags }, { "UFunction.Func", &l.func }, { "UFunction.NumParms", &l.num_parms },
+        { "UFunction.ParmsSize", &l.parms_size }, { "UFunction.ReturnValueOffset", &l.return_offset },
+        { "UClass.ClassDefaultObject", &l.default_object }, { "UClass.ClassCastFlags", &l.cast_flags },
         { "UObject.ProcessEvent", &l.process_event },
     };
-    for (auto& m : map) *m.v = jnum(o, m.key, *m.v);
+}
+
+inline void apply_overrides(Layout& l, const json& o)
+{
+    if (!o.is_object()) return;
+    for (auto& m : layout_keys(l)) *m.v = jnum(o, m.key, *m.v);
 }
 
 // ---- object table -----------------------------------------------------------
@@ -214,6 +230,63 @@ inline bool fit_pool(Layout& l, uintptr_t base)
     return false;
 }
 
+// ---- functions ------------------------------------------------------------------
+
+inline bool executable(uintptr_t at)
+{
+    MEMORY_BASIC_INFORMATION m{};
+    return at && VirtualQuery(reinterpret_cast<void*>(at), &m, sizeof m) && m.State == MEM_COMMIT && (m.Protect & 0xF0);
+}
+
+// UFunction::Func, the native thunk or the script interpreter: the one pointer of a
+// function that leads to code in every one of them. -1 unless exactly one place fits.
+inline int64_t find_func(const Layout& l, const std::vector<uintptr_t>& functions)
+{
+    if (functions.size() < 8) return -1;
+    int64_t found = -1;
+    for (int64_t at = (l.props_size + 8 + P - 1) & ~int64_t(P - 1); at <= 0x180; at += P) {
+        size_t bad = 0;
+        for (size_t i = 0; i < functions.size() && bad * 100 <= functions.size(); i++)
+            bad += !executable(ptr_at(functions[i] + at));
+        if (bad * 100 > functions.size()) continue;
+        if (found >= 0) return -1;
+        found = at;
+    }
+    return found;
+}
+
+// Whether the u32 at `at` behaves as FunctionFlags: never two of public, private and
+// protected, one of them on native functions (Blueprint ones can have none), and every
+// function without FUNC_Native runs the same code, the script interpreter.
+inline bool fits_flags(const Layout& l, const std::vector<uintptr_t>& functions, int64_t at)
+{
+    size_t native = 0, unclear = 0;
+    std::unordered_set<uintptr_t> scripted, thunks;
+    for (uintptr_t f : functions) {
+        const auto v = val_at<uint32_t>(f + at);
+        const int access = std::popcount(v & 0xE0000u);
+        if (access > 1) return false;
+        if (v & 0x400) native++, unclear += !access, thunks.insert(ptr_at(f + l.func));
+        else scripted.insert(ptr_at(f + l.func));
+    }
+    return native >= 4 && unclear * 20 <= native && scripted.size() <= 1 &&
+           (scripted.empty() || !thunks.contains(*scripted.begin()));
+}
+
+// For games without the known PlayerController functions. Needs l.func.
+inline int64_t find_func_flags(const Layout& l, const std::vector<uintptr_t>& functions)
+{
+    if (l.func < 0 || functions.size() < 8) return -1;
+    int64_t found = -1;
+    for (int64_t at = l.props_size + 4; at <= 0x180; at += 4) {
+        // Func itself splits functions the same way, being one address for script and others for native ones.
+        if ((at >= l.func && at < l.func + int64_t(P)) || !fits_flags(l, functions, at)) continue;
+        if (found >= 0) return -1;
+        found = at;
+    }
+    return found;
+}
+
 // ---- reflection -----------------------------------------------------------------
 
 // Fills in every offset below the object and name tables. Returns what could not be
@@ -278,7 +351,7 @@ inline std::string measure(Layout& out, const std::vector<uintptr_t>& objects, c
             if (n == "Guid") guid = o;
             else if (n == "Color") color = o;
             records.push_back(o);
-        } else if (k == "Function") functions.insert(o);
+        } else if (k == "Function" && !name(o).starts_with("Default__")) functions.insert(o);  // Default__Function has no code
         else if (k == "Enum") enums.push_back(o);
         else if (k.ends_with("Property")) {
             sample(o, k);
@@ -450,6 +523,7 @@ inline std::string measure(Layout& out, const std::vector<uintptr_t>& objects, c
 
     // Enum entries are {name, value} pairs, or since 5.6 two arrays whose pointers carry a tag bit.
     std::map<std::pair<int64_t, bool>, int> tables;
+    std::map<int64_t, int> bytes;  // tables that read right with one-byte values
     for (size_t i = 0; i < enums.size() && i < 64; i++)
         for (int64_t at = l.outer + S; at <= 0x70; at += S) {
             const uintptr_t data = ptr_at(enums[i] + at) & ~uintptr_t(1), values = ptr_at(enums[i] + at + S) & ~uintptr_t(1);
@@ -457,13 +531,23 @@ inline std::string measure(Layout& out, const std::vector<uintptr_t>& objects, c
             const int64_t stride = ((l.name_size + 7) & ~int64_t(7)) + 8;
             auto counts = [&](auto&& value) { return value(0) == 0 && value(1) == 1; };
             const int32_t num = val_at<int32_t>(enums[i] + at + S), cap = val_at<int32_t>(enums[i] + at + S + 4);
-            if (num > 1 && num <= cap && cap < 65536 && counts([&](int64_t k) { return val_at<int64_t>(data + k * stride + stride - 8, -1); })) ++tables[{ at, false }];
+            if (num > 1 && num <= cap && cap < 65536) {
+                if (counts([&](int64_t k) { return val_at<int64_t>(data + k * stride + stride - 8, -1); })) ++tables[{ at, false }];
+                if (counts([&](int64_t k) { return int64_t(val_at<uint8_t>(data + k * stride + stride - 8, 0xFF)); })) ++bytes[at];
+            }
             const int32_t count = val_at<int32_t>(enums[i] + at + 2 * S);
             if (count > 1 && count < 65536 && values && counts([&](int64_t k) { return val_at<int64_t>(values + k * 8, -1); })) ++tables[{ at, true }];
         }
     int most = 0;
     for (auto& [key, n] : tables)
         if (n > most) most = n, l.enum_names = key.first, l.enum_split = key.second;
+    // Before 4.15 a value is one byte and the seven after it are left over memory. Newer
+    // engines read the same both ways, so bytes win only when the whole numbers often fail.
+    l.enum_value = 8;
+    for (auto& [at, n] : bytes) {
+        const int whole = tables.contains({ at, false }) ? tables[{ at, false }] : 0;
+        if (n >= most && n > whole + n / 20) most = n, l.enum_names = at, l.enum_split = false, l.enum_value = 1;
+    }
 
     // Functions of PlayerController whose flags never change, apart from the export bit.
     static const std::map<std::string, uint32_t> flags{
@@ -477,6 +561,14 @@ inline std::string measure(Layout& out, const std::vector<uintptr_t>& objects, c
             for (auto& [f, v] : known) same += (val_at<uint32_t>(f + at) & ~0x1000u) == v;
             return same >= 2;
         });
+    if (l.func_flags < 0) {
+        std::vector<uintptr_t> some;  // in table order, so every launch reads the same ones
+        for (uintptr_t o : objects)
+            if (some.size() < 512 && functions.contains(o)) some.push_back(o);
+        Layout probe = l;
+        probe.func = find_func(probe, some);
+        l.func_flags = find_func_flags(probe, some);
+    }
 
     if (!ffield) l.name = l.objects == Objects::Flat ? "ue4.13" : l.names == Names::Pool ? "ue4.23" : "ue4.20";
     else if (l.ff_next < 0x20 && P == 8) l.name = !l.item_object ? "ue5.3" : l.ffc_name ? "ue5.8" : "ue5.7";
@@ -505,10 +597,6 @@ inline int64_t find_process_event(const Layout& l, uintptr_t object)
             if (disp == l.func_flags && mask == bits) return true;
         }
         return false;
-    };
-    auto executable = [](uintptr_t at) {
-        MEMORY_BASIC_INFORMATION m{};
-        return VirtualQuery(reinterpret_cast<void*>(at), &m, sizeof m) && m.State == MEM_COMMIT && (m.Protect & 0xF0);
     };
     const uintptr_t table = ptr_at(object);
     // Neighbors in memory can hold one of the tests. A function with both of its own wins.

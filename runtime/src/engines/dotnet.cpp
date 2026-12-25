@@ -81,6 +81,13 @@ public:
     json class_info(const json& a) override { return call("class", a); }
     json search(const json& a) override { return call("search", a); }
     json discover(const json& a) override { return call("discover", a); }
+    bool types(const types::Sink& sink) override
+    {
+        if (!ready()) return false;
+        read_type_pages([&](int64_t from) { return call("types", { { "from", from } }); }, sink);
+        return true;
+    }
+    std::string dump_folder() const override { return "dotnet"; }
     json dump(const fs::path& dir) override
     {
         if (!ready()) return json{ { "files", json::array() }, { "notes", { "the .NET bridge did not start, so only the native dump ran" } } };

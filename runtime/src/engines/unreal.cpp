@@ -5,9 +5,9 @@
 // "unreal" section of mod_offsets.json first, a data scan second), then walks
 // objects, classes and reflected properties. Every offset can be overridden in
 // "unreal.offsets" because studios change engine structs.
+#include "core/types.hpp"
 #include "engines/common.hpp"
 #include "self/self.hpp"
-#include "engines/unreal_signature.hpp"
 #include "engines/unreal_layout.hpp"
 #include "engines/unreal_sdk.hpp"
 #include "engines/factories.hpp"
@@ -97,6 +97,13 @@ public:
         // setting it must not turn detection off, and a detected layout must not reset it.
         m_process_event = jnum(offsets, "UObject.ProcessEvent", -1);
         if (offsets.is_object()) offsets.erase("UObject.ProcessEvent");
+        // Only dumps read these, so setting one does not turn detection off either.
+        m_dump_offsets = json::object();
+        if (offsets.is_object())
+            for (auto* key : { "UFunction.Func", "UFunction.NumParms", "UFunction.ParmsSize", "UFunction.ReturnValueOffset",
+                               "UClass.ClassDefaultObject", "UClass.ClassCastFlags", "UStruct.MinAlignment" })
+                if (offsets.contains(key)) m_dump_offsets[key] = offsets[key], offsets.erase(key);
+        m_world = sec.value("GWorld", json());
         apply_overrides(m_l, offsets);
         const bool detect = sec.value("layout", "").empty() && offsets.empty();
         // Respect supplied layouts and bindings. Only try alternatives for
@@ -398,237 +405,35 @@ public:
     // ---- dumper ---------------------------------------------------------------
     // Dumper-7 style output: one header per package with every class and struct,
     // their own properties with offsets and sizes, and functions as comments.
+    // The SDK and the other type formats come from the type list: self/unreal_writers.
     json dump(const std::filesystem::path& dir) override
     {
-        std::lock_guard lock(m_mutex);
+        const auto facts = dump_facts().dump(2);  // takes its own turns, so before these
+        Turns turns(*this);
         if (!ready()) return { { "files", json::array() }, { "notes", { "Unreal is not ready: GObjects or GNames were not found, so there is nothing to dump" } } };
-        retry_properties();
-        namespace fs = std::filesystem;
-        fs::path root = dir / L"unreal";
-        std::error_code ec;
-        fs::create_directories(root / L"sdk", ec);
-        std::string objects;
-        std::map<std::string, std::string> packages;
-        std::string enums;
-        size_t n_obj = 0, n_cls = 0;
-        auto prefix = [&](uintptr_t c, bool is_struct) {
-            if (is_struct) return std::string("F");
-            Walk bases;
-            for (uintptr_t s = c; bases.visit(s); s = super_of(s))
-                if (name_of(s) == "Actor") return std::string("A");
-            return std::string("U");
-        };
-        build_index();
-        using namespace unreal_sdk;
-        const auto inventory = all_objects();
-        std::unordered_set<uintptr_t> live(inventory.begin(), inventory.end());
-        std::unordered_map<uintptr_t, std::string> types;
-        std::vector<uintptr_t> enum_types;
-        std::unordered_map<std::string, int32_t> enum_sizes;  // from the properties that hold them
-        std::unordered_set<std::string> identifiers{ "FString", "FText", "FName", "FBool", "FDelegate", "FMulticastDelegate", "Unresolved", "Field" };
-        std::string declarations = preamble;
-        const auto payload = property_payload(inventory, live);
-        for (auto o : inventory) {
+        std::string objects, enums;
+        size_t count = 0;
+        for (uintptr_t o : all_objects()) {
+            turns.breathe();
+            if (!alive(o)) continue;
             const auto kind = name_of(class_of(o));
-            const bool record = kind == "ScriptStruct" || kind == "UserDefinedStruct";
-            const bool enumeration = kind == "Enum" || kind == "UserDefinedEnum";
-            if (record || enumeration || is_class(o)) {
-                auto id = unique(identifiers, (enumeration ? std::string("E") : prefix(o, record)) + identifier(name_of(o)));
-                types[o] = id;
-                if (enumeration) enum_types.push_back(o);  // defined once the field sizes are known
-                else declarations += "struct " + id + ";\n";
-            }
+            objects += std::format("{} {} {}\n", util::hex(o), kind, path_of(o));
+            ++count;
+            if (kind != "Enum" && kind != "UserDefinedEnum") continue;
+            enums += path_of(o) + "\n";
+            for (auto& [n, v] : enum_values(o)) enums += std::format("    {} = {}\n", n, v);
         }
-        auto child = [&](uintptr_t p, unsigned index) -> std::pair<uintptr_t, std::string> {
-            auto q = ptr_at(p + element_at(p, payload) + P * index);
-            if (!q || q == p) return {};
-            std::string kind;
-            if (m_l.props == Props::UProperty) {
-                if (!live.contains(q) || outer_of(q) != p) return {};
-                kind = name_of(class_of(q));
-            } else {
-                kind = field_kind(q);
-            }
-            if (!kind.ends_with("Property")) return {};
-            return {q, kind};
-        };
-        auto leaf = [&](uintptr_t p, const std::string& kind) -> std::string {
-            static const std::map<std::string, std::string> primitives{
-                {"IntProperty","std::int32_t"}, {"Int8Property","std::int8_t"}, {"Int16Property","std::int16_t"},
-                {"Int64Property","std::int64_t"}, {"UInt16Property","std::uint16_t"}, {"UInt32Property","std::uint32_t"},
-                {"UInt64Property","std::uint64_t"}, {"FloatProperty","float"}, {"DoubleProperty","double"},
-                {"DelegateProperty","FDelegate"}, {"MulticastDelegateProperty","FMulticastDelegate"},
-                {"MulticastInlineDelegateProperty","FMulticastDelegate"}, {"MulticastSparseDelegateProperty","FMulticastDelegate"},
-                {"BoolProperty","FBool"}, {"NameProperty","FName"}, {"StrProperty","FString"}, {"TextProperty","FText"}
-            };
-            if (auto it = primitives.find(kind); it != primitives.end()) return it->second;
-            bool cls = kind == "ClassProperty" || kind == "SoftClassProperty" || kind == "AssetClassProperty";
-            auto target = ptr_at(p + payload + ((cls || kind == "EnumProperty") ? P : 0));
-            if (kind == "ByteProperty" && !target) return "std::uint8_t";
-            auto it = types.find(target);
-            if (it == types.end()) return "Unresolved";
-            const auto& id = it->second;
-            if (kind == "StructProperty") return id.starts_with('F') ? id : "Unresolved";
-            if (kind == "EnumProperty" || kind == "ByteProperty") return id.starts_with('E') ? id : "Unresolved";
-            if (!id.starts_with('U') && !id.starts_with('A')) return "Unresolved";
-            if (cls) return "ClassRef<" + id + ">";
-            if (kind == "ObjectProperty" || kind == "ComponentProperty" || kind == "ObjectPtrProperty") return "ObjectRef<" + id + ">";
-            if (kind == "LazyObjectProperty") return "LazyRef<" + id + ">";
-            if (kind == "WeakObjectProperty") return "WeakRef<" + id + ">";
-            if (kind == "SoftObjectProperty" || kind == "AssetObjectProperty") return "SoftRef<" + id + ">";
-            if (kind == "InterfaceProperty") return "InterfaceRef<" + id + ">";
-            return "Unresolved";
-        };
-        std::string unresolved;
-        size_t containers = 0, partial = 0;
-        auto resolved = [&](const Prop& p) { return unreal_sdk::resolve(p.addr, p.type, child, leaf); };
-        for (uintptr_t o : inventory) {
-            std::string cname = name_of(class_of(o));
-            objects += std::format("{} {} {}\n", util::hex(o), cname, path_of(o));
-            n_obj++;
-            if (cname == "Enum" || cname == "UserDefinedEnum") {
-                enums += path_of(o) + "\n";
-                for (auto& [n, v] : enum_values(o)) enums += std::format("    {} = {}\n", n, v);
-            }
-            const bool a_class = is_class(o);
-            bool is_struct = cname == "ScriptStruct" || cname == "UserDefinedStruct";
-            if (!a_class && !is_struct) continue;
-            uintptr_t pkg = o;
-            for (int i = 0; i < 16 && outer_of(pkg); i++) pkg = outer_of(pkg);
-            std::string pname = name_of(pkg);
-            if (auto sl = pname.rfind('/'); sl != std::string::npos) pname = pname.substr(sl + 1);
-            if (pname.empty()) pname = "Unknown";
-            uintptr_t sup = super_of(o);
-            int32_t size = val_at<int32_t>(o + m_l.props_size);
-            int32_t sup_size = sup ? val_at<int32_t>(sup + m_l.props_size) : 0;
-            if (!types.contains(o)) continue;
-            const auto& id = types.at(o);
-            auto comment = [](std::string s) {
-                for (char& c : s) if (c == '\\' || static_cast<unsigned char>(c) < 32) c = ' ';
-                return s;
-            };
-            std::string line = std::format("// {} {}\nstruct {} {{\n", a_class ? "Class" : "Struct", comment(path_of(o)), id);
-            std::unordered_set<std::string> fields_used;
-            if (types.contains(sup)) line += "    using Base = " + types.at(sup) + ";\n";
-            if (size > 0 && size <= 16 * 1024 * 1024)
-                line += std::format("    std::byte storage[0x{:X}];\n", size);
-            else line += "    // Unknown size. No byte storage.\n";
-            int32_t cursor = sup_size;
-            const bool sized = size > 0 && size <= 16 * 1024 * 1024 &&
-                               (!sup || (sup_size > 0 && sup_size <= size));
-            auto gap = [&](int32_t end) {
-                if (sized && cursor < end)
-                    line += std::format("    // Unreflected bytes at 0x{:04X}, length 0x{:X}\n", cursor, end - cursor);
-            };
-            for (const auto& p : own_props(o)) {
-                gap(p.offset);
-                int32_t bytes = p.size * p.dim; // bounded by fits_declaration
-                auto type = resolved(p);
-                if (type.starts_with('E')) enum_sizes.try_emplace(type, p.size);
-                if (type.starts_with("T")) {
-                    ++containers;
-                    if (type.find("Unresolved") != std::string::npos) {
-                        ++partial;
-                        unresolved += comment(path_of(o)) + "." + comment(p.name) + ": " + type;
-                        for (unsigned i = 0; i < (p.type == "MapProperty" ? 2u : 1u); ++i) {
-                            auto q = ptr_at(p.addr + element_at(p.addr, payload) + i * P);
-                            auto [valid, kind] = child(p.addr, i);
-                            unresolved += !q ? " [null descriptor]" : valid ? " [" + kind + "]" : " [unverified descriptor]";
-                        }
-                        unresolved += "\n";
-                    }
-                }
-                auto field = unique(fields_used, "field_" + identifier(p.name));
-                unsigned mask = p.type == "BoolProperty" && m_l.bool_bytes >= 0 && p.byte_offset < p.size ? p.byte_mask : 0;
-                line += std::format("    using {} = Field<{}, 0x{:X}, {}, {}, {}, {}>; // {} {}",
-                                    field, type, p.offset, p.size, p.dim, mask, mask ? p.byte_offset : 0, comment(p.type), comment(p.name));
-                if (p.type == "BoolProperty" && p.byte_mask && p.byte_mask != 0xFF && p.byte_offset < p.size)
-                    line += std::format(" byte +{} mask 0x{:02X}", p.byte_offset, p.byte_mask);
-                if (p.offset < cursor) line += " shared or overlapping storage";
-                line += "\n";
-                cursor = std::max(cursor, p.offset + bytes);
-            }
-            gap(size);
-            // Function child properties can include locals. Don't infer a calling ABI.
-            std::unordered_set<uintptr_t> seen;
-            auto function = [&](uintptr_t f) {
-                if (outer_of(f) != o || name_of(class_of(f)) != "Function" || !seen.insert(f).second) return;
-                const auto fields = own_props(f);
-                std::string signature;
-                if (validated_properties && m_l.property_flags >= m_l.elem_size + 4 &&
-                    m_l.property_flags <= m_l.offset - 8 && m_l.property_flags >= 0) {
-                    std::vector<unreal_sdk::FrameMember> frame;
-                    for (const auto& field : fields) {
-                        auto flags = mem::read<uint64_t>(field.addr + m_l.property_flags);
-                        if (!flags) { frame.clear(); break; }
-                        frame.push_back({resolved(field), field.name, field.dim, *flags});
-                    }
-                    signature = unreal_sdk::signature(name_of(f), frame);
-                }
-                line += "    // function " + (signature.empty() ? comment(name_of(f)) : comment(signature)) + "\n";
-                for (const auto& field : fields)
-                    line += std::format("    //   frame +0x{:X}: {} {} ({} bytes)\n",
-                                        field.offset, resolved(field), comment(field.name), field.size * field.dim);
-            };
-            Walk children;
-            for (uintptr_t f = ptr_at(o + m_l.children); children.visit(f); f = ptr_at(f + m_l.field_next))
-                function(f);
-            if (auto it = m_children.find(o); it != m_children.end()) {
-                auto owned = it->second; // own_props may refresh the index
-                for (auto f : owned) function(f);
-            }
-            line += "};\n\n";
-            if (size > 0 && size <= 16 * 1024 * 1024)
-                line += std::format("static_assert(sizeof({}) == 0x{:X});\n\n", id, size);
-            packages[pname] += line;
-            n_cls++;
-        }
-        for (auto e : enum_types) declarations += enum_declaration(types.at(e), enum_values(e), enum_sizes);
-        declarations += "}\n";
+        const auto layout = m_l.name;
+        turns.give();  // writing the files needs no lock
         json files = json::array();
-        auto put = [&](const fs::path& p, const std::string& text) {
-            if (!files::write_atomic(p, text)) throw std::runtime_error("Could not write Unreal dump file " + util::narrow(p.filename().wstring()));
-            files.push_back(util::narrow(fs::relative(p, dir, ec).wstring()));
-        };
-        put(root / L"unresolved.txt", unresolved.empty() ? "No unresolved container fields.\n" : unresolved);
-        put(root / L"objects.txt", objects);
-        put(root / L"enums.txt", enums);
-        put(root / L"sdk" / L"Types.hpp", declarations);
-        std::string umbrella = "#pragma once\n#include \"Types.hpp\"\n";
-        std::unordered_set<std::string> filenames{"types","sdk"};
-        for (auto& [pkg, text] : packages) {
-            std::string base = "Pkg_" + identifier(pkg), safe = base;
-            for (int i = 2; !filenames.insert(util::lower(safe)).second; ++i) safe = base + "_" + std::to_string(i);
-            put(root / L"sdk" / util::widen(safe + ".hpp"),
-                "#pragma once\n#include \"Types.hpp\"\nnamespace seer_sdk {\n" + text + "}\n");
-            umbrella += "#include \"" + safe + ".hpp\"\n";
+        const std::pair<const char*, const std::string&> written[] = { { "objects.txt", objects }, { "enums.txt", enums }, { "facts.json", facts } };
+        std::error_code ec;
+        std::filesystem::create_directories(dir / L"unreal", ec);  // the writers may not have made it
+        for (const auto& [name, text] : written) {
+            if (!files::write_atomic(dir / L"unreal" / name, text)) throw std::runtime_error(std::string("Could not write Unreal dump file ") + name);
+            files.push_back(std::string("unreal/") + name);
         }
-        put(root / L"sdk" / L"SDK.hpp", umbrella);
-        log::info("Unreal", "Container payload 0x{:X}, {} fields, {} incomplete", payload, containers, partial);
-        return { { "files", files },
-                 { "notes", { std::format("{} objects, {} classes and structs in {} packages ({} layout)", n_obj, n_cls, packages.size(), m_l.name), std::format("{} container fields, {} incomplete", containers, partial) } } };
-    }
-
-    // As wide as the fields that hold it, or as its values need when nothing does.
-    static std::string enum_declaration(const std::string& id, const std::vector<std::pair<std::string, int64_t>>& values,
-                                        const std::unordered_map<std::string, int32_t>& sizes)
-    {
-        int64_t low = 0, high = 0;
-        for (auto& [_, v] : values) low = std::min(low, v), high = std::max(high, v);
-        const auto used = sizes.find(id);
-        const int bytes = used != sizes.end() ? used->second : low < INT32_MIN || high > INT32_MAX ? 8 : low < 0 || high > 255 ? 4 : 1;
-        const int bits = bytes == 2 || bytes == 4 || bytes == 8 ? bytes * 8 : 8;
-        std::string out = std::format("enum class {} : std::{}int{}_t {{\n", id, low < 0 ? "" : "u", bits);
-        std::unordered_set<std::string> taken;
-        for (auto& [full, v] : values) {
-            // The engine's own MAX entry can be one past what the field holds.
-            if (bits < 64 && (low < 0 ? v >= (int64_t(1) << (bits - 1)) : v >= (int64_t(1) << bits))) continue;
-            const auto at = full.rfind("::");
-            auto name = unreal_sdk::identifier(at == std::string::npos ? full : full.substr(at + 2));
-            if (!(name[0] >= 'A' && name[0] <= 'Z')) name = "_" + name;  // never a keyword
-            out += std::format("    {} = {},\n", unreal_sdk::unique(taken, name), v);
-        }
-        return out + "};\n";
+        return { { "files", files }, { "notes", { std::format("{} objects ({} layout)", count, layout) } } };
     }
 
     std::vector<Prop> own_props(uintptr_t cls)
@@ -640,6 +445,567 @@ public:
             return a.offset < b.offset;
         });
         return all;
+    }
+
+    // ---- type list ----------------------------------------------------------
+
+    // A dump takes minutes in a big game, while the dashboard, saved features and maybe
+    // the game's own thread need the same lock. A dump holds it in short turns.
+    class Turns
+    {
+    public:
+        explicit Turns(UnrealEngine& e) : m_engine(e), m_lock(e.m_mutex), m_objects(e.m_objects), m_names(e.m_names) {}
+        void give() { m_lock.unlock(); }
+        void take()
+        {
+            const bool rest = std::chrono::steady_clock::now() - m_since >= std::chrono::milliseconds(40);
+            // The mutex is not fair: without a pause the dump would take it straight back.
+            if (rest) Sleep(2);
+            m_lock.lock();
+            if (rest) m_since = std::chrono::steady_clock::now();
+            if (!m_engine.ready() || m_engine.m_objects != m_objects || m_engine.m_names != m_names)
+                throw std::runtime_error("Unreal changed while the dump ran. Dump again.");
+        }
+        // Between two steps. Objects read before this may be gone afterwards: check alive().
+        void breathe()
+        {
+            if (std::chrono::steady_clock::now() - m_since < std::chrono::milliseconds(40)) return;
+            give();
+            take();
+        }
+
+    private:
+        UnrealEngine& m_engine;
+        std::unique_lock<std::recursive_mutex> m_lock;
+        const uintptr_t m_objects, m_names;
+        std::chrono::steady_clock::time_point m_since = std::chrono::steady_clock::now();
+    };
+
+    // registered_object without counting the table: cheap enough for every object.
+    bool alive(uintptr_t o) const { return o && object_at_from(m_objects, val_at<int32_t>(o + m_l.index, -1)) == o; }
+
+    bool types(const types::Sink& sink) override
+    {
+        Turns turns(*this);
+        if (!ready()) return false;
+        retry_properties();
+        build_index();
+        const auto inventory = all_objects();
+        const std::unordered_set<uintptr_t> live(inventory.begin(), inventory.end());
+        std::vector<std::string> missing;
+        const Layout x = dump_layout(turns, inventory, missing);
+        const bool flagged = validated_properties && m_l.property_flags >= 0;
+        const auto modules = scan::modules();
+
+        TypeNames names;
+        std::vector<std::pair<uintptr_t, std::string>> order;  // with the engine's name, to see it is still there
+        std::unordered_set<std::string> taken{ "FString", "FText", "FName", "FScriptDelegate", "FMulticastScriptDelegate", "FMulticastSparseDelegate" };
+        for (auto o : inventory) {
+            turns.breathe();
+            if (!alive(o)) continue;
+            const auto kind = name_of(class_of(o));
+            const bool record = kind == "ScriptStruct" || kind == "UserDefinedStruct";
+            const bool enumeration = kind == "Enum" || kind == "UserDefinedEnum";
+            if (!record && !enumeration && !is_class(o)) continue;
+            const auto raw = name_of(o);
+            if (raw.empty() || raw.starts_with("Default__")) continue;
+            auto id = identifier(raw);
+            if (enumeration) {
+                const bool prefixed = id.size() > 1 && id[0] == 'E' && ((id[1] >= 'A' && id[1] <= 'Z') || id[1] == '_');
+                if (!prefixed) id = "E" + id;
+            } else id = (record ? "F" : derives(o, "Actor") ? "A" : "U") + id;
+            names[o] = unreal_sdk::unique(taken, id);
+            order.emplace_back(o, raw);
+        }
+        Resolver r{ names, property_payload(inventory, live), {} };
+        // Enums last: their width comes from the fields that hold them.
+        std::stable_partition(order.begin(), order.end(), [&](const auto& o) { return !names[o.first].starts_with('E'); });
+        turns.give();
+
+        for (const auto& [o, raw] : order) {
+            turns.take();
+            if (!alive(o) || name_of(o) != raw) {
+                turns.give();
+                continue;
+            }
+            types::Type t;
+            const auto& id = names[o];
+            t.name = id;
+            t.path = path_of(o);
+            uintptr_t package = o;
+            for (int i = 0; i < 16 && outer_of(package); i++) package = outer_of(package);
+            t.module = name_of(package);
+            if (auto at = t.module.rfind('/'); at != std::string::npos) t.module = t.module.substr(at + 1);
+            if (raw != id) t.extra["name"] = raw;
+            try {
+                if (id.starts_with('E')) describe_enum(o, r, t);
+                else describe_record(o, x, r, flagged, modules, t);
+            } catch (const std::exception& e) {
+                t.notes.push_back(std::string("Could not be read completely: ") + e.what());
+            }
+            turns.give();
+            sink(t);
+        }
+        return true;
+    }
+
+    json dump_facts() override
+    {
+        Turns turns(*this);
+        if (!ready()) return { { "missing", { "Unreal is not ready: GObjects or GNames were not found." } } };
+        retry_properties();
+        build_index();
+        const auto inventory = all_objects();
+        std::vector<std::string> missing;
+        Layout x = dump_layout(turns, inventory, missing);
+        json out = { { "pointer_size", P } };
+        if (const auto version = self::unreal_build_version(); !version.empty()) out["engine_version"] = version;
+        else missing.push_back("The engine version is not in the game's files.");
+
+        const auto exe = scan::module();
+        const auto image = exe ? Image::open(*exe) : nullptr;
+        auto rva = [&](const char* key, uintptr_t at) {
+            if (image && image->contains(at)) out[key] = image->rva(at);
+            else missing.push_back(std::string(key) + " is not inside the game's program file.");
+        };
+        if (exe) out["module"] = exe->name, out["image_base"] = exe->base;
+        rva("GObjects", m_objects);
+        std::unordered_set<uintptr_t> worlds;
+        for (auto o : inventory) {
+            turns.breathe();
+            if (alive(o) && name_of(class_of(o)) == "World" && !name_of(o).starts_with("Default__")) worlds.insert(o);
+        }
+        const bool chunked_names = m_l.names == Names::Chunked;
+        const uintptr_t names_at = m_names;
+        const json anchor = m_world;
+
+        // Searching the program's data and code needs nothing of the engine's, and takes the longest.
+        turns.give();
+        std::string why = "the program file could not be read.";
+        if (!chunked_names) rva("GNames", names_at);
+        else if (const auto slot = image ? pointer_slot(*image, { names_at }, why) : 0) rva("GNames", slot);
+        else missing.push_back("GNames was not found: " + why);
+        if (const auto slot = image ? find_world(*image, anchor, worlds, why) : 0) rva("GWorld", slot);
+        else missing.push_back("GWorld was not found: " + why);
+        turns.take();
+
+        const auto index = call_index();
+        const uintptr_t event = index < 0 || inventory.empty() ? 0 : ptr_at(ptr_at(inventory[0]) + index * P);
+        if (event && image && image->contains(event)) out["ProcessEvent"] = { { "index", index }, { "rva", image->rva(event) } };
+        else missing.push_back("ProcessEvent was not found.");
+
+        const bool ffield = m_l.props == Props::FField, pool = m_l.names == Names::Pool, chunked = m_l.objects == Objects::Chunked;
+        json layout = { { "layout", m_l.name }, { "names", pool ? "pool" : m_l.names == Names::Chunked ? "chunked" : "array" },
+                        { "objects", chunked ? "chunked" : m_l.objects == Objects::Flat ? "flat" : "array" }, { "properties", ffield ? "FField" : "UProperty" } };
+        if (m_l.names == Names::Chunked) layout["GNamesIsPointer"] = true;
+        // A container keeps its element where an object property keeps its class, unless measured.
+        for (auto* at : { &x.array_inner, &x.map_key, &x.set_element })
+            if (*at < 0) *at = x.obj_class;
+        for (const auto& k : layout_keys(x)) {
+            const std::string_view key = k.key;
+            if ((*k.v < 0 && key != "FName.Number") || key == "UObject.ProcessEvent") continue;
+            if (!ffield && (key.starts_with("FField") || key == "UStruct.ChildProperties")) continue;
+            if (!pool && key.starts_with("FNamePool")) continue;
+            if (pool && key == "FNameEntry.Name") continue;
+            if (m_l.names != Names::Chunked && key == "TNameEntryArray.ChunkSize") continue;
+            if (!chunked && (key == "FUObjectArray.Objects" || key == "FUObjectArray.Max" || key == "FUObjectArray.Num" || key == "FUObjectArray.ChunkSize")) continue;
+            if (!validated_properties && key.find("Property.") != std::string_view::npos) continue;
+            layout[k.key] = *k.v;
+        }
+        out["layout"] = std::move(layout);
+        out["missing"] = missing;
+        return out;
+    }
+
+    using TypeNames = std::unordered_map<uintptr_t, std::string>;
+    struct Resolver
+    {
+        const TypeNames& names;
+        int64_t payload;
+        std::unordered_map<uintptr_t, int32_t> enum_sizes;  // from the fields that hold them
+    };
+
+    static std::string identifier(const std::string& raw)
+    {
+        auto id = unreal_sdk::identifier(raw);
+        return id[0] >= '0' && id[0] <= '9' ? "_" + id : id;
+    }
+
+    bool derives(uintptr_t c, const char* base)
+    {
+        Walk bases;
+        for (uintptr_t s = c; bases.visit(s); s = super_of(s))
+            if (name_of(s) == base) return true;
+        return false;
+    }
+
+    std::string kind_of(uintptr_t p) { return m_l.props == Props::UProperty ? name_of(class_of(p)) : field_kind(p); }
+
+    // The C++ type of a property, with the parts a writer needs by name in extra.
+    std::string type_text(uintptr_t p, const std::string& kind, Resolver& r, json& extra, int depth = 0)
+    {
+        static const std::map<std::string, std::string> plain{
+            { "IntProperty", "int32" }, { "Int8Property", "int8" }, { "Int16Property", "int16" }, { "Int64Property", "int64" },
+            { "UInt16Property", "uint16" }, { "UInt32Property", "uint32" }, { "UInt64Property", "uint64" }, { "FloatProperty", "float" },
+            { "DoubleProperty", "double" }, { "BoolProperty", "bool" }, { "NameProperty", "FName" }, { "StrProperty", "FString" },
+            { "TextProperty", "FText" }, { "DelegateProperty", "FScriptDelegate" }, { "MulticastDelegateProperty", "FMulticastScriptDelegate" },
+            { "MulticastInlineDelegateProperty", "FMulticastScriptDelegate" }, { "MulticastSparseDelegateProperty", "FMulticastSparseDelegate" },
+            { "FieldPathProperty", "TFieldPath<FProperty>" } };
+        static const std::map<std::string, std::string> wrappers{
+            { "WeakObjectProperty", "TWeakObjectPtr" }, { "LazyObjectProperty", "TLazyObjectPtr" }, { "SoftObjectProperty", "TSoftObjectPtr" },
+            { "AssetObjectProperty", "TSoftObjectPtr" }, { "InterfaceProperty", "TScriptInterface" },
+            { "ClassProperty", "TSubclassOf" }, { "SoftClassProperty", "TSoftClassPtr" }, { "AssetClassProperty", "TSoftClassPtr" } };
+        extra["property"] = kind;
+        if (auto it = plain.find(kind); it != plain.end()) return it->second;
+
+        // The type a pointer inside the property leads to, if it is of the right sort.
+        auto target = [&](int64_t at, const char* key, std::string_view prefixes) -> std::string {
+            const auto it = r.names.find(ptr_at(p + at));
+            if (it == r.names.end() || prefixes.find(it->second[0]) == std::string_view::npos) return "";
+            extra[key] = it->second;
+            return it->second;
+        };
+        auto held_enum = [&](int64_t at) {
+            auto e = target(at, "enum", "E");
+            if (!e.empty()) r.enum_sizes.try_emplace(ptr_at(p + at), val_at<int32_t>(p + m_l.elem_size));
+            return e;
+        };
+        auto part = [&](const char* key, int64_t at) -> std::string {
+            const uintptr_t q = ptr_at(p + at);
+            if (!q || q == p || depth >= 6) return "Unresolved";
+            if (m_l.props == Props::UProperty && (!registered_object(q) || outer_of(q) != p)) return "Unresolved";
+            const auto k = kind_of(q);
+            if (!k.ends_with("Property")) return "Unresolved";
+            json inner;
+            auto text = type_text(q, k, r, inner, depth + 1);
+            inner["size"] = val_at<int32_t>(q + m_l.elem_size);
+            extra[key] = std::move(inner);
+            return text;
+        };
+        auto known = [](const std::string& s) { return s.empty() ? std::string("Unresolved") : s; };
+
+        if (kind == "ByteProperty") {
+            const auto e = held_enum(r.payload);
+            return e.empty() ? "uint8" : "TEnumAsByte<" + e + ">";
+        }
+        if (kind == "EnumProperty") {
+            part("inner", r.payload);  // the number that holds it
+            return known(held_enum(r.payload + P));
+        }
+        if (kind == "StructProperty") return known(target(r.payload, "struct", "F"));
+        if (kind == "ObjectProperty" || kind == "ComponentProperty") {
+            const auto c = target(r.payload, "class", "UA");
+            return c.empty() ? "Unresolved" : c + "*";
+        }
+        if (auto it = wrappers.find(kind); it != wrappers.end()) {
+            const bool meta = it->second == "TSubclassOf" || it->second == "TSoftClassPtr";  // the second class pointer
+            auto c = target(r.payload + (meta ? P : 0), "class", "UA");
+            if (c.empty()) return kind == "ClassProperty" ? "UClass*" : it->second + "<Unresolved>";
+            if (kind == "InterfaceProperty") c[0] = 'I';
+            return it->second + "<" + c + ">";
+        }
+        const int64_t first = element_at(p, r.payload);
+        if (kind == "ArrayProperty") return "TArray<" + part("inner", first) + ">";
+        if (kind == "SetProperty") return "TSet<" + part("inner", first) + ">";
+        if (kind == "OptionalProperty") return "TOptional<" + part("inner", first) + ">";
+        if (kind == "MapProperty") {
+            const auto key = part("key", first);
+            return "TMap<" + key + ", " + part("value", first + P) + ">";
+        }
+        return kind;
+    }
+
+    // The bit of a bool that shares its byte, or 0 for a plain one.
+    uint32_t bool_mask(const Prop& p) const
+    {
+        return p.type == "BoolProperty" && m_l.bool_bytes >= 0 && p.byte_mask != 0xFF && p.byte_offset < p.size ? p.byte_mask : 0;
+    }
+
+    void describe_enum(uintptr_t e, const Resolver& r, types::Type& t)
+    {
+        t.kind = "enum";
+        const auto values = enum_values(e);
+        if (values.empty()) t.notes.push_back("The values could not be read.");
+        int64_t low = 0, high = 0;
+        for (auto& [full, v] : values) {
+            const auto at = full.rfind("::");
+            t.values.push_back({ at == std::string::npos ? full : full.substr(at + 2), v });
+            low = std::min(low, v), high = std::max(high, v);
+        }
+        const auto used = r.enum_sizes.find(e);
+        int bytes = used != r.enum_sizes.end() ? used->second : low < INT32_MIN || high > INT32_MAX ? 8 : low < 0 || high > 255 ? 4 : 1;
+        if (bytes != 2 && bytes != 4 && bytes != 8) bytes = 1;
+        t.size = t.align = bytes;
+        t.underlying = std::format("{}int{}", low < 0 ? "" : "u", bytes * 8);
+    }
+
+    void describe_record(uintptr_t o, const Layout& x, Resolver& r, bool flagged, const std::vector<scan::Module>& modules, types::Type& t)
+    {
+        t.kind = is_class(o) ? "class" : "struct";
+        if (auto it = r.names.find(super_of(o)); it != r.names.end()) t.base = it->second;
+        if (const auto size = val_at<int32_t>(o + m_l.props_size, -1); size >= 0 && size <= 16 * 1024 * 1024) t.size = size;
+        if (x.min_align >= 0)
+            if (const auto align = val_at<uint32_t>(o + x.min_align); align <= 256 && std::has_single_bit(align)) t.align = align;
+
+        std::unordered_set<std::string> used;
+        for (const auto& p : props_of(o, true)) {  // declaration order, which .usmap keeps
+            types::Field f;
+            f.type = type_text(p.addr, p.type, r, f.extra);
+            f.name = unreal_sdk::unique(used, identifier(p.name));
+            if (f.name != p.name) f.extra["name"] = p.name;
+            f.offset = p.offset, f.size = p.size, f.count = p.dim;
+            f.mask = bool_mask(p);
+            if (f.mask && p.byte_offset) f.extra["byte"] = p.byte_offset;
+            if (flagged) f.extra["flags"] = val_at<uint64_t>(p.addr + m_l.property_flags);
+            t.fields.push_back(std::move(f));
+        }
+
+        used.clear();
+        for (auto fn : funcs_of(o, true)) {
+            types::Method m;
+            const auto raw = name_of(fn);
+            m.name = unreal_sdk::unique(used, identifier(raw));
+            if (m.name != raw) m.extra["name"] = raw;
+            if (x.func_flags >= 0) {
+                const auto flags = val_at<uint32_t>(fn + x.func_flags);
+                m.extra["flags"] = flags;
+                m.flags = flag_words(flags);
+                m.is_static = flags & 0x2000;
+                m.access = flags & 0x20000 ? "public" : flags & 0x80000 ? "protected" : flags & 0x40000 ? "private" : "";
+                const uintptr_t code = x.func >= 0 && (flags & 0x400) ? ptr_at(fn + x.func) : 0;
+                for (const auto& module : modules)
+                    if (code >= module.base && code - module.base < module.size && (t.native.empty() || t.native == module.name))
+                        t.native = module.name, m.rva = code - module.base;
+            }
+            if (const auto size = val_at<int32_t>(fn + m_l.props_size, -1); size >= 0 && size <= 0xFFFF)
+                m.extra["params_size"] = x.parms_size >= 0 ? val_at<uint16_t>(fn + x.parms_size) : size;
+            if (flagged) {
+                m.ret = "void";
+                std::unordered_set<std::string> params;
+                for (const auto& p : params_of(fn)) {
+                    types::Param a;
+                    a.type = type_text(p.addr, p.type, r, a.extra);
+                    a.name = unreal_sdk::unique(params, identifier(p.name));
+                    if (a.name != p.name) a.extra["name"] = p.name;
+                    a.offset = p.offset, a.size = int64_t(p.size) * p.dim;
+                    if (p.dim > 1) a.extra["count"] = p.dim;
+                    if (const auto mask = bool_mask(p)) a.extra["mask"] = mask, a.extra["byte"] = p.byte_offset;
+                    a.returns = p.flags & 0x400;
+                    a.out = !a.returns && (p.flags & 0x100) && !(p.flags & 0x2);  // a const reference is not written
+                    a.extra["flags"] = p.flags;
+                    if (a.returns) m.ret = a.type;
+                    m.params.push_back(std::move(a));
+                }
+            }
+            t.methods.push_back(std::move(m));
+        }
+        if (!flagged && !t.methods.empty()) t.notes.push_back("Parameters are left out: Seer could not read how this game marks them.");
+    }
+
+    std::vector<std::string> flag_words(uint32_t flags) const
+    {
+        struct Word { uint32_t bit; const char* name; };
+        static const Word modern[] = {
+            { 0x400, "Native" }, { 0x1, "Final" }, { 0x2000, "Static" }, { 0x200, "Exec" }, { 0x800, "Event" },
+            { 0x4000000, "BlueprintCallable" }, { 0x8000000, "BlueprintEvent" }, { 0x10000000, "BlueprintPure" },
+            { 0x4, "BlueprintAuthorityOnly" }, { 0x8, "BlueprintCosmetic" }, { 0x40000000, "Const" }, { 0x400000, "HasOutParms" },
+            { 0x800000, "HasDefaults" }, { 0x40, "Net" }, { 0x80, "NetReliable" }, { 0x4000, "NetMulticast" }, { 0x200000, "NetServer" },
+            { 0x1000000, "NetClient" }, { 0x20000, "Public" }, { 0x40000, "Private" }, { 0x80000, "Protected" } };
+        static const Word ue3[] = {
+            { 0x400, "Native" }, { 0x1, "Final" }, { 0x2000, "Static" }, { 0x200, "Exec" }, { 0x800, "Event" }, { 0x8000, "Const" },
+            { 0x400000, "HasOutParms" }, { 0x40, "Net" }, { 0x80, "NetReliable" }, { 0x200000, "NetServer" }, { 0x1000000, "NetClient" },
+            { 0x20000, "Public" }, { 0x40000, "Private" }, { 0x80000, "Protected" } };
+        std::vector<std::string> out;
+        auto add = [&](const auto& words) {
+            for (const auto& w : words)
+                if (flags & w.bit) out.push_back(w.name);
+        };
+        if (m_l.name == "ue3") add(ue3);
+        else add(modern);
+        return out;
+    }
+
+    // The offsets only dumps need, measured on a copy so the Explorer keeps its layout.
+    // Each is checked against many objects. What does not fit stays -1 and gets a sentence.
+    Layout dump_layout(Turns& turns, const std::vector<uintptr_t>& inventory, std::vector<std::string>& missing)
+    {
+        Layout x = m_l;
+        std::vector<uintptr_t> functions, classes;
+        std::map<std::string, uintptr_t> core;  // the engine's own classes and structs by name
+        for (auto o : inventory) {
+            turns.breathe();
+            if (!alive(o)) continue;
+            const auto kind = name_of(class_of(o));
+            if (kind != "Function" && kind != "Class" && kind != "ScriptStruct") continue;
+            const auto name = name_of(o);
+            if (name.starts_with("Default__")) continue;  // Default__Function has no code or flags
+            if (kind == "Function") {
+                functions.push_back(o);
+                continue;
+            }
+            if (kind == "Class") classes.push_back(o);
+            const auto package = name_of(outer_of(o));
+            if (package.ends_with("/CoreUObject") || (name == "Actor" && package.ends_with("/Engine"))) core.emplace(name, o);
+        }
+        if (functions.size() > 2000) functions.resize(2000);
+        // A turn between two steps, then only what is still there.
+        auto step = [&] {
+            turns.breathe();
+            std::erase_if(functions, [&](uintptr_t o) { return !alive(o); });
+            std::erase_if(classes, [&](uintptr_t o) { return !alive(o); });
+            std::erase_if(core, [&](const auto& o) { return !alive(o.second); });
+        };
+
+        if (x.name != "ue3") {  // never guessed there: mod_offsets.json can still set them
+            step();
+            if (x.func < 0) x.func = find_func(x, functions);
+            step();
+            if (x.func >= 0 && x.func_flags < 0) x.func_flags = find_func_flags(x, functions);
+            else if (x.func >= 0 && !fits_flags(x, functions, x.func_flags)) x.func = -1;
+            step();
+            measure_frames(turns, x, functions);
+            step();
+            measure_classes(x, classes, core);
+        }
+        apply_overrides(x, m_dump_offsets);
+        if (x.func_flags < 0) missing.push_back("Function flags were not found, so functions have no flags or native addresses.");
+        else if (x.func < 0) missing.push_back("Native function addresses were not found.");
+        if (x.num_parms < 0 || x.parms_size < 0 || x.return_offset < 0) missing.push_back("Some UFunction parameter counts could not be verified.");
+        if (!validated_properties || x.property_flags < 0) missing.push_back("Property flags were not found, so parameters are left out.");
+        if (x.enum_names < 0) missing.push_back("Enum values could not be read.");
+        if (x.default_object < 0) missing.push_back("The class default object offset could not be verified.");
+        if (x.cast_flags < 0) missing.push_back("Class cast flags could not be verified.");
+        if (x.min_align < 0) missing.push_back("Struct alignment could not be verified.");
+        return x;
+    }
+
+    // NumParms, ParmsSize and ReturnValueOffset, compared with each function's own parameters.
+    void measure_frames(Turns& turns, Layout& x, const std::vector<uintptr_t>& functions)
+    {
+        if (!validated_properties || x.func_flags < 0 || x.property_flags < 0) return;
+        struct Frame { uintptr_t f; int num, size, returns; };
+        std::vector<Frame> frames;
+        std::set<int> counts;
+        for (auto f : functions) {
+            turns.breathe();
+            if (!alive(f)) continue;
+            Frame frame{ f, 0, 0, 0xFFFF };
+            for (const auto& p : params_of(f)) {
+                frame.num++;
+                frame.size = std::max(frame.size, p.offset + p.size * p.dim);
+                if (p.flags & 0x400) frame.returns = p.offset;
+            }
+            counts.insert(frame.num);
+            frames.push_back(frame);
+            if (frames.size() == 256) break;
+        }
+        if (frames.size() < 8 || counts.size() < 3) return;
+        // A real game can have a few functions that were never linked, so one place may miss
+        // one in a hundred. ReturnValueOffset is 0xFFFF for most, so the returning ones count too.
+        const size_t returning = std::count_if(frames.begin(), frames.end(), [](const Frame& f) { return f.returns != 0xFFFF; });
+        auto only = [&](const char* what, auto&& matches) {
+            int64_t found = -1, nearest = -1;
+            size_t least = frames.size();
+            for (int64_t at = x.func_flags + 4; at <= x.func_flags + 0x20; at++) {
+                size_t bad = 0, lost = 0;
+                for (const auto& f : frames)
+                    if (!matches(f, f.f + at)) bad++, lost += f.returns != 0xFFFF;
+                if (bad < least) least = bad, nearest = at;
+                if (bad > 1 + frames.size() / 100 || lost * 10 > returning) continue;
+                if (found >= 0) return int64_t(-1);
+                found = at;
+            }
+            if (least) log::info("Unreal", "UFunction.{}: offset 0x{:X} fits {} of {} functions{}", what, nearest, frames.size() - least,
+                                 frames.size(), found < 0 ? ", so it is left out" : "");
+            return found;
+        };
+        x.num_parms = only("NumParms", [](const Frame& f, uintptr_t at) { return val_at<uint8_t>(at, 0xEE) == f.num; });
+        x.parms_size = only("ParmsSize", [](const Frame& f, uintptr_t at) { return val_at<uint16_t>(at, 0xEEEE) == f.size; });
+        x.return_offset = only("ReturnValueOffset", [](const Frame& f, uintptr_t at) { return val_at<uint16_t>(at, 0xEEEE) == f.returns; });
+    }
+
+    void measure_classes(Layout& x, const std::vector<uintptr_t>& classes, const std::map<std::string, uintptr_t>& core)
+    {
+        auto get = [&](const char* name) { auto it = core.find(name); return it == core.end() ? uintptr_t(0) : it->second; };
+
+        // Every class's default object is of that class and named after it.
+        std::vector<std::pair<uintptr_t, std::string>> some;
+        for (auto c : classes) {
+            some.emplace_back(c, "Default__" + name_of(c));
+            if (some.size() == 128) break;
+        }
+        for (int64_t at = x.props_size + P; at <= 0x300 && x.default_object < 0; at += P) {
+            size_t good = 0, bad = 0;
+            for (const auto& [c, expected] : some) {
+                const uintptr_t d = ptr_at(c + at);
+                if (!d) continue;
+                if (class_of(d) == c && name_of(d) == expected) good++;
+                else if (++bad) break;
+            }
+            if (good >= 2 && !bad) x.default_object = at;
+        }
+
+        // EClassCastFlags of classes every game has. The bits have not moved since UE4.
+        const std::pair<uintptr_t, uint64_t> casts[] = {
+            { get("Class"), 0x29 }, { get("ScriptStruct"), 0x19 }, { get("Function"), 0x80009 },
+            { get("Package"), 0x400000000 }, { get("Actor"), 0x1000000000 } };
+        const uintptr_t object = get("Object");
+        if (object && std::all_of(std::begin(casts), std::end(casts), [](auto& c) { return c.first != 0; }))
+            for (int64_t at = x.props_size + P; at <= 0x200 && x.cast_flags < 0; at += 8)
+                if (val_at<uint64_t>(object + at, ~0ull) == 0 &&
+                    std::all_of(std::begin(casts), std::end(casts), [&](auto& c) { return (val_at<uint64_t>(c.first + at) & c.second) == c.second; }))
+                    x.cast_flags = at;
+
+        // MinAlignment follows PropertiesSize. FGuid is four ints and AActor holds pointers.
+        // UObject itself has no properties, which older engines record as 1.
+        const uintptr_t guid = get("Guid");
+        const int64_t at = x.props_size + 4;
+        const uintptr_t actor = get("Actor");
+        if (guid && actor && val_at<int32_t>(guid + at) == 4 && val_at<int32_t>(actor + at) == int32_t(P) &&
+            std::all_of(some.begin(), some.end(), [&](auto& c) {
+                const auto v = val_at<uint32_t>(c.first + at);
+                return v <= 256 && std::has_single_bit(v);
+            }))
+            x.min_align = at;
+    }
+
+    // The writable slot of the program file that holds one of these pointers and that the
+    // code uses, when the code makes that clear. 0 and a reason when it does not.
+    uintptr_t pointer_slot(const Image& image, const std::unordered_set<uintptr_t>& values, std::string& why)
+    {
+        std::vector<uintptr_t> slots, page(0x1000 / P);
+        for (const auto& range : image.data())
+            for (uintptr_t a = range.begin; a < range.end && slots.size() <= 64;) {
+                const uintptr_t next = std::min<uintptr_t>((a | 0xFFF) + 1, range.end);
+                if (mem::read(a, page.data(), next - a))
+                    for (size_t i = 0; i < (next - a) / P; i++)
+                        if (values.contains(page[i])) slots.push_back(a + i * P);
+                a = next;
+            }
+        if (slots.empty()) { why = "no pointer to it is in the program's data."; return 0; }
+        if (slots.size() > 64) { why = "too many pointers could be it."; return 0; }
+        uintptr_t best = 0;
+        size_t most = 0, second = 0;
+        for (auto slot : slots) {
+            const auto refs = image.code_refs(slot, 256).size();
+            if (refs > most) second = most, most = refs, best = slot;
+            else second = std::max(second, refs);
+        }
+        if (!most) { why = "the game's code uses none of the pointers to it."; return 0; }
+        if (second && most < second * 4) { why = "several pointers could be it and the code does not tell them apart."; return 0; }
+        return best;
+    }
+
+    uintptr_t find_world(const Image& image, const json& anchor, const std::unordered_set<uintptr_t>& worlds, std::string& why)
+    {
+        if (anchor.is_object()) {
+            const auto t = targets::resolve_def("unreal", "GWorld", anchor);
+            if (t.address) return t.address;
+            why = "its anchor in mod_offsets.json does not match.";
+            return 0;
+        }
+        if (worlds.empty()) { why = "no World is loaded."; return 0; }
+        return pointer_slot(image, worlds, why);
     }
 
     // ---- user features ------------------------------------------------------
@@ -1026,6 +1392,7 @@ private:
         validated_properties = select_properties(adaptive_properties);
     }
     uintptr_t m_objects = 0, m_names = 0;
+    json m_dump_offsets = json::object(), m_world;
     // The tables appear a while after the game starts. The runtime looks again after 10 and 30
     // seconds, so only what is still missing on the second look counts as broken.
     const ULONGLONG m_created = GetTickCount64();
@@ -1626,7 +1993,9 @@ private:
         const int64_t pair = ((m_l.name_size + 7) & ~int64_t(7)) + 8;
         for (int32_t i = 0; i < count && i < 4096; i++) {
             const uintptr_t n = names + i * (m_l.enum_split ? m_l.name_size : pair);
-            auto value = mem::read<int64_t>(m_l.enum_split ? values + i * 8 : n + pair - 8);
+            std::optional<int64_t> value;
+            if (m_l.enum_value == 1) value = mem::read<uint8_t>(n + pair - 8);
+            else value = mem::read<int64_t>(m_l.enum_split ? values + i * 8 : n + pair - 8);
             auto text = fname(n);
             if (!value || text.empty()) break;
             out.emplace_back(std::move(text), *value);

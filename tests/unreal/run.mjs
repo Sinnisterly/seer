@@ -7,7 +7,7 @@ import { basename, join } from "node:path";
 import { play } from "../live.mjs";
 
 const [exe, dll, ...only] = process.argv.slice(2);
-const cases = only.length ? only : ["4.18", "4.20", "4.24", "4.27", "5.2", "5.3", "5.6", "5.7", "5.8", "outline", "case", "studio", "never"];
+const cases = only.length ? only : ["4.18", "4.20", "4.24", "4.27", "5.2", "5.3", "5.6", "5.7", "5.8", "outline", "case", "studio", "blind", "never"];
 
 async function check(version) {
   const dir = mkdtempSync(join(tmpdir(), "seer-ue-"));
@@ -153,12 +153,73 @@ async function check(version) {
       await g.until("The dump", async () => !(await g.ask("dump.status")).busy, 25);
       const at = (f) => readFileSync(join(dir, "dump", "unreal", f), "utf8");
       const sdk = at("sdk/Pkg_Engine.hpp");
-      for (const line of ["TArray<std::int32_t>", "TMap<std::int32_t, std::int32_t>", "TSet<std::int32_t>", "TArray<ObjectRef<AWeapon>>", "FPlayerStats"]) assert.ok(sdk.includes(line), `${line}\n${sdk.slice(0, 1500)}`);
+      for (const line of ["TArray<std::int32_t>", "TMap<std::int32_t, std::int32_t, ", "TSet<std::int32_t, ", "TArray<AWeapon*>", "FPlayerStats"]) assert.ok(sdk.includes(line), `${line}\n${sdk.slice(0, 1500)}`);
       assert.match(at("enums.txt"), /EWeapon::Rifle = 1\r?\n\s+EWeapon::Rocket = 10/);
-      assert.match(at("unresolved.txt"), /No unresolved/);
-      assert.match(at("sdk/Types.hpp"), /enum class EEWeapon : std::uint8_t \{\r?\n\s+Fist = 0,\r?\n\s+Rifle = 1,\r?\n\s+Rocket = 10,/);
+      assert.match(at("sdk/Types.hpp"), /enum class EWeapon : std::uint8_t \{\r?\n\s+Fist = 0,\r?\n\s+Rifle = 1,\r?\n\s+Rocket = 10,/);
       assert.ok(at("sdk/Pkg_Hud.hpp").includes("UHudWidget_C"), "widget Blueprint classes are dumped");
       if (process.env.SEER_KEEP_DUMP) cpSync(join(dir, "dump"), process.env.SEER_KEEP_DUMP, { recursive: true });
+    });
+    await test("type list", async () => {
+      const at = (f) => readFileSync(join(dir, "dump", "unreal", f), "utf8");
+      const types = new Map(at("types.jsonl").trim().split("\n").map((l) => JSON.parse(l)).map((t) => [t.name, t]));
+      const facts = JSON.parse(at("facts.json"));
+      const blind = version === "blind";
+      const pawn = types.get("APawn");
+      assert.deepEqual([pawn.kind, pawn.base, pawn.module, pawn.path, pawn.extra.name, pawn.align],
+        ["class", "AActor", "Engine", "/Script/Engine.Pawn", "Pawn", 8]);
+      const field = (name) => pawn.fields.find((f) => f.name === name);
+      assert.deepEqual([field("Health").type, field("Health").size, field("Health").extra.property], ["float", 4, "FloatProperty"]);
+      assert.deepEqual([field("Stats").type, field("Stats").extra.struct], ["FPlayerStats", "FPlayerStats"]);
+      assert.equal(field("Weapons").type, "TArray<AWeapon*>");
+      assert.deepEqual(field("Weapons").extra.inner, { property: "ObjectProperty", class: "AWeapon", size: 8 });
+      assert.deepEqual([field("AmmoById").type, field("AmmoById").extra.key.property, field("AmmoById").extra.value.size],
+        ["TMap<int32, int32>", "IntProperty", 4]);
+      assert.equal(field("Unlocked").type, "TSet<int32>");
+      assert.deepEqual([field("bGodMode").type, field("bGodMode").mask], ["bool", undefined]);
+      assert.deepEqual(types.get("AActor").fields.slice(0, 2).map((f) => f.mask), [4, 8]);
+      assert.equal(field("Health").extra.flags, 0x41000201);
+      const weapon = types.get("AWeapon").fields;
+      assert.deepEqual(weapon.map((f) => f.type), ["int32", "EWeapon", "uint8", "TEnumAsByte<EWeapon>"]);
+      const e = types.get("EWeapon");
+      assert.deepEqual([e.kind, e.underlying, e.values], ["enum", "uint8",
+        [{ name: "Fist", value: 0 }, { name: "Rifle", value: 1 }, { name: "Rocket", value: 10 }]]);
+      assert.deepEqual([types.get("ABP_Hero_C").base, types.get("ABP_Hero_C").module], ["AHeroCharacter", "BP_Hero"]);
+
+      const method = (name) => pawn.methods.find((m) => m.name === name);
+      const set = method("SetHealth");
+      assert.deepEqual(set.flags, ["Native", "BlueprintCallable", "Public"]);
+      assert.deepEqual([set.returns, set.extra.flags, set.extra.params_size], ["float", 0x04020400, 0x1c]);
+      assert.deepEqual(set.params.map((p) => [p.name, p.type, p.offset, p.size, !!p.return]),
+        [["NewHealth", "float", 0, 4, false], ["bAnnounce", "bool", 4, 1, false], ["Label", "FString", 8, 16, false], ["ReturnValue", "float", 0x18, 4, true]]);
+      assert.deepEqual([method("OnDamaged").flags, method("OnDamaged").rva], [["Event", "BlueprintEvent", "Public"], undefined]);
+      assert.equal(method("OnHealed").params[0].out, true);
+
+      for (const key of ["GObjects", "GNames", "image_base", "pointer_size"]) assert.ok(facts[key] > 0, key);
+      assert.equal(facts.module, basename(exe));
+      assert.ok(facts.ProcessEvent.index > 0 && facts.ProcessEvent.rva > 0);
+      const l = facts.layout, flags = l["UFunction.FunctionFlags"];
+      assert.deepEqual([l["UFunction.NumParms"], l["UFunction.ParmsSize"], l["UFunction.ReturnValueOffset"]], [flags + 4, flags + 6, flags + 8]);
+      assert.equal(l["UClass.ClassDefaultObject"], 0x180);
+      assert.equal(l["UStruct.MinAlignment"], l["UStruct.PropertiesSize"] + 4);
+      assert.equal(l["UEnum.ValueSize"], version === "4.18" ? 1 : 8);
+      const event = types.get("ABP_Hero_C").methods.find((m) => m.name === "BndEvt_1");
+      assert.deepEqual([event.flags, event.rva], [["BlueprintEvent"], undefined]);
+      const world = Number(readFileSync(join(dir, "world.txt"), "utf8"));
+      const missing = facts.missing.join(" ");
+      if (blind) {
+        // Two slots the code reads alike, and script functions that do not share their Func.
+        assert.equal(facts.GWorld, undefined);
+        assert.match(missing, /GWorld was not found: several pointers/);
+        assert.match(missing, /Native function addresses were not found/);
+        assert.deepEqual([set.rva, pawn.native, l["UFunction.Func"]], [undefined, undefined, undefined]);
+      } else {
+        assert.equal(facts.GWorld, world);
+        assert.ok(set.rva > 0 && set.rva === method("Shift").rva, "the fake's natives share one thunk");
+        assert.equal(pawn.native, basename(exe));
+        assert.equal(l["UFunction.Func"], flags + 0x28);
+        assert.equal(l["UClass.ClassCastFlags"], 0x100);
+        assert.doesNotMatch(missing, /GWorld|Function flags|Native function|parameter|cast|alignment|default object/i);
+      }
     });
     await test("a table that is only late is not an error", async () => {
       // A pending binding also writes a dump, so 5.3 only checks for errors.

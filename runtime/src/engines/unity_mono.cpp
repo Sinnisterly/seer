@@ -96,10 +96,17 @@ public:
         std::string op = a.value("op", "update");
         return call(op == "poll" ? "menu.poll" : "menu.update", a);
     }
+    bool types(const types::Sink& sink) override
+    {
+        if (!ready()) return false;
+        read_type_pages([&](int64_t from) { return call("types", { { "from", from } }); }, sink);
+        return true;
+    }
+    std::string dump_folder() const override { return "mono"; }
     json dump(const std::filesystem::path& dir) override
     {
         if (!ready()) return json{ { "files", json::array() }, { "notes", { "the Unity bridge did not start, so only the native dump ran" } } };
-        // The bridge writes the C# side itself (it knows every type), into dir/mono.
+        // The bridge writes assemblies.txt itself, next to the files made from types().
         return call("dump", { { "dir", util::narrow((dir / L"mono").wstring()) } });
     }
 

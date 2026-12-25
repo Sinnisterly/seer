@@ -638,6 +638,10 @@ await session(async request => {
   };
   await dumpNative();
   assert.match(readFileSync(join(dir, "dump", "native", "exports", "GameAssembly.dll.txt"), "utf8"), /0x[0-9A-F]{8} fake_setup/);
+  const cpp = readFileSync(join(dir, "dump", "native", "types.jsonl"), "utf8").trim().split("\n").map(JSON.parse).find(t => t.name === "SeerRttiProbe");
+  assert.ok(cpp, "RTTI class missing from the native type list");
+  assert.equal(cpp.module, "GameAssembly.dll");
+  assert.ok(cpp.extra.vtable > 0 && cpp.methods[0].rva > 0 && cpp.methods[0].virtual);
   await request("mem.write", {address:exportDir, type:"uint32", value:0x7ffffff0});
   try {
     await dumpNative();

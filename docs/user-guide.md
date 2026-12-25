@@ -154,27 +154,37 @@ In a GDScript game (Godot 4.1 or later), a feature names the node, its script an
 
 ## Dumper
 
-Writes to the `dump` folder next to the DLL. **Open the dump folder** opens it.
+Saves what the game knows about itself to the `dump` folder next to the DLL. Pick what you want to do, press **Dump now**, and keep playing. After a dump, the page lists each file with what to open it with. **Open the dump folder** shows the files.
 
-| Part | Output |
+| What you want | Files |
 | --- | --- |
-| Unity Mono | `mono/dump.cs`, `mono/assemblies.txt` |
-| Unity IL2CPP | `il2cpp/dump.cs` (fields with offsets, properties, methods with RVAs and parameters, enum values), `methods.csv`, `script.json` for Il2CppDumper's IDA and Ghidra scripts. Read from the running game, so it works even when the metadata file is encrypted |
-| .NET and Godot C# | `dotnet/dump.cs`, `dotnet/assemblies.txt` |
-| IL2CPP metadata | Seer checks the version and section boundaries before copying a standard file unchanged. It supports legacy offset/size pairs and offset/size/count records, including version 39. See `il2cpp/metadata.txt` for the selected layout and `README.txt` for errors. The runtime listing is independent of this copy. |
-| Unreal | `unreal/objects.txt`, `enums.txt` (with values), `sdk/SDK.hpp`, package headers, and `unresolved.txt` |
-| Godot (GDScript) | `godot/scripts.gd` (variables, constants and methods of the loaded scripts), `scene_tree.txt`, `classes.txt` |
-| Native (any game) | `native/modules.txt`, `exports/`, `rtti_classes.txt`, `classes.hpp`, `strings.txt`, `offsets_scaffold.json` |
+| Write C++ (Unreal) | `unreal/sdk/`, `example.cpp`, `offsets.hpp`, `offsets.json`, `functions.csv` |
+| Read the game's code | `dump.cs` for C# games, `types.jsonl` for every engine, `unreal/objects.txt` and `enums.txt`, `godot/scripts.gd`, `scene_tree.txt` and `classes.txt` |
+| Open it in IDA or Ghidra | IL2CPP: `il2cpp.h`, `script.json` and `stringliteral.json`, for Il2CppDumper's scripts. Unreal: `names.idc` for IDA (IDA Free too), `names.py` for Ghidra, and `script.json` |
+| View Unreal assets | `unreal/mappings.usmap`, for FModel and UAssetGUI |
+| Find things in any program | `native/modules.txt`, `exports/`, `rtti_classes.txt`, `classes.hpp`, `strings.txt`, `offsets_scaffold.json` |
 
-`README.txt` in the folder explains each file.
+`README.txt` in the folder lists what was left out and why. Offsets and addresses are for this version of the game only, so dump again after an update.
+
+`types.jsonl` has one type on each line, in the same form for every engine: its members, their types and offsets, functions with their inputs, and enum values. It is easy to read from your own scripts.
+
+### What changed since the last version
+
+Seer keeps a small list of the game's types for each version you dump. After an update, dump again and the page shows what was added, removed, moved or changed type, with anything your features use at the top. The full list is in `changes.txt`. Seer keeps the current version and the one before it. **Forget this game** on Start here deletes both, and exported menus keep neither.
+
+### Unity IL2CPP
+
+Class names, offsets, functions and text come from the running game, so most of the dump works even when the metadata file is encrypted. `stringliteral.json` holds all of the game's text and needs a metadata file Seer can read. In `script.json`, text and class addresses cover what the game had loaded, so play a little before you dump.
+
+To use `il2cpp.h` in your own C project, build with `/std:c11` or later. C++ projects need nothing extra.
 
 ### Using an Unreal SDK dump
 
-Include `unreal/sdk/SDK.hpp` in a C++17 project built for the game’s architecture. Each package header can also be included separately. The `seer_sdk` namespace contains byte-backed records and field descriptions for the current build. For example, `AActor::field_Components::offset` gives the offset when that field exists. Use the record’s `Base` alias to look up inherited fields.
+Add `unreal/sdk/SDK.hpp` to a C++17 project built for the game's architecture (x64 or x86, MSVC or clang-cl). Call `seer_sdk::Init()` once, then use the game's classes, fields and functions by name. `unreal/example.cpp` shows how to find the player's pawn, read a field and call a function.
 
-Field descriptions expose the element size, count, and type. A nested map describes its key and value separately. Container and reference types are metadata tags. They do not own game memory or implement Unreal’s runtime APIs. Use `read` for same-size numeric scalars and `bytes` for bounded access to an element of a captured record. Function comments describe reflection data and do not provide callable wrappers.
+Game functions must run on the game thread, for example from a hook on a function the game calls every frame. The SDK only reads the game's memory structures: it never frees or grows the game's strings and arrays, so strings and arrays that a function returns are never freed.
 
-If a container lacks reliable type information, its header uses `Unresolved`. Check `unreal/unresolved.txt` for the affected fields and descriptor status. Regenerate the dump after a game update.
+Fields whose type Seer could not verify are left as padding with a comment, and functions it could not build are listed as comments with the reason. `sdk/Facts.hpp` lists anything Seer could not find in the game. Dump again after a game update.
 
 ![Dumper](screenshots/25-dumper.png)
 

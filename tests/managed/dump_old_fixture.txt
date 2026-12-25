@@ -1,0 +1,78 @@
+// Regression
+enum DumpColor : byte
+{
+    A = 4,
+}
+
+// Regression
+class DumpBase`1
+{
+    DumpBase();
+}
+
+// Regression
+class DumpThing : DumpBase<DumpThing>
+{
+    event Action Changed;
+    List<Int32>[] Buckets;
+    const Int32 Max = 5;
+    const String Greeting = "a\nb";
+    Int32 Auto { get; set; }
+    DumpThing(Int32 size);
+    static DumpThing op_Addition(DumpThing a, DumpThing b);
+    Void Fill(List<Int32>[] buckets);
+}
+
+// Regression
+enum DumpWide : long
+{
+    Low = -9223372036854775808,
+    High = 9223372036854775807,
+}
+
+// Regression
+enum DumpHuge : ulong
+{
+    Max = 18446744073709551615,
+}
+
+// Regression
+interface IDumpThing`1
+{
+    T Get();
+}
+
+// Regression
+class DumpHandler`1 : System.MulticastDelegate
+{
+    DumpHandler(Object object, IntPtr method);
+    Void Invoke(T value);
+    IAsyncResult BeginInvoke(T value, AsyncCallback callback, Object object);
+    Void EndInvoke(IAsyncResult result);
+}
+
+// Regression
+struct DumpPoint
+{
+    Single X;
+    Int32 Count { get; set; }
+    Int32 Get();
+}
+
+// Regression
+class DumpOuter`1
+{
+    static event Action Reset;
+    DumpOuter();
+    static Void Raise();
+}
+
+// Regression
+class DumpOuter`1+Pair`1
+{
+    T First;
+    U Second;
+    Pair();
+    Void Swap(T& a, U& b);
+}
+

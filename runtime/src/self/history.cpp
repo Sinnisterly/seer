@@ -366,14 +366,31 @@ json game_history()
     return { { "state", "waiting" }, { "firstSeen", "" }, { "lastSeen", "" }, { "launches", 0 }, { "changes", json::array() } };
 }
 
+std::filesystem::path snapshot_base()
+{
+    fs::path p = record_path();
+    return p.replace_extension();
+}
+
 bool forget_game()
 {
     if (detail::player()) return false;
     std::lock_guard lock(g_mutex);
     const fs::path record = record_path();
     std::error_code ec;
-    fs::remove(record, ec);
-    if (record.empty() || ec) return false;
+    if (record.empty()) return false;
+    // The record and the saved type lists all start with "<game>.", and record names have no other dot.
+    const std::wstring prefix = record.stem().wstring() + L".";
+    std::vector<fs::path> mine;
+    for (fs::directory_iterator it(record.parent_path(), ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().filename().wstring().starts_with(prefix)) mine.push_back(it->path());
+    ec.clear();  // no folder yet means nothing to forget
+    for (auto& file : mine) {
+        std::error_code one;
+        fs::remove(file, one);
+        if (one) ec = one;
+    }
+    if (ec) return false;
     g_history = { { "state", "new" }, { "firstSeen", utc_now() }, { "lastSeen", "" }, { "launches", 1 }, { "changes", json::array() } };
     return true;
 }

@@ -11,6 +11,9 @@
 
 namespace loathe::self {
 
+// ---- dump (dump.cpp) ----
+bool rtti_types(const types::Sink& sink);  // C++ classes found through RTTI. False when there are none.
+
 // ---- game info (gameinfo.cpp) ----
 // Engine guess from files and strings: unity-mono, unity-il2cpp, ue3, ue4, ue5, godot or native.
 std::string detect_engine();
@@ -32,6 +35,7 @@ json compare_game(const std::filesystem::path& record, const json& now);        
 void history_tick();              // worker thread: compares once the engine has answered
 json game_history();              // null in an exported menu
 bool forget_game();
+std::filesystem::path snapshot_base();  // this game's type list files, without extension; empty when unknown
 bool engine_reported();           // gameinfo.cpp: the engine has said what it can about the game
 
 // ---- value scanner (value_scan.cpp) ----
@@ -42,7 +46,7 @@ json scan_results(const json& args); // {offset, limit}
 void scan_reset();
 
 // ---- dumper (dump.cpp) ----
-json dump_start(const json& args);   // {parts:[...]}
+json dump_start(const json& args);   // {formats:[...]}, or the older {parts:[...]}
 json dump_status();
 std::filesystem::path dump_dir();
 // Writes text to dump/<rel>, creating folders. Returns false on failure.

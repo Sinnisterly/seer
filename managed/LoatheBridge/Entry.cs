@@ -41,7 +41,7 @@ namespace Loathe.Bridge
             }
         }
 
-        static readonly HashSet<string> OffThread = new HashSet<string> { "search", "discover", "menu.update", "menu.poll", "dump", "gamethread" };
+        static readonly HashSet<string> OffThread = new HashSet<string> { "search", "discover", "menu.update", "menu.poll", "dump", "types", "gamethread" };
 
         static string Error(string message)
         {
@@ -92,6 +92,7 @@ namespace Loathe.Bridge
                 case "menu.poll": return Overlay.Poll();
 #endif
                 case "dump": return Dumper.Run(a);
+                case "types": return Dumper.Types(a);
                 default: throw new ArgumentException("unknown op " + op);
             }
         }

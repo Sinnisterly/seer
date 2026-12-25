@@ -2,6 +2,7 @@
 // Every game engine adapter (Unity, Unreal, Godot, native) exposes the same
 // explorer API so the dashboard does not care which one it is talking to.
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -9,6 +10,11 @@
 #include "json.hpp"
 
 namespace loathe {
+
+namespace types {
+struct Type;  // src/core/types.hpp
+using Sink = std::function<void(const Type&)>;
+}
 
 class Engine
 {
@@ -51,7 +57,14 @@ public:
     virtual json discover(const json& /*args*/) { return nullptr; }  // -> {categories:[{id,label,hint,items:[...]}]}
     // What the game says about itself at runtime: {version, versionFrom, product, company, graphics}. Null if unknown.
     virtual json info() { return nullptr; }
-    // Writes everything this engine knows into dir. Returns {files:[...], notes:[...]}, or null when it has nothing.
+    // Every type the game has, one at a time. False when this engine has no type list.
+    virtual bool types(const types::Sink&) { return false; }
+    // Where this engine's dump files go inside the dump folder.
+    virtual std::string dump_folder() const { return id(); }
+    // Facts about the whole program that dump formats need, such as global offsets.
+    virtual json dump_facts() { return json::object(); }
+    // Writes what does not fit the type list, such as an object listing, after types() is done.
+    // Returns {files:[...], notes:[...]}, or null when it has nothing.
     virtual json dump(const std::filesystem::path& /*dir*/) { return nullptr; }
     // In-game menu drawn by the engine itself (Unity IMGUI). {op:"update", menu} or {op:"poll"}.
     // Returns null when this engine cannot draw one.

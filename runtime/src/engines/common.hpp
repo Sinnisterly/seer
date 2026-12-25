@@ -1,5 +1,8 @@
 #pragma once
 // Small helpers shared by the engine adapters.
+#include "core/internal.hpp"
+#include "core/types.hpp"
+#include "core/unity_close.hpp"
 #include "loathe/json.hpp"
 #include "loathe/memory.hpp"
 #include "loathe/targets.hpp"
@@ -13,6 +16,30 @@
 #include <vector>
 
 namespace loathe::engines {
+
+// Feeds a managed bridge's "types" pages to the sink. page(from) is one bridge call, so
+// other requests and the game get their turn between pages.
+template <class Page>
+void read_type_pages(Page&& page, const types::Sink& sink)
+{
+    for (int64_t from = 0; from >= 0;) {
+        if (detail::shutting_down() || detail::unity_closing()) throw std::runtime_error("the game is closing");
+        const json reply = page(from);
+        for (auto& j : reply.at("types")) {
+            types::Type t;
+            try {
+                t = types::from_json(j);
+            } catch (const json::exception&) {
+                t = {};
+                t.name = j.is_object() && j.contains("name") && j["name"].is_string() ? j["name"].get<std::string>() : "?";
+                t.notes.push_back("could not read this type: the bridge sent an unexpected value");
+            }
+            sink(t);
+        }
+        const int64_t next = reply.value("next", int64_t{ -1 });
+        from = next > from ? next : -1;  // a page that does not advance would loop forever
+    }
+}
 
 inline json node(const std::string& id, const std::string& name, const std::string& kind, int children, const std::string& note = "", bool active = true)
 {

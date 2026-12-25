@@ -45,8 +45,8 @@ function Step({ n, done, title, children, action }: { n: number; done: boolean; 
 }
 
 // What Seer remembers about this game from earlier launches.
-export function HistoryNote({ history: h, game, engine, offsets, onOffsets, onForget }: {
-  history: GameHistory; game: string; engine: string; offsets: { total: number; moved: number; broken: number }; onOffsets: () => void; onForget: () => void;
+export function HistoryNote({ history: h, game, engine, offsets, onOffsets, onForget, onDump }: {
+  history: GameHistory; game: string; engine: string; offsets: { total: number; moved: number; broken: number }; onOffsets: () => void; onForget: () => void; onDump: () => void;
 }) {
   const first = new Date(h.firstSeen).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
   const files = h.changes.filter((c) => c.what === "file").map((c) => c.label);
@@ -64,6 +64,7 @@ export function HistoryNote({ history: h, game, engine, offsets, onOffsets, onFo
           <>
             <strong>The game was updated since last time.</strong>
             {lines.map((l) => <div key={l}>{l}</div>)}
+            <div>To see which classes and fields changed, <button className="link" onClick={onDump}>dump the game in the Dumper</button>.</div>
             {total > 0 && (
               <div>
                 {moved} of {total} saved offsets moved and were repaired.{broken > 0 && ` ${broken} ${broken === 1 ? "needs" : "need"} a look.`}{" "}
@@ -124,7 +125,7 @@ export function Home({ go, featCount, problems }: { go: Go; featCount: number; p
         <HistoryNote
           history={g.history} game={g.product || g.display} engine={g.engineName}
           offsets={{ total: saved.length, moved: saved.filter((x) => x.status === "healed").length, broken: problems }}
-          onOffsets={() => go("health")} onForget={() => setForgetting(true)}
+          onOffsets={() => go("health")} onDump={() => go("dump")} onForget={() => setForgetting(true)}
         />
       )}
       <Dialog
