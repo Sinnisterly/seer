@@ -30,7 +30,10 @@ endif()
 # The standalone in-game menu (Dear ImGui over DX9, DX11, DX12 or OpenGL). A separate object
 # library so mods that ship their own ImGui can leave it out (NO_OVERLAY) without
 # two copies of ImGui in one DLL. It registers itself with the runtime when linked.
-add_library(loathe_overlay OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/overlay/overlay.cpp)
+add_library(loathe_overlay OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/overlay/overlay.cpp ${CMAKE_CURRENT_SOURCE_DIR}/overlay/window.cpp)
+# The menu window draws on its own thread, so ImGui's current context is per thread where one is set.
+target_include_directories(loathe_imgui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/overlay)
+target_compile_definitions(loathe_imgui PUBLIC IMGUI_USER_CONFIG="seer_imconfig.hpp")
 target_include_directories(loathe_overlay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(loathe_overlay PRIVATE loathe_runtime loathe_imgui)
 set_target_properties(loathe_overlay PROPERTIES POSITION_INDEPENDENT_CODE ON)

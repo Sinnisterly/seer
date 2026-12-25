@@ -73,6 +73,7 @@ export interface Member {
   params?: string[] | number;
   static?: boolean;
   property?: boolean;
+  choices?: Choice[];           // an enum value's names, when they make a dropdown
   key?: string;                 // what to send as the member when it is not the shown name
   ref?: Record<string, Json>;   // a ready feature target, when the engine makes one
 }
@@ -108,6 +109,10 @@ export interface FeatureView {
   isAction: boolean;
 }
 
+// A named value in a dropdown. A string is a 64-bit value too large for a double.
+export interface Choice { name: string; value: number | bigint | string }
+export interface FeatureParam { name: string; kind: DiscoverParam["kind"]; choices?: Choice[]; ask: boolean }
+
 // What "Save as feature" sends. target is a native ref or an engine ref.
 export interface FeatureDef {
   id?: string;
@@ -130,6 +135,9 @@ export interface FeatureDef {
   hold?: boolean;
   on_args?: Json[];
   off_args?: Json[];
+  choices?: Choice[];
+  params?: FeatureParam[];   // matched to args by position
+  defaults?: { value?: Json; args?: Json[] };   // set by the runtime, never sent
   target: Record<string, Json>;
 }
 
@@ -168,8 +176,10 @@ export interface ScanStatus { busy: boolean; progress: number; count: number; ro
 export interface ScanRow { address: string; value: number | string; previous: number | string; live: boolean; static: boolean; module: string }
 export interface ScanResults { total: number; offset: number; rows: ScanRow[]; type: ScanType }
 
-export type MenuItemType = "feature" | "text" | "header" | "separator" | "all-features";
-export interface MenuItem { type: MenuItemType; id?: string; text?: string; style?: string }
+export type MenuItemType = "feature" | "text" | "header" | "separator" | "all-features" | "section" | "subtab" | "reset";
+export interface MenuItem { type: MenuItemType; id?: string; text?: string; style?: string; help?: string; folded?: boolean }
+export type MenuControl = "none" | "slider" | "stepper" | "number" | "dropdown";
+export interface MenuInput { name: string; kind: DiscoverParam["kind"]; value: Json; choices?: Choice[] }
 export interface MenuTab { name: string; items: MenuItem[] }
 export interface MenuLayout { version: number; title: string; hotkey: string; accent: string; width: number; renderer: "auto" | "desktop" | "imgui" | "unity" | "off"; enabled: boolean; tabs: MenuTab[] }
 export interface MenuStatus {
@@ -180,6 +190,7 @@ export interface Hint { visible: boolean; key: string; hideKey: string; text: st
 export interface ResolvedItem {
   type: MenuItemType; id?: string; text?: string; style?: string; tip?: string; enabled?: boolean; available?: boolean; reason?: string;
   hasValue?: boolean; value?: number | string; min?: number; max?: number; step?: number; hotkey?: string; isAction?: boolean; group?: string;
+  key?: string; folded?: boolean; help?: string; button?: boolean; control?: MenuControl; choices?: Choice[]; inputs?: MenuInput[];
 }
 export interface ResolvedMenu { title: string; hotkey: string; accent: string; width: number; tabs: { name: string; items: ResolvedItem[] }[] }
 

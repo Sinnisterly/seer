@@ -3,6 +3,9 @@
 
 #include <windows.h>
 
+#include <atomic>
+#include <cstdint>
+
 #include <format>
 
 namespace loathe::hotkey {
@@ -69,9 +72,21 @@ bool game_focused()
 bool Watch::pressed(const Key& k)
 {
     bool now = k.valid() && down(k.vk) && down(VK_CONTROL) == k.ctrl && down(VK_SHIFT) == k.shift && down(VK_MENU) == k.alt;
+    return step(now) && game_focused();
+}
+
+namespace {
+std::atomic<uint64_t> g_typing_until{ 0 };
+}
+
+void set_typing(bool on) { g_typing_until = on ? GetTickCount64() + 1000 : 0; }
+bool typing() { return GetTickCount64() < g_typing_until; }
+
+bool Watch::step(bool now)
+{
     bool edge = now && !m_down;
-    m_down = now;
-    return edge && game_focused();
+    m_down = now;  // also while typing, so a key held when typing ends does not fire
+    return edge && !typing();
 }
 
 }

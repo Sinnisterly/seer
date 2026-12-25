@@ -1,13 +1,19 @@
 // Menu Builder: lay out an in-game menu from your features, see it in a preview
 // that looks like the game's ImGui window, then send it to the game.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { FeatureView, Hint, MenuItem, MenuItemType, MenuLayout, MenuStatus, ResolvedItem } from "../protocol";
+import type { FeatureDef, FeatureView, Hint, MenuItem, MenuItemType, MenuLayout, MenuStatus, ResolvedItem } from "../protocol";
+import { indented, moveItem, resolve, stylesFor } from "../lib/menu";
+import { MenuPreview } from "./MenuPreview";
 import { useEvent, useLoad, useStore } from "../lib/store";
 import { Icon } from "../ui/Icon";
 import { Empty, HotkeyInput, IconBtn, Kbd, Slider } from "../ui/controls";
 import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
 import { ExportDialog } from "./ExportDialog";
+
+const newItem: Partial<Record<MenuItemType, Partial<MenuItem>>> = {
+  header: { text: "Heading" }, text: { text: "Some text" }, section: { text: "Section", folded: false }, subtab: { text: "Page" }, reset: { text: "Reset to defaults" },
+};
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -25,6 +31,9 @@ const itemKinds: { type: MenuItemType; label: string; tip: string }[] = [
   { type: "header", label: "Heading", tip: "A bold title" },
   { type: "text", label: "Text", tip: "A line of plain text" },
   { type: "separator", label: "Line", tip: "A thin divider" },
+  { type: "section", label: "Section", tip: "A titled group that players can fold. The rows below it belong to it." },
+  { type: "subtab", label: "Subtab", tip: "A page inside this tab. Rows above the first subtab show on every page." },
+  { type: "reset", label: "Reset", tip: "A button that puts the menu's values back to what you set. Players click it twice." },
 ];
 
 // Two tabs with one name look the same, so a new tab takes the next free number.
@@ -32,86 +41,6 @@ export function newTabName(names: string[]) {
   let n = names.length + 1;
   while (names.includes(`Tab ${n}`)) n++;
   return `Tab ${n}`;
-}
-
-export function resolve(items: MenuItem[], feats: FeatureView[]): ResolvedItem[] {
-  const out: ResolvedItem[] = [];
-  for (const it of items) {
-    if (it.type === "all-features") {
-      // Ungrouped first, then each group once, as the runtime's menu.cpp does.
-      for (const group of new Set(["", ...feats.map((f) => f.group)])) {
-        if (group) out.push({ type: "header", text: group });
-        for (const f of feats) if (f.group === group) out.push(fromFeature(f, { type: "feature" }));
-      }
-      if (!feats.length) out.push({ type: "text", text: "No features yet. Make some in the web dashboard." });
-    } else if (it.type === "feature") {
-      const f = feats.find((x) => x.id === it.id);
-      out.push(f ? fromFeature(f, it) : { type: "feature", id: it.id, text: it.text || it.id || "(pick a feature)", available: false, reason: it.id ? "this feature was deleted" : "pick a feature" });
-    } else out.push(it);
-  }
-  return out;
-}
-function fromFeature(f: FeatureView, it: MenuItem): ResolvedItem {
-  return { type: "feature", id: f.id, text: it.text || f.name, tip: f.description, enabled: f.enabled, available: f.available, reason: f.reason, hasValue: f.hasValue, value: f.value, min: f.min, max: f.max, step: f.step, hotkey: f.hotkey, isAction: f.isAction };
-}
-
-// A look-alike of the ImGui window the overlay draws. Controls here change the
-// real game through menu.act, the same path the in-game menu uses.
-export function MenuPreview({ title, hotkey, accent, width, tabs, onAct, onClose }: {
-  title: string; hotkey: string; accent: string; width: number; tabs: { name: string; items: ResolvedItem[] }[];
-  onAct: (a: Record<string, unknown>) => void; onClose?: () => void;
-}) {
-  const [tab, setTab] = useState(0);
-  const cur = tabs[Math.min(tab, tabs.length - 1)];
-  const [drag, setDrag] = useState<Record<string, number>>({});
-  return (
-    <div className="imgui" style={{ ["--ig-accent" as string]: accent || "var(--accent)", width: Math.max(260, Math.min(width, 640)) }}>
-      <div className="ig-title">
-        <span className="grow">{title || "Mod menu"}</span>
-        <span className="ig-hk">{hotkey}</span>
-        {onClose && <button className="ig-x" aria-label="Hide the menu" onClick={onClose}>x</button>}
-      </div>
-      {tabs.length > 1 && (
-        <div className="ig-tabs" role="tablist">
-          {tabs.map((t, i) => (
-            <button key={i} role="tab" aria-selected={i === tab} className={`ig-tab${i === tab ? " on" : ""}`} onClick={() => setTab(i)}>{t.name || "Tab"}</button>
-          ))}
-        </div>
-      )}
-      <div className="ig-body">
-        {!cur || cur.items.length === 0 ? <div className="ig-text faint">This tab is empty.</div> : cur.items.map((it, i) => {
-          if (it.type === "separator") return <hr key={i} className="ig-sep" />;
-          if (it.type === "header") return <div key={i} className="ig-head">{it.text}</div>;
-          if (it.type === "text") return <div key={i} className="ig-text">{it.text}</div>;
-          const off = it.available === false;
-          const tip = off ? `Not available: ${it.reason}` : it.tip;
-          const hk = it.hotkey ? <span className="ig-hk">{it.hotkey}</span> : null;
-          if (it.isAction) return (
-            <div key={i} className="ig-row" title={tip}>
-              <button className="ig-btn" disabled={off} onClick={() => onAct({ op: "trigger", id: it.id })}>{it.text}</button>{hk}
-            </div>
-          );
-          const val = drag[it.id ?? ""] ?? it.value ?? 0;
-          return (
-            <div key={i} className={`ig-row${off ? " off" : ""}`} title={tip}>
-              <label className="ig-check">
-                <input type="checkbox" checked={!!it.enabled} disabled={off} onChange={(e) => onAct({ op: "enabled", id: it.id, on: e.target.checked })} />
-                <span>{it.text}</span>
-              </label>
-              {it.hasValue && !off && (
-                <input type="range" className="ig-slider" min={it.min ?? 0} max={it.max ?? 100} step={it.step || "any"} value={val} aria-label={`${it.text} value`}
-                  onChange={(e) => setDrag((d) => ({ ...d, [it.id ?? ""]: Number(e.target.value) }))}
-                  onPointerUp={() => { if ((it.id ?? "") in drag) onAct({ op: "value", id: it.id, value: val }); setDrag((d) => { const n = { ...d }; delete n[it.id ?? ""]; return n; }); }}
-                  onKeyUp={() => { if ((it.id ?? "") in drag) onAct({ op: "value", id: it.id, value: val }); }} />
-              )}
-              {it.hasValue && !off && <span className="ig-val">{typeof val === "string" ? val : Math.round(val * 100) / 100}</span>}
-              {hk}
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
 }
 
 // Unsaved edits, kept while another section is open. The page unmounts this one.
@@ -129,13 +58,14 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
   const [status, setStatus] = useState<MenuStatus | null>(null);
   const [hint, setHint] = useState<Hint | null>(null);
   const [feats, setFeats] = useState<FeatureView[]>([]);
+  const [defs, setDefs] = useState<FeatureDef[]>([]);
   const [dirty, setDirty] = useState(!!draft);
   const [exporting, setExporting] = useState(false);
   const [announce, setAnnounce] = useState("");
   const refocus = useRef<string | null>(null);
   const listRef = useRef<HTMLOListElement>(null);
 
-  const loadFeats = useCallback(() => t.request<{ features: FeatureView[] }>("features.list").then((r) => setFeats(r.features)).catch(() => {}), [t]);
+  const loadFeats = useCallback(() => t.request<{ features: FeatureView[]; defs: FeatureDef[] }>("features.list").then((r) => { setFeats(r.features); setDefs(r.defs); }).catch(() => {}), [t]);
   const loadStatus = useCallback(() => t.request<{ status: MenuStatus; hint: Hint }>("menu.status").then((r) => { setStatus(r.status); setHint(r.hint); }).catch(() => {}), [t]);
   // A reload after a reconnect leaves unsaved edits alone.
   const unsaved = useRef(dirty);
@@ -169,17 +99,19 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
   const editTabs = (fn: (ts: ETab[]) => ETab[]) => { setTabs(fn); setDirty(true); };
   const ct = Math.min(tab, Math.max(0, tabs.length - 1));
   const current = tabs[ct];
+  const indents = indented(current?.items ?? []);
   const setItems = (fn: (items: EItem[]) => EItem[]) => editTabs((ts) => ts.map((x, i) => (i === ct ? { ...x, items: fn(x.items) } : x)));
 
   const move = (idx: number, dir: -1 | 1, focusKey: string) => {
-    const to = idx + dir;
-    if (!current || to < 0 || to >= current.items.length) return;
+    const moved = current && moveItem(current.items, idx, dir);
+    if (!moved) return;
     refocus.current = focusKey;
-    setItems((items) => { const n = items.slice(); const [it] = n.splice(idx, 1); n.splice(to, 0, it); return n; });
-    setAnnounce(`Moved to position ${to + 1} of ${current.items.length}`);
+    setItems(() => moved.items);
+    const rows = moved.count - 1;
+    setAnnounce(`Moved ${rows ? `with its ${rows} ${rows === 1 ? "row" : "rows"} ` : ""}to position ${moved.to + 1} of ${current.items.length}`);
   };
 
-  const preview = useMemo(() => tabs.map((x) => ({ name: x.name, items: resolve(x.items, feats) })), [tabs, feats]);
+  const preview = useMemo(() => tabs.map((x) => ({ name: x.name, items: resolve(x.items, feats, defs) })), [tabs, feats, defs]);
   const act = async (a: Record<string, unknown>) => {
     try {
       await t.request("menu.act", a);
@@ -285,31 +217,60 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
                   <IconBtn icon="trash" danger tip="Remove this tab" disabled={tabs.length <= 1} onClick={() => { editTabs((ts) => ts.filter((_, i) => i !== ct)); setTab(Math.max(0, ct - 1)); }} />
                 </div>
                 <ol className="item-list" ref={listRef} aria-label={`Items in ${current.name}`}>
-                  {current.items.map((it, i) => (
-                    <li key={it.k} className="item-row">
-                      <span className="item-kind">{itemKinds.find((x) => x.type === it.type)?.label}</span>
-                      {it.type === "feature" && (
-                        <select className="select sm grow" aria-label="Feature" value={it.id ?? ""} onChange={(e) => setItems((items) => items.map((x) => (x.k === it.k ? { ...x, id: e.target.value } : x)))}>
-                          <option value="">Pick a feature</option>
-                          {feats.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-                          {it.id && !feats.some((f) => f.id === it.id) && <option value={it.id}>{it.id} (deleted)</option>}
-                        </select>
-                      )}
-                      {(it.type === "text" || it.type === "header") && (
-                        <input className="input sm grow" aria-label="Text" value={it.text ?? ""} maxLength={120} onChange={(e) => setItems((items) => items.map((x) => (x.k === it.k ? { ...x, text: e.target.value } : x)))} />
-                      )}
-                      {(it.type === "separator" || it.type === "all-features") && <span className="grow faint">{it.type === "all-features" ? `${feats.length} features` : ""}</span>}
-                      <IconBtn icon="up" tip="Move up" focusKey={`${it.k}-up`} disabled={i === 0} onClick={() => move(i, -1, `${it.k}-up`)} />
-                      <IconBtn icon="down" tip="Move down" focusKey={`${it.k}-down`} disabled={i === current.items.length - 1} onClick={() => move(i, 1, `${it.k}-down`)} />
-                      <IconBtn icon="x" danger tip="Remove" onClick={() => { setItems((items) => items.filter((x) => x.k !== it.k)); setAnnounce("Removed"); }} />
-                    </li>
-                  ))}
+                  {current.items.map((it, i) => {
+                    const kind = itemKinds.find((x) => x.type === it.type)?.label;
+                    const set = (patch: Partial<MenuItem>) => setItems((items) => items.map((x) => (x.k === it.k ? { ...x, ...patch } : x)));
+                    const feat = it.type === "feature" ? feats.find((f) => f.id === it.id) : undefined;
+                    const styles = feat ? stylesFor(feat, !!defs.find((d) => d.id === feat.id)?.choices?.length) : [];
+                    const marker = it.type === "section" || it.type === "subtab";
+                    return (
+                      <li key={it.k} className={`item-row${indents[i] ? " indent" : ""}${marker ? " marker" : ""}`}>
+                        <span className="item-kind">{kind}</span>
+                        {it.type === "feature" && (
+                          <select className="select sm grow" aria-label="Feature" value={it.id ?? ""} onChange={(e) => {
+                            const next = feats.find((f) => f.id === e.target.value);
+                            // A style the new feature cannot use goes back to the usual one.
+                            set({ id: e.target.value, style: next && stylesFor(next).some((s) => s.value === it.style) ? it.style : undefined });
+                          }}>
+                            <option value="">Pick a feature</option>
+                            {feats.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                            {it.id && !feats.some((f) => f.id === it.id) && <option value={it.id}>{it.id} (deleted)</option>}
+                          </select>
+                        )}
+                        {(it.type === "text" || it.type === "header" || marker || it.type === "reset") && (
+                          <input className="input sm grow" aria-label={it.type === "text" || it.type === "header" ? "Text" : `${kind} name`} value={it.text ?? ""} maxLength={120} onChange={(e) => set({ text: e.target.value })} />
+                        )}
+                        {it.type === "section" && <label className="item-check"><input type="checkbox" checked={!!it.folded} onChange={(e) => set({ folded: e.target.checked })} /> Starts folded</label>}
+                        {(it.type === "separator" || it.type === "all-features") && <span className="grow faint">{it.type === "all-features" ? `${feats.length} features` : ""}</span>}
+                        <IconBtn icon="up" tip="Move up" focusKey={`${it.k}-up`} disabled={!moveItem(current.items, i, -1)} onClick={() => move(i, -1, `${it.k}-up`)} />
+                        <IconBtn icon="down" tip="Move down" focusKey={`${it.k}-down`} disabled={!moveItem(current.items, i, 1)} onClick={() => move(i, 1, `${it.k}-down`)} />
+                        <IconBtn icon="x" danger tip={marker ? `Remove ${kind!.toLowerCase()}, keep its rows` : "Remove"} onClick={() => { setItems((items) => items.filter((x) => x.k !== it.k)); setAnnounce(marker ? `${kind} removed. Its rows stay in the menu.` : "Removed"); }} />
+                        {feat && (
+                          <div className="item-more">
+                            {styles.length > 1 && (
+                              <label><span>Show as</span>
+                                <select className="select sm" value={it.style ?? ""} onChange={(e) => set({ style: e.target.value || undefined })}>
+                                  {styles.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                                </select>
+                              </label>
+                            )}
+                            <label className="grow"><span>Help text</span>
+                              <input className="input sm grow" value={it.help ?? ""} maxLength={200} placeholder="Optional line under the row" onChange={(e) => set({ help: e.target.value })} />
+                            </label>
+                            {it.style === "dropdown" && !defs.find((d) => d.id === feat.id)?.choices?.length && (
+                              <p className="faint">This dropdown has no choices yet, so it shows a number box. To add them, open Features, press Edit on "{feat.name}", and add choices.</p>
+                            )}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ol>
                 {current.items.length === 0 && <p className="faint">No items yet. Add some below.</p>}
                 <div className="row" style={{ marginTop: 10, flexWrap: "wrap", gap: 6 }}>
                   {itemKinds.map((k) => (
                     <Tip key={k.type} content={k.tip}>
-                      <button className="btn sm" onClick={() => setItems((items) => [...items, { k: seq++, type: k.type, ...(k.type === "feature" ? { id: feats[0]?.id ?? "" } : {}), ...(k.type === "header" ? { text: "Heading" } : {}), ...(k.type === "text" ? { text: "Some text" } : {}) }])}>
+                      <button className="btn sm" onClick={() => setItems((items) => [...items, { k: seq++, type: k.type, ...(k.type === "feature" ? { id: feats[0]?.id ?? "" } : newItem[k.type]) }])}>
                         <Icon name="plus" size={12} /> {k.label}
                       </button>
                     </Tip>

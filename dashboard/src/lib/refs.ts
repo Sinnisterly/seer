@@ -10,6 +10,7 @@ export interface Picked {
   isMethod?: boolean;
   boolArg?: boolean;        // a method that takes one bool: SetGodMode(bool)
   bytes?: string;          // default bytes for a patch feature
+  choices?: { name: string; value: Json }[];   // names the game has for this value
   pin?: { section: string; name: string; entry: Record<string, Json> };
 }
 
@@ -23,6 +24,16 @@ export function valueTypeOf(engine: EngineId, type: string) {
 }
 
 export function pickMember(engine: EngineId, insp: Inspection, m: Member): Picked | null {
+  const picked = pickRef(engine, insp, m);
+  if (!picked || picked.isMethod || !m.choices) return picked;
+  // Managed engines show an enum by name, and a feature needs its number.
+  const value = m.choices.find((c) => c.name === m.value)?.value ?? m.value;
+  const wide = m.choices.some((c) => Math.abs(Number(c.value)) > 0x7fffffff);
+  const valueType = wide ? "int64" : picked.valueType.includes("int") ? picked.valueType : "int32";
+  return { ...picked, choices: m.choices, value, valueType };
+}
+
+function pickRef(engine: EngineId, insp: Inspection, m: Member): Picked | null {
   // Unity and .NET games share the C# bridge, so their refs look the same.
   if (engine === "unity" || engine === "dotnet") {
     // A class page (statics) has type "class" and the class name as its title.

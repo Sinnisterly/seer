@@ -108,6 +108,21 @@ await session(assembly, async ({request, refused, classPage, dump}) => {
   await request("ref.call", {ref: {engine: "unity", ...fly.ref}, args: [3, 4, "x", "Blue"]});
   assert.equal((await request("ref.read", {ref: unity({class: "Player", field: "team"})})).value, "Blue");
 
+  // The Explorer sends an enum's names with its value, as a dropdown's choices.
+  const teams = [{name: "Red", value: 0}, {name: "Blue", value: 1}];
+  const inspect = async name => {
+    const found = (await request("explorer.classes", {engine: "unity", filter: name})).classes.find(c => c.name === name);
+    return (await request("explorer.inspect", {engine: "unity", id: found.id})).sections.flatMap(s => s.members);
+  };
+  const loadout = Object.fromEntries((await inspect("Loadout")).map(m => [m.name, m]));
+  assert.deepEqual(loadout.team.choices, teams);
+  assert.equal(loadout.bits.choices, undefined, "flags are not a list of choices");
+  assert.equal(loadout.many.choices, undefined, "65 names do not fit a dropdown");
+  const player = await inspect("Player");
+  assert.deepEqual(player.find(m => m.name === "team").choices, teams);
+  const live = await request("explorer.inspect", {engine: "unity", id: player.find(m => m.link?.startsWith("obj:")).link});
+  assert.deepEqual(live.sections.flatMap(s => s.members).find(m => m.name === "team").choices, teams);
+
   // The object is destroyed between listing and clicking.
   const phantom = unity({class: "Phantom", instance: "first"});
   await request("ref.call", {ref: {...phantom, method: "Roar"}});

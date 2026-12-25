@@ -4,6 +4,15 @@ import { WsTransport } from "../src/transport/client";
 import { MockBackend } from "../src/mock/backend";
 import { csp } from "../scripts/csp.mjs";
 import { pickMember } from "../src/lib/refs";
+import { readFileSync } from "node:fs";
+import type { FeatureDef, FeatureView, MenuItem, ResolvedItem } from "../src/protocol";
+import { indented, moveItem, parseChoices, resolve, stylesFor } from "../src/lib/menu";
+import { stepped } from "../src/lib/num";
+import { MenuPreview } from "../src/tabs/MenuPreview";
+import type { DiscoverParam } from "../src/protocol";
+import { ParamFields } from "../src/tabs/CallDialog";
+import { ChoicesEditor, choiceRows, featureParams } from "../src/tabs/dialogs";
+import type { Member } from "../src/protocol";
 
 test("expired and closed requests cannot reach the socket", async () => {
   let expire!: () => void;
@@ -222,7 +231,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { inspectorParams, parseArgs } from "../src/tabs/CallDialog";
 import { Unusable } from "../src/tabs/Discover";
 import { HistoryNote } from "../src/tabs/Home";
-import { newTabName, resolve } from "../src/tabs/MenuBuilder";
+import { newTabName } from "../src/tabs/MenuBuilder";
 import type { DiscoverItem, DiscoverReply, FeatureView, GameHistory, GameInfo } from "../src/protocol";
 
 const reasons = [
@@ -345,4 +354,182 @@ test("a mock clamp slider moves the lower limit and stops at the upper one", () 
   assert.equal(view().features.find((f) => f.id === def.id)!.value, 90);
   assert.equal(view().defs.find((f) => f.id === def.id)!.clamp_min, 90);
   game.stop();
+});
+
+// ---- menu basics ----
+
+const feat = (id: string, over: Partial<FeatureView> = {}): FeatureView => ({
+  id, name: id, description: "", group: "", kind: "freeze", valueType: "float", enabled: false, available: true, reason: "",
+  hasValue: true, value: 1, min: 0, max: 10, step: 1, hotkey: "", isAction: false, ...over,
+});
+
+test("the dashboard resolves menu rows as the runtime does", () => {
+  const feats = [feat("a", { group: "Player" }), feat("b"), feat("c", { group: "Player", available: false, reason: "load into the world first" }),
+    feat("call", { kind: "call", hasValue: false, isAction: true })];
+  const defs: FeatureDef[] = [
+    { id: "a", name: "a", kind: "freeze", target: {}, choices: [{ name: "One", value: 1 }] },
+    { id: "call", name: "call", kind: "call", target: {}, args: [1, 2, "x"], params: [
+      { name: "fixed", kind: "number", ask: false }, { name: "asked", kind: "number", ask: true }, { name: "note", kind: "string", ask: true },
+    ] },
+  ];
+  const all = resolve([{ type: "all-features" }], feats, defs);
+  assert.deepEqual(all.map((r) => r.type), ["feature", "feature", "section", "feature", "feature"]);
+  assert.equal(all[2].text, "Player");
+  assert.equal(all[2].folded, false);
+  assert.ok(all[2].key);
+  assert.equal(all[4].reason, "Not available: load into the world first.");
+
+  const rows = resolve([
+    { type: "feature", id: "a" },
+    { type: "feature", id: "a", style: "dropdown", help: "h" },
+    { type: "feature", id: "b", style: "dropdown" },
+    { type: "feature", id: "b", style: "stepper" },
+    { type: "feature", id: "b", style: "number" },
+    { type: "feature", id: "b", style: "toggle-only" },
+    { type: "feature", id: "b", style: "button" },
+    { type: "feature", id: "call" },
+    { type: "feature", id: "nope" },
+    { type: "section", text: "S", folded: true },
+    { type: "subtab", text: "P" },
+    { type: "reset", text: "R" },
+  ], feats, defs);
+  assert.deepEqual(rows.slice(0, 8).map((r) => r.control), ["dropdown", "dropdown", "number", "stepper", "number", "none", "slider", "none"]);
+  assert.deepEqual(rows.slice(0, 8).map((r) => r.button), [false, false, false, false, false, false, true, true]);
+  assert.equal(rows[1].help, "h");
+  assert.deepEqual(rows[1].choices, [{ name: "One", value: 1 }]);
+  assert.deepEqual(rows[7].inputs, [{ name: "asked", kind: "number", value: 2 }, { name: "note", kind: "string", value: "x" }]);
+  assert.equal(rows[8].reason, "Not available: this feature was deleted.");
+  assert.equal(rows[9].folded, true);
+  assert.ok(rows[9].key && rows[10].key && rows[9].key !== rows[10].key);
+  assert.equal(rows[11].type, "reset");
+});
+
+test("the preview draws every row type and control with labels", () => {
+  const menu = JSON.parse(readFileSync(new URL("./dashboard_menu_rows.json", import.meta.url), "utf8"));
+  const html = renderToStaticMarkup(createElement(MenuPreview, { ...menu, onAct: () => {} }));
+  for (const text of ["A heading", "A line of text", "Higher is faster", "Page one", "Page two", "Open section", "Folded section",
+    "Not available: load into the world first.", "Reset to defaults", "Easy", "Common", "9007199254740993"]) assert.ok(html.includes(text), text);
+  assert.ok(!html.includes("Hidden until opened"), "folded rows are hidden");
+  assert.ok(!html.includes("Only on page two"), "other pages are hidden");
+  for (const label of ["Speed value", "Lower Stamina", "Raise Stamina", "Coins value", "Difficulty value"]) assert.ok(html.includes(`aria-label="${label}"`), label);
+  for (const input of ["amount", "quiet", "item", "rarity"]) assert.match(html, new RegExp(`<label[^>]*>(<input[^>]*>)?<span>${input}</span>`));
+  assert.match(html, /<button[^>]*>Button style<\/button>/);
+  assert.match(html, /aria-expanded="false"[^>]*>.{0,80}Folded section/);
+  // The value is not one of the choices, so its number shows.
+  assert.match(html, /<option value="7" disabled="" selected="">7<\/option>/);
+});
+
+test("sections and subtabs take their rows when moved", () => {
+  const rows = (s: string) => s.split(" ").map((x) => ({ type: x[0] === "S" ? "section" : x[0] === "P" ? "subtab" : "text", text: x }) as MenuItem);
+  const after = (s: string, at: number, dir: 1 | -1) => moveItem(rows(s), at, dir)?.items.map((x) => x.text).join(" ");
+  assert.equal(after("a S1 b S2 c", 3, -1), "a S2 c S1 b", "swaps whole sections");
+  assert.equal(after("a S1 b S2 c", 1, 1), "a S2 c S1 b");
+  assert.equal(after("a S1 b", 1, -1), "S1 b a", "steps over a loose row");
+  assert.equal(after("S1 b P1 c S2 d", 0, 1), "P1 c S1 b S2 d", "a new page's loose rows are not swallowed");
+  assert.equal(after("a P1 b S1 c P2 d", 5, -1), "a P2 d P1 b S1 c");
+  assert.equal(after("a P1 b P2 d", 1, 1), "a P2 d P1 b");
+  assert.equal(after("a P1 b", 1, -1), undefined, "the first page has no page to swap with");
+  assert.equal(after("P1 b", 0, 1), undefined);
+  assert.equal(after("a b", 1, -1), "b a");
+  assert.equal(after("S1 a", 0, 1), undefined);
+  assert.deepEqual(indented(rows("a S1 b c P1 d S2 e")), [false, false, true, true, false, false, false, true]);
+});
+
+test("only the styles that work for a feature are offered", () => {
+  const styles = (f: FeatureView) => stylesFor(f).map((s) => s.value);
+  assert.deepEqual(styles(feat("v")), ["", "stepper", "number", "dropdown", "toggle-only", "button"]);
+  assert.deepEqual(styles(feat("s", { kind: "set", isAction: true })), ["", "stepper", "number", "dropdown", "toggle-only"]);
+  assert.deepEqual(styles(feat("t", { kind: "toggle", hasValue: false })), ["", "button"]);
+  assert.deepEqual(styles(feat("c", { kind: "call", hasValue: false, isAction: true })), [""]);
+});
+
+test("choices keep 64-bit numbers exact and refuse half-filled rows", () => {
+  assert.deepEqual(parseChoices([{ name: " Big ", value: "9007199254740993" }, { name: "", value: "" }]), [{ name: "Big", value: 9007199254740993n }]);
+  assert.throws(() => parseChoices([{ name: "x", value: "" }]), /number/);
+  assert.throws(() => parseChoices([{ name: "", value: "1" }]), /name/);
+  assert.throws(() => parseChoices(Array.from({ length: 65 }, (_, i) => ({ name: "n", value: String(i) }))), /64/);
+  assert.equal(stepped("9007199254740993", 1, 1, 0, 1e19), 9007199254740994n);
+  assert.equal(stepped(0.2, 1, 0.1, 0, 1), 0.3);
+  assert.equal(stepped(1, 1, 1, 0, 1), 1);
+});
+
+test("the mock takes inputs, reset and typing", () => {
+  const backend = new MockBackend(() => {});
+  let id = 0;
+  const call = (op: string, args = {}, ok = true) => {
+    const reply = backend.handle({ id: ++id, op, args });
+    assert.equal(reply.ok, ok, `${op} ${reply.error ?? ""}`);
+    return reply.result as any;
+  };
+  try {
+    const rows = () => call("menu.resolved").menu.tabs.flatMap((t: any) => t.items) as ResolvedItem[];
+    const seen = rows();
+    for (const type of ["section", "subtab", "reset", "header", "text", "separator", "feature"]) assert.ok(seen.some((r) => r.type === type), type);
+    for (const control of ["none", "slider", "stepper", "number", "dropdown"]) assert.ok(seen.some((r) => r.control === control), control);
+    for (const kind of ["number", "bool", "string", "enum"]) assert.ok(seen.some((r) => r.inputs?.some((i) => i.kind === kind)), kind);
+    assert.ok(seen.some((r) => r.available === false && r.reason?.startsWith("Not available: ")));
+    assert.ok(seen.some((r) => r.help));
+
+    const give = () => rows().find((r) => r.inputs?.length)!;
+    const before = give().inputs!;
+    call("menu.act", { op: "input", id: give().id, index: 0, value: 42 });
+    assert.equal(give().inputs![0].value, 42);
+    call("menu.act", { op: "input", id: give().id, index: before.length, value: 1 }, false);
+    call("menu.act", { op: "input", id: give().id, index: 0, value: "lots" }, false);
+    const slider = () => rows().find((r) => r.control === "slider" && r.available)!;
+    const was = slider().value;
+    call("menu.act", { op: "value", id: slider().id, value: 3 });
+    const on = slider().enabled;
+    call("menu.act", { op: "enabled", id: slider().id, on: !on });
+    call("menu.act", { op: "reset" });
+    assert.equal(slider().value, was);
+    assert.equal(slider().enabled, !on, "reset does not switch features");
+    assert.deepEqual(give().inputs, before);
+    call("menu.act", { op: "typing", on: true });
+  } finally {
+    backend.stop();
+  }
+});
+
+test("the feature dialogs edit dropdown choices and which inputs players change", () => {
+  const params: DiscoverParam[] = [{ name: "amount", type: "int", kind: "number" }, { name: "kind", type: "K", kind: "enum", choices: [{ name: "Big", value: "9007199254740993" }] }];
+  assert.deepEqual(featureParams(params, [true]), [
+    { name: "amount", kind: "number", ask: true },
+    { name: "kind", kind: "enum", ask: false, choices: [{ name: "Big", value: 9007199254740993n }] },
+  ]);
+  const fields = renderToStaticMarkup(createElement(ParamFields, { params, text: [], onChange: () => {}, ask: [true, false], onAsk: () => {} }));
+  assert.equal(fields.match(/Let the player change this/g)!.length >= 2, true);
+  assert.ok(!renderToStaticMarkup(createElement(ParamFields, { params, text: [], onChange: () => {} })).includes("Let the player"));
+  const editor = renderToStaticMarkup(createElement(ChoicesEditor, { rows: [{ name: "Easy", value: "0" }], onChange: () => {} }));
+  for (const part of ['aria-label="Choice 1 name"', 'aria-label="Choice 1 number"', 'aria-label="Remove choice 1"', "Add a choice", 'value="Easy"']) assert.ok(editor.includes(part), part);
+});
+
+test("menu test rows use only fields the runtime sends", () => {
+  type Row = Record<string, unknown> & { type: string };
+  const rows = (path: string): Row[] => {
+    const m = JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
+    return (m.menu ?? m).tabs.flatMap((t: { items: Row[] }) => t.items);
+  };
+  const real = new Map(rows("../../tests/host/menu_rows.json").map((r) => [r.type, Object.keys(r).sort()]));
+  for (const file of ["./dashboard_menu_rows.json", "../../tests/managed/menu_rows_fixture.json"])
+    for (const r of rows(file)) assert.deepEqual(Object.keys(r).filter((k) => !real.get(r.type)?.includes(k)), [], `${file}: ${r.type} ${r.id ?? ""}`);
+  const all = rows("../../tests/host/menu_rows.json") as never;
+  const html = renderToStaticMarkup(createElement(MenuPreview, { title: "T", hotkey: "F1", accent: "", width: 380, tabs: [{ name: "Main", items: all }], onAct: () => {} }));
+  assert.match(html, /ig-section/);
+});
+
+test("A value with named choices is saved with them, on its current one", () => {
+  const choices = [{ name: "Calm", value: 0 }, { name: "Angry", value: 7 }];
+  const member = (more: Partial<Member>) => ({ name: "mood", type: "Mood", kind: "field", editable: true, value: "Angry", choices, ...more }) as Member;
+  const insp = { title: "Hero", type: "Game.Hero", instance: "obj:1", sections: [] };
+  const picked = pickMember("unity", insp, member({}))!;
+  assert.deepEqual(picked.choices, choices);
+  assert.equal(picked.value, 7);
+  assert.equal(picked.valueType, "int32");
+  assert.equal(pickMember("unity", insp, member({ choices: [{ name: "Huge", value: 2 ** 40 }] }))!.valueType, "int64");
+  const unreal = pickMember("unreal", insp, member({ type: "ByteProperty", offset: "0x10", value: 0 }))!;
+  assert.deepEqual([unreal.choices, unreal.value, unreal.valueType], [choices, 0, "uint8"]);
+  // Discover hands over a setter's choices as they are, which may be too many for a dropdown.
+  assert.equal(choiceRows(Array.from({ length: 65 }, (_, i) => ({ name: `V${i}`, value: i }))).length, 0);
+  assert.equal(choiceRows(choices).length, 2);
 });

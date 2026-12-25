@@ -1,0 +1,27 @@
+{ "title": "Test <b>menu", "hotkey": "Insert", "accent": "#3FB950", "width": 380, "credit": "Made with Seer",
+  "tabs": [
+    { "name": "Player", "items": [
+      { "type": "header", "text": "Always shown" },
+      { "type": "subtab", "key": "s1", "text": "Combat" },
+      { "type": "section", "key": "c1", "text": "Health", "folded": false },
+      { "type": "feature", "id": "speed", "text": "Speed <size=90>", "tip": "How fast you run", "help": "Higher is faster", "hotkey": "F5", "button": false, "control": "slider", "enabled": false, "available": true, "reason": "", "value": 2.5, "min": 0.0, "max": 10.0, "step": 0.5, "choices": [], "inputs": [] },
+      { "type": "feature", "id": "gold", "text": "Gold", "button": false, "control": "stepper", "enabled": true, "available": true, "value": 9007199254740993, "min": 0, "max": 9223372036854775807, "step": 1 },
+      { "type": "feature", "id": "level", "text": "Level", "button": false, "control": "number", "enabled": false, "available": true, "value": 7.0, "min": 1, "max": 99, "step": 1 },
+      { "type": "feature", "id": "mode", "text": "Mode", "button": false, "control": "dropdown", "enabled": false, "available": true, "value": 2.0, "min": 0, "max": 9, "step": 1, "choices": [ { "name": "Easy", "value": 1 }, { "name": "Hard <i>", "value": 2 } ] },
+      { "type": "feature", "id": "rank", "text": "Rank", "button": false, "control": "dropdown", "enabled": false, "available": true, "value": 5.0, "min": 0, "max": 5, "step": 1, "choices": [ { "name": "Captain", "value": 9 } ] },
+      { "type": "section", "key": "c2", "text": "Items", "folded": true },
+      { "type": "feature", "id": "hidden", "text": "Hidden row", "button": true, "control": "none", "available": true },
+      { "type": "subtab", "key": "s2", "text": "World" },
+      { "type": "feature", "id": "give", "text": "Give item", "button": true, "control": "none", "enabled": false, "available": true, "inputs": [
+        { "name": "Count", "kind": "number", "value": 3 },
+        { "name": "Rare", "kind": "bool", "value": false },
+        { "name": "Name", "kind": "string", "value": "Sword" },
+        { "name": "Kind", "kind": "enum", "value": 1, "choices": [ { "name": "Iron", "value": 1 }, { "name": "Gold bar", "value": 2 } ] } ] },
+      { "type": "feature", "id": "locked", "text": "Fly", "button": false, "control": "slider", "enabled": false, "available": false, "reason": "Not available: load into the world first.", "value": 0, "min": 0, "max": 1, "step": 1 },
+      { "type": "separator" },
+      { "type": "text", "text": "Plain note" },
+      { "type": "reset", "text": "Reset to defaults" }
+    ] },
+    { "name": "Other", "items": [ { "type": "text", "text": "Second tab" } ] }
+  ]
+}

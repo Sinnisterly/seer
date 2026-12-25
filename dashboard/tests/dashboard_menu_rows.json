@@ -1,0 +1,27 @@
+{
+  "title": "Every control", "hotkey": "Insert", "accent": "#FE0F24", "width": 380,
+  "tabs": [{ "name": "All", "items": [
+    { "type": "header", "text": "A heading" },
+    { "type": "text", "text": "A line of text" },
+    { "type": "separator" },
+    { "type": "feature", "id": "slide", "text": "Speed", "tip": "How fast you move", "help": "Higher is faster", "enabled": true, "available": true, "reason": "", "hasValue": true, "value": 2.5, "min": 1, "max": 5, "step": 0.5, "hotkey": "F5", "button": false, "control": "slider", "choices": [], "inputs": [] },
+    { "type": "subtab", "key": "p1", "text": "Page one" },
+    { "type": "section", "key": "s1", "text": "Open section", "folded": false },
+    { "type": "feature", "id": "steps", "text": "Stamina", "available": true, "hasValue": true, "value": 3, "min": 0, "max": 10, "step": 1, "button": false, "control": "stepper", "choices": [], "inputs": [] },
+    { "type": "feature", "id": "num", "text": "Coins", "available": true, "hasValue": true, "value": "9007199254740993", "min": 0, "max": 1e19, "step": 1, "button": true, "control": "number", "choices": [], "inputs": [] },
+    { "type": "feature", "id": "drop", "text": "Difficulty", "available": true, "hasValue": true, "value": 7, "min": 0, "max": 10, "step": 1, "button": false, "control": "dropdown", "choices": [{ "name": "Easy", "value": 0 }, { "name": "Hard", "value": 2 }], "inputs": [] },
+    { "type": "feature", "id": "give", "text": "Give item", "available": true, "button": true, "control": "none", "choices": [], "inputs": [
+      { "name": "amount", "kind": "number", "value": 5 },
+      { "name": "quiet", "kind": "bool", "value": true },
+      { "name": "item", "kind": "string", "value": "sword" },
+      { "name": "rarity", "kind": "enum", "value": 1, "choices": [{ "name": "Common", "value": 0 }, { "name": "Rare", "value": 1 }] }
+    ] },
+    { "type": "feature", "id": "styled", "text": "Button style", "style": "button", "available": true, "button": true, "control": "none", "choices": [], "inputs": [] },
+    { "type": "feature", "id": "gone", "text": "Hide HUD", "available": false, "reason": "Not available: load into the world first.", "button": false, "control": "none" },
+    { "type": "reset", "text": "Reset to defaults" },
+    { "type": "section", "key": "s2", "text": "Folded section", "folded": true },
+    { "type": "text", "text": "Hidden until opened" },
+    { "type": "subtab", "key": "p2", "text": "Page two" },
+    { "type": "text", "text": "Only on page two" }
+  ] }]
+}

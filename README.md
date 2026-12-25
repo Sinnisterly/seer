@@ -5,7 +5,7 @@ A modding SDK that builds into one proxy DLL (`version.dll` by default). The uni
 - **Export forwarding.** The game still gets the real `version.dll` functions. Unknown exes only forward and do nothing else.
 - **Self-healing offsets.** Targets are found by several anchors (signatures, string refs, RTTI). When an update moves something, the runtime finds it again, re-binds it live, and writes a dated dump you can review and save.
 - **Seer, a local web dashboard.** Finds the game's engine, version and graphics API by itself. Discover lists likely cheats by name, Find a value scans memory for a number you can see, and the Explorer browses and searches the whole game. Save what works as features.
-- **An in-game menu builder.** Lay out your features, preview them, and send the menu to the game. Seer uses ImGui on DirectX 9, 11 and 12, Vulkan and OpenGL, Unity IMGUI in Mono games, and Godot UI in Godot C# games.
+- **An in-game menu builder.** Lay out your features, preview them, and send the menu to the game. Seer uses ImGui on DirectX 9, 11 and 12, Vulkan and OpenGL, Unity IMGUI in Mono games, and Godot UI in Godot C# games. In other games the menu opens in a window on top.
 - **Dumpers.** Unity Mono, IL2CPP (runtime declarations and validated metadata when available, plus `script.json` for IDA and Ghidra), .NET and Godot C#, Unreal (Dumper-7 style SDK headers), Godot, and a native scan for any game: modules, exports, RTTI classes, strings and an offsets scaffold. Written to a `dump` folder next to the DLL.
 - **In-game status text.** The top left of the game shows the dashboard key and whether it is ready. Ctrl+F7 hides it.
 - **User-made features.** Freeze, set, scale, clamp, byte patch or call. Saved in `mod_features.json` with hotkeys. They show up in your in-game menu's "Self-found" tab.
@@ -100,7 +100,7 @@ Any of these can be deleted or hand-edited. A missing file means defaults. A bro
 - A 64-bit DLL does not load in a 32-bit game, or the other way around. The game then fails to start with error 0xc000007b. Use the other DLL.
 - IL2CPP: obfuscated names stay obfuscated. If a game hides the `il2cpp_` functions, the Explorer stays off.
 - GDScript games on Godot older than 4.1: Seer only reads values at offsets you enter, after you find the SceneTree address by hand.
-- Vulkan: if Seer cannot draw inside the game, the fallback Windows overlay needs windowed or borderless mode.
+- When Seer cannot draw inside a game, its menu opens in a window on top, which needs windowed or borderless mode.
 
 ### Engine status
 
@@ -125,7 +125,6 @@ This table lists only the tests recorded in this repository.
 - [Offsets format](docs/offsets-format.md): `mod_offsets.json` and how repair works
 - [Use it in your menu](docs/use-in-your-menu.md): the SDK as a dependency, `loathe_add_mod()`
 - [Menu integration](docs/menu-integration.md): the Self-found tab for ImGui, other native menus and Unity C#
-- [Beginner review](docs/beginner-review.md): pain points from a first-time user and what changed
 - [Security](docs/security.md): what the dashboard server allows
 - [CHANGELOG](CHANGELOG.md), [CONTRIBUTING](CONTRIBUTING.md)
 

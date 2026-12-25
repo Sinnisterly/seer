@@ -304,6 +304,7 @@ static void world()
     U kind = prop(weapon, "EnumProperty", "Kind", b + 0x1C, 1);
     refers(kind, 0), at<U>(kind, F.own + 8) = weapon_enum;
     at<U>(prop(weapon, "ByteProperty", "Slot", b + 0x1D, 1), F.own) = 0;
+    at<U>(prop(weapon, "ByteProperty", "Mode", b + 0x1E, 1), F.own) = weapon_enum;
 
     U pawn = make_class("Pawn", "Actor", g_engine);
     prop(pawn, "FloatProperty", "Health", b + 0x40, 4);

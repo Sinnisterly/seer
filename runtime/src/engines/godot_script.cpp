@@ -2,6 +2,7 @@
 // scene tree, script and engine properties, methods, features and dumps, with no
 // offsets to look up. Older games fall back to the memory reader in godot.cpp.
 #include "engines/common.hpp"
+#include "godot_hint.hpp"
 #include "engines/factories.hpp"
 #include "engines/godot_api.hpp"
 #include "loathe/files.hpp"
@@ -26,16 +27,17 @@ using godot::Var;
 // PropertyUsageFlags
 constexpr int64_t kGroups = 64 | 128 | 256, kCategory = 128, kScriptVar = 4096, kReadOnly = 1 << 28;
 
-struct Prop { std::string name, cls; int type = 0; int64_t usage = 0; };
+struct Prop { std::string name, cls; int type = 0; int64_t usage = 0, hint = 0; std::string hint_string; };
 
 std::vector<Prop> props_from(const Var& list)
 {
     std::vector<Prop> out;
     const Var name = Var::of(std::string("name")), type = Var::of(std::string("type")), usage = Var::of(std::string("usage")), cls = Var::of(std::string("class_name"));
+    const Var hint = Var::of(std::string("hint")), hint_string = Var::of(std::string("hint_string"));
     int64_t n = list.call("size").i64();
     for (int64_t i = 0; i < n; i++) {
         Var d = list.at(i);
-        out.push_back({ d.key(name).str(), d.key(cls).str(), (int)d.key(type).i64(), d.key(usage).i64() });
+        out.push_back({ d.key(name).str(), d.key(cls).str(), (int)d.key(type).i64(), d.key(usage).i64(), d.key(hint).i64(), d.key(hint_string).str() });
     }
     return out;
 }
@@ -693,6 +695,9 @@ private:
             if (p.usage & kCategory) { engine.push_back({ p.name, json::array() }); continue; }
             if (p.usage & kGroups) continue;
             json r = value_row(p.name, clean(p.name), step(v, p.name), p.type, p.cls, !(p.usage & kReadOnly), base, path, ref);
+            // PROPERTY_HINT_ENUM: the names of an exported enum. PROPERTY_HINT_FLAGS is a different hint.
+            if (p.type == godot::Int && p.hint == 2)
+                for (auto& [n, value] : enum_hint(p.hint_string)) r["choices"].push_back({ { "name", n }, { "value", value } });
             if (p.usage & kScriptVar) mine.push_back(r);
             else {
                 if (engine.empty()) engine.push_back({ cls, json::array() });

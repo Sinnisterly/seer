@@ -221,7 +221,11 @@ public:
         info.push_back(member("index", "int32", val_at<int32_t>(o + m_l.index, -1)));
         json props = json::array();
         for (auto& p : props_of(c)) {
-            json r = member(p.name, p.type, read_prop(o, p), "field", editable(p));
+            json r = member(p.name, p.type, read_prop(o, p), "field", settable(p));
+            // Unreal does not say here which enums are bit masks, so those are listed too.
+            if (const auto e = p.size == 1 && p.dim == 1 ? enum_of(p) : 0) {
+                if (auto c = enum_choices(e); !c.empty() && c.size() <= 64) r["choices"] = std::move(c);
+            }
             r["offset"] = util::hex(p.offset);
             r["address"] = util::hex(o + p.offset);
             props.push_back(r);
@@ -916,6 +920,26 @@ public:
         return result;
     }
 
+    // The UEnum behind an enum or byte property, or 0.
+    uintptr_t enum_of(const Prop& p)
+    {
+        if (p.type != "EnumProperty" && p.type != "ByteProperty") return 0;
+        // EnumProperty keeps its UEnum after the underlying property, ByteProperty in that place.
+        const auto e = ptr_at(p.addr + m_l.obj_class + (p.type == "EnumProperty" ? P : 0));
+        return e && registered_object(e) && name_of(class_of(e)).ends_with("Enum") ? e : 0;
+    }
+
+    json enum_choices(uintptr_t e)
+    {
+        json choices = json::array();
+        for (auto& [full, value] : enum_values(e)) {
+            const auto at = full.rfind("::");
+            const auto name = at == std::string::npos ? full : full.substr(at + 2);
+            if (!name.ends_with("MAX")) choices.push_back({ { "name", name }, { "value", value } });
+        }
+        return choices;
+    }
+
     // How the dashboard asks for one parameter, or null when Seer cannot supply it.
     json input_of(const Prop& p)
     {
@@ -927,15 +951,9 @@ public:
         else if (!t.empty() && t != "ptr" && p.type != "WeakObjectProperty") {
             out["kind"] = "number";
             if (p.type != "EnumProperty" && p.type != "ByteProperty") return out;
-            // EnumProperty keeps its UEnum after the underlying property, ByteProperty in that place.
-            const auto e = ptr_at(p.addr + m_l.obj_class + (p.type == "EnumProperty" ? P : 0));
-            if (!e || !registered_object(e) || !name_of(class_of(e)).ends_with("Enum")) return out;
-            json choices = json::array();
-            for (auto& [full, value] : enum_values(e)) {
-                const auto at = full.rfind("::");
-                const auto name = at == std::string::npos ? full : full.substr(at + 2);
-                if (!name.ends_with("MAX")) choices.push_back({ { "name", name }, { "value", value } });
-            }
+            const auto e = enum_of(p);
+            if (!e) return out;
+            json choices = enum_choices(e);
             if (!choices.empty()) out["kind"] = "enum", out["choices"] = choices, out["type"] = name_of(e);
         } else return nullptr;
         return out;
@@ -1769,6 +1787,15 @@ private:
 
     bool editable(const Prop& p) const { return validated_properties && valid_scalar(p); }
 
+    // The Explorer and saved features also set a one-byte enum. Discover's list leaves them out.
+    bool settable(const Prop& p) const
+    {
+        if (p.type != "EnumProperty") return editable(p);
+        Prop byte = p;
+        byte.type = "ByteProperty";
+        return editable(byte);
+    }
+
     bool valid_scalar(const Prop& p) const
     {
         if (!in_bounds(p) || p.offset < m_l.outer + static_cast<int64_t>(P)) return false;
@@ -1804,7 +1831,7 @@ private:
 
     bool write_prop(uintptr_t o, const Prop& p, const json& v)
     {
-        if (!o || !editable(p)) return false;
+        if (!o || !settable(p)) return false;
         if (p.type == "BoolProperty") {
             if (!v.is_boolean() && v != 0 && v != 1) return false;
         } else {

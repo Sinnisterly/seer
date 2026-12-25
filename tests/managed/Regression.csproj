@@ -6,7 +6,8 @@
     <StartupObject>Regression</StartupObject>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../managed/LoatheBridge/*.cs" Exclude="../../managed/LoatheBridge/Overlay.cs" />
+    <Compile Include="../../managed/LoatheBridge/*.cs" />
     <Compile Include="../dotnet/DotnetGame/Game.cs" />
+    <None Include="menu_rows_fixture.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

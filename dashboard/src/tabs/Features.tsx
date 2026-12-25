@@ -6,7 +6,8 @@ import { useEvent, useRequest, useStore } from "../lib/store";
 import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { Empty, HotkeyInput, IconBtn, Slider, Switch } from "../ui/controls";
-import { CustomTargetDialog, FeatureDialog } from "./dialogs";
+import { ChoicesEditor, choiceRows, CustomTargetDialog, FeatureDialog, type ChoiceRow } from "./dialogs";
+import { parseChoices } from "../lib/menu";
 import type { Picked } from "../lib/refs";
 import { showValue, stepValue, typedValue } from "../lib/num";
 import { rangePatch, rangeText } from "../lib/range";
@@ -109,9 +110,11 @@ function EditDialog({ def, onClose }: { def: FeatureDef | null; onClose: () => v
   const [form, setForm] = useState<FeatureDef | null>(def);
   // Held as text while typing: converting on every key turns "0." into 0 and "-" into NaN.
   const [range, setRange] = useState({ min: "", max: "", step: "" });
+  const [choices, setChoices] = useState<ChoiceRow[]>([]);
   useEffect(() => {
     setForm(def);
     setRange(rangeText(def));
+    setChoices(choiceRows(def?.choices));
   }, [def]);
   if (!form) return null;
   const set = (patch: Partial<FeatureDef>) => setForm({ ...form, ...patch });
@@ -129,6 +132,7 @@ function EditDialog({ def, onClose }: { def: FeatureDef | null; onClose: () => v
               const { id, target, ...patch } = form;
               void target;
               if (hasValue) Object.assign(patch, rangePatch(def!, range));
+              if (JSON.stringify(choices) !== JSON.stringify(choiceRows(def?.choices))) patch.choices = parseChoices(choices);
               // Only what changed: a large value arrives as text and must not be saved back that way.
               const changed = Object.fromEntries(Object.entries(patch).filter(([k, v]) => v !== def?.[k as keyof FeatureDef]));
               await t.request("features.update", { id, patch: changed });
@@ -150,6 +154,18 @@ function EditDialog({ def, onClose }: { def: FeatureDef | null; onClose: () => v
             <label key={k} className="field"><span>{k[0].toUpperCase() + k.slice(1)}</span><input className="input mono" inputMode="decimal" value={range[k]} onChange={(e) => setRange({ ...range, [k]: e.target.value })} /></label>
           ))}
         </div>
+      )}
+      {hasValue && <ChoicesEditor rows={choices} onChange={setChoices} />}
+      {!!form.params?.length && (
+        <fieldset className="col" style={{ gap: 6, minWidth: 0 }}>
+          <legend>Let the player change this</legend>
+          {form.params.map((p, i) => (
+            <label key={i} className="row">
+              <input type="checkbox" checked={p.ask} onChange={(e) => set({ params: form.params!.map((x, j) => (j === i ? { ...x, ask: e.target.checked } : x)) })} />
+              <span className="mono">{p.name}</span>
+            </label>
+          ))}
+        </fieldset>
       )}
       {form.kind === "patch" && <label className="field"><span>Bytes</span><input className="input mono" value={form.bytes ?? ""} onChange={(e) => set({ bytes: e.target.value })} /></label>}
       <div className="field"><span>Target</span><pre className="code">{JSON.stringify(form.target, null, 2)}</pre><small>To point it somewhere else, save a new feature from the Explorer.</small></div>

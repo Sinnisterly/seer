@@ -23,7 +23,9 @@ bool visible();
 void set_visible(bool on);
 // Your mod draws the menu itself, inside its own window. Stops the standalone window.
 void claim(const std::string& menu_name);
-// A click from any renderer: {op:"trigger"|"enabled"|"value"|"hotkey", id, on?, value?, hotkey?}
+// A click from any renderer: {op:"trigger"|"enabled"|"value"|"hotkey", id, on?, value?, hotkey?},
+// {op:"input", id, index, value} (index counts only the row's inputs), {op:"reset"}, or
+// {op:"typing", on}, sent again every 500 ms while a text field has focus.
 void act(const json& action);
 json status();
 // Who draws right now: "unity", "imgui", "in-tab" or "none".

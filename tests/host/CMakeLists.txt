@@ -9,7 +9,14 @@ endif()
 # RenderGame.exe: draws with DirectX 9, 11, 12 or OpenGL, to test the in-game overlay.
 add_executable(loathe_test_render render.cpp)
 set_target_properties(loathe_test_render PROPERTIES OUTPUT_NAME RenderGame RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/out)
-target_link_libraries(loathe_test_render PRIVATE version d3d9 d3d11 d3d12 dxgi opengl32 gdi32)
+target_link_libraries(loathe_test_render PRIVATE version d3d9 d3d10 d3d11 d3d12 dxgi opengl32 gdi32)
+if(MSVC)
+  # So that its gdi mode is a game with no graphics DLL at all.
+  target_link_libraries(loathe_test_render PRIVATE delayimp)
+  foreach(dll d3d9 d3d10 d3d11 d3d12 dxgi opengl32)
+    target_link_options(loathe_test_render PRIVATE /DELAYLOAD:${dll}.dll)
+  endforeach()
+endif()
 # VulkanGame.exe: the same for Vulkan.
 add_executable(loathe_test_render_vk render_vk.cpp)
 set_target_properties(loathe_test_render_vk PROPERTIES OUTPUT_NAME VulkanGame RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/out)
@@ -95,6 +102,9 @@ if(WIN32 AND NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD AND LOATHE_ANY_G
       add_test(NAME seer.render_thread COMMAND "${SEER_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/render.mjs"
         "$<TARGET_FILE:loathe_test_fake_unity>" "$<TARGET_FILE:loathe_test_fake_ga>" "$<TARGET_FILE:seer>")
       set_tests_properties(seer.render_thread PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+      add_test(NAME seer.fallback COMMAND "${SEER_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/fallback.mjs"
+        "$<TARGET_FILE:loathe_test_render>" "$<TARGET_FILE:seer>" "$<TARGET_FILE:loathe_test_render_vk>")
+      set_tests_properties(seer.fallback PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE)
       add_test(NAME seer.il2cpp_discover COMMAND "${SEER_NODE}" "${PROJECT_SOURCE_DIR}/tests/il2cpp/discover.mjs"
         "$<TARGET_FILE:loathe_test_fake_unity>" "$<TARGET_FILE:loathe_test_fake_ga>" "$<TARGET_FILE:seer>"
         "$<TARGET_FILE:loathe_test_fake_ga_no_from_type>" "$<TARGET_FILE:loathe_test_fake_ga_no_from_name>")
@@ -135,6 +145,16 @@ if(MSVC AND NOT CMAKE_CROSSCOMPILING)
   add_executable(seer_save_retry_test save_retry.cpp)
   target_link_libraries(seer_save_retry_test PRIVATE loathe_runtime)
   add_test(NAME seer.save_retry COMMAND seer_save_retry_test)
+endif()
+
+if(MSVC AND NOT CMAKE_CROSSCOMPILING)
+  add_executable(seer_menu_test menu.cpp)
+  target_link_libraries(seer_menu_test PRIVATE loathe_runtime)
+  target_include_directories(seer_menu_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
+  add_test(NAME seer.menu COMMAND seer_menu_test ${CMAKE_CURRENT_SOURCE_DIR}/menu_rows.json)
+  add_test(NAME seer.menu_player COMMAND seer_menu_test - player)
+  # Both write next to the program.
+  set_tests_properties(seer.menu seer.menu_player PROPERTIES RESOURCE_LOCK seer_menu)
 endif()
 
 if(MSVC AND NOT CMAKE_CROSSCOMPILING)
@@ -219,12 +239,26 @@ target_include_directories(seer_tab_label_test PRIVATE ${PROJECT_SOURCE_DIR}/run
 target_compile_features(seer_tab_label_test PRIVATE cxx_std_20)
 add_test(NAME seer.tab_label COMMAND seer_tab_label_test)
 
+# The ImGui rows, drawn and clicked without a game.
+add_executable(seer_menu_rows_test menu_rows.cpp)
+target_include_directories(seer_menu_rows_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/overlay ${PROJECT_SOURCE_DIR}/runtime/include)
+target_link_libraries(seer_menu_rows_test PRIVATE loathe_imgui nlohmann_json::nlohmann_json)
+target_compile_features(seer_menu_rows_test PRIVATE cxx_std_20)
+if(MSVC)
+  target_compile_options(seer_menu_rows_test PRIVATE /utf-8)
+endif()
+add_test(NAME seer.menu_rows COMMAND seer_menu_rows_test "${CMAKE_CURRENT_SOURCE_DIR}/menu_rows.json")
+
 # Game records: what Seer remembers about a game between launches.
 if(MSVC AND NOT CMAKE_CROSSCOMPILING)
   add_executable(seer_history_test history.cpp)
   target_link_libraries(seer_history_test PRIVATE loathe_runtime)
   target_include_directories(seer_history_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
   add_test(NAME seer.history COMMAND seer_history_test)
+  add_executable(seer_menu_managed_test menu_managed.cpp)
+  target_link_libraries(seer_menu_managed_test PRIVATE loathe_runtime)
+  target_include_directories(seer_menu_managed_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
+  add_test(NAME seer.menu_managed COMMAND seer_menu_managed_test)
 endif()
 
 # No test may write game records to the real %AppData%\Seer. Keep this last.

@@ -5,6 +5,7 @@
 // means that failed. The overlay is drawing again when seer.log says so a second time.
 #define WIDL_EXPLICIT_AGGREGATE_RETURNS
 #include <windows.h>
+#include <d3d10_1.h>
 #include <d3d11.h>
 #include <d3d12.h>
 #include <d3d9.h>
@@ -116,10 +117,44 @@ struct Dx12
     }
 };
 
+// One DirectX 10 frame. True when something was drawn over the clear colour in the top left.
+static bool frame10(ID3D10Device* dev, IDXGISwapChain* sc, const float (&colour)[4])
+{
+    ID3D10Texture2D *back = nullptr, *copy = nullptr;
+    ID3D10RenderTargetView* rtv = nullptr;
+    if (FAILED(sc->GetBuffer(0, __uuidof(ID3D10Texture2D), reinterpret_cast<void**>(&back)))) return false;
+    dev->CreateRenderTargetView(back, nullptr, &rtv);
+    dev->ClearRenderTargetView(rtv, colour);
+    sc->Present(1, 0);
+    D3D10_TEXTURE2D_DESC d{};
+    back->GetDesc(&d);
+    d.Usage = D3D10_USAGE_STAGING;
+    d.BindFlags = d.MiscFlags = 0;
+    d.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
+    bool drew = false;
+    D3D10_MAPPED_TEXTURE2D m{};
+    if (SUCCEEDED(dev->CreateTexture2D(&d, nullptr, &copy))) {
+        dev->CopyResource(copy, back);
+        if (SUCCEEDED(copy->Map(0, D3D10_MAP_READ, 0, &m))) {
+            // The status text's box starts at 10,10. The far corner keeps the clear colour.
+            auto at = [&](UINT x, UINT y) { return *reinterpret_cast<const UINT*>(static_cast<const char*>(m.pData) + y * m.RowPitch + x * 4); };
+            drew = at(14, 14) != at(d.Width - 4, d.Height - 4);
+            copy->Unmap(0);
+        }
+        copy->Release();
+    }
+    rtv->Release();
+    back->Release();
+    return drew;
+}
+
 int main(int argc, char** argv)
 {
     const char* mode = argc > 1 ? argv[1] : "dx11";
     bool gl = strcmp(mode, "gl") == 0, dx9 = strcmp(mode, "dx9") == 0, dx12 = strcmp(mode, "dx12") == 0;
+    bool dx10 = strcmp(mode, "dx10") == 0;
+    // gdi never touches a graphics DLL. late does the same, then starts DirectX 11 after 20 seconds.
+    bool late = strcmp(mode, "late") == 0, gdi = late || strcmp(mode, "gdi") == 0;
     int seconds = argc > 2 ? atoi(argv[2]) : 20;
     bool recreate = argc > 3 && strcmp(argv[3], "recreate") == 0;
     DWORD h = 0;
@@ -139,8 +174,28 @@ int main(int argc, char** argv)
     HDC dc = GetDC(wnd);
     IDirect3DDevice9* d9 = nullptr;
     Dx12 d12;
+    ID3D10Device* dev10 = nullptr;
+    bool drew = false;
     if (recreate) Sleep(1500);  // let the overlay watch DXGI before the first swap chain
 
+    auto start11 = [&] {
+        DXGI_SWAP_CHAIN_DESC d{};
+        d.BufferCount = 1;
+        d.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        d.OutputWindow = wnd;
+        d.SampleDesc.Count = 1;
+        d.Windowed = TRUE;
+        if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d, &sc, &dev, nullptr, &ctx))) {
+            printf("no d3d11\n");
+            return 1;
+        }
+        ID3D11Texture2D* back = nullptr;
+        sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back);
+        dev->CreateRenderTargetView(back, nullptr, &rtv);
+        back->Release();
+        return 0;
+    };
     // A flip model chain, which Windows refuses while the old one on the window is still held.
     auto recreate11 = [&] {
         IDXGIFactory2* f = nullptr;
@@ -187,22 +242,21 @@ int main(int argc, char** argv)
         PIXELFORMATDESCRIPTOR pfd{ sizeof(pfd), 1, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER, PFD_TYPE_RGBA, 32 };
         SetPixelFormat(dc, ChoosePixelFormat(dc, &pfd), &pfd);
         wglMakeCurrent(dc, wglCreateContext(dc));
-    } else {
+    } else if (dx10) {
         DXGI_SWAP_CHAIN_DESC d{};
         d.BufferCount = 1;
         d.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
         d.OutputWindow = wnd;
         d.SampleDesc.Count = 1;
+        d.SwapEffect = DXGI_SWAP_EFFECT_SEQUENTIAL;  // the back buffer can still be read after Present
         d.Windowed = TRUE;
-        if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d, &sc, &dev, nullptr, &ctx))) {
-            printf("no d3d11\n");
+        if (FAILED(D3D10CreateDeviceAndSwapChain(nullptr, D3D10_DRIVER_TYPE_HARDWARE, nullptr, 0, D3D10_SDK_VERSION, &d, &sc, &dev10))) {
+            printf("no d3d10\n");
             return 1;
         }
-        ID3D11Texture2D* back = nullptr;
-        sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back);
-        dev->CreateRenderTargetView(back, nullptr, &rtv);
-        back->Release();
+    } else if (!gdi) {
+        if (int failed = start11()) return failed;
         if (recreate && !recreate11()) return 2;  // start on a flip model chain
     }
     using GlClear = void(WINAPI*)(unsigned);
@@ -213,7 +267,13 @@ int main(int argc, char** argv)
     ULONGLONG end = GetTickCount64() + seconds * 1000ull;
     ULONGLONG change = recreate ? GetTickCount64() + seconds * 500ull : ~0ull;
     MSG msg;
+    ULONGLONG wake = late ? GetTickCount64() + 20000 : ~0ull;
     while (GetTickCount64() < end) {
+        if (GetTickCount64() >= wake) {
+            wake = ~0ull;
+            if (int failed = start11()) return failed;
+            gdi = false;
+        }
         if (GetTickCount64() >= change) {
             change = ~0ull;
             if (dx12) {
@@ -227,7 +287,11 @@ int main(int argc, char** argv)
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        if (dx9) {
+        if (gdi) {
+            RECT area{};
+            GetClientRect(wnd, &area);
+            FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DKGRAY_BRUSH)));
+        } else if (dx9) {
             d9->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_XRGB(31, 51, 82), 1.0f, 0);
             d9->BeginScene();
             d9->EndScene();
@@ -240,11 +304,20 @@ int main(int argc, char** argv)
             SwapBuffers(dc);
         } else {
             float c[4] = { 0.12f, 0.2f, 0.32f, 1 };
-            ctx->OMSetRenderTargets(1, &rtv, nullptr);
-            ctx->ClearRenderTargetView(rtv, c);
-            sc->Present(1, 0);
+            if (ctx) {  // dx10 has none: it clears its own way, and looks for Seer's status text
+                ctx->OMSetRenderTargets(1, &rtv, nullptr);
+                ctx->ClearRenderTargetView(rtv, c);
+                sc->Present(1, 0);
+            } else {
+                drew |= frame10(dev10, sc, c);
+            }
         }
         Sleep(16);
     }
+    // For the fallback test: is Seer's menu window there, over this game?
+    HWND menu = nullptr;
+    while ((menu = FindWindowExW(nullptr, menu, L"SeerMenuWindow", nullptr)) && GetWindow(menu, GW_OWNER) != wnd) {}
+    printf("menu window %d\n", menu ? 1 : 0);
+    if (dx10) printf("drew %d\n", drew ? 1 : 0);
     return 0;
 }

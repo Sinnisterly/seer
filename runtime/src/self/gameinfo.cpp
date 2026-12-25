@@ -12,6 +12,7 @@
 #include "loathe/util.hpp"
 
 #include <windows.h>
+#include <atomic>
 
 #include <format>
 #include <mutex>
@@ -157,6 +158,11 @@ std::string detect_engine()
     return e;
 }
 
+namespace {
+std::atomic<bool> g_own_d3d11{ false };
+}
+void own_d3d11() { g_own_d3d11 = true; }
+
 std::string graphics()
 {
     std::lock_guard lock(g_mutex);
@@ -165,7 +171,7 @@ std::string graphics()
     // since D3D12 and Vulkan games often also load d3d11 or opengl32 for other reasons.
     if (GetModuleHandleW(L"d3d12.dll")) return "dx12";
     if (GetModuleHandleW(L"vulkan-1.dll")) return "vulkan";
-    if (GetModuleHandleW(L"d3d11.dll")) return "dx11";
+    if (!g_own_d3d11 && GetModuleHandleW(L"d3d11.dll")) return "dx11";
     if (GetModuleHandleW(L"d3d9.dll")) return "dx9";
     if (GetModuleHandleW(L"opengl32.dll")) return "opengl";
     return "";

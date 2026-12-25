@@ -28,7 +28,6 @@
 #include <optional>
 #include <regex>
 #include <thread>
-#include "desktop_menu.hpp"
 
 namespace loathe {
 
@@ -48,6 +47,7 @@ std::string g_renderer = "none";     // what is drawing right now
 std::string g_reason;                // why nothing (or something limited) is drawing
 std::string g_state = "starting", g_state_why;
 std::atomic<bool> g_overlay_installed{false};
+std::string g_managed_failed;  // why the Unity or Godot menu gave up. It is not tried again
 const char* kFile = "mod_menu.json";
 
 json default_layout()
@@ -117,14 +117,24 @@ json clean(const json& in, std::vector<std::string>* problems)
                 if (!it.is_object()) { bad(at + "skipped, not an object"); continue; }
                 if (tab["items"].size() >= 200) { bad(at + "and the rest skipped, a tab holds 200 items"); break; }
                 const std::string type = str(it, "type", at).value_or("");
-                if (type != "feature" && type != "text" && type != "header" && type != "separator" && type != "all-features") {
+                if (type != "feature" && type != "text" && type != "header" && type != "separator" && type != "all-features" &&
+                    type != "section" && type != "subtab" && type != "reset") {
                     bad(at + "skipped, unknown type");
                     continue;
                 }
                 json item = { { "type", type } };
                 if (auto v = str(it, "id", at)) item["id"] = *v;
                 if (auto v = str(it, "text", at)) item["text"] = util::cut(*v, 200);
-                if (auto v = str(it, "style", at)) item["style"] = *v;
+                if (auto v = str(it, "style", at)) {
+                    static const char* kStyles[] = { "", "button", "toggle-only", "stepper", "number", "dropdown" };
+                    if (std::find(std::begin(kStyles), std::end(kStyles), *v) != std::end(kStyles)) item["style"] = *v;
+                    else bad(at + "style " + *v + " is not known");
+                }
+                if (auto v = str(it, "help", at)) item["help"] = util::cut(*v, 200);
+                if (type == "section" && it.contains("folded")) {
+                    if (it["folded"].is_boolean()) item["folded"] = it["folded"];
+                    else bad(at + "folded is not true or false");
+                }
                 tab["items"].push_back(item);
             }
         }
@@ -160,11 +170,19 @@ void load()
 
 json feature_item(const features::View& v, const json& item)
 {
-    std::string text = item.value("text", "");
-    return { { "type", "feature" }, { "id", v.id }, { "text", text.empty() ? v.name : text }, { "style", item.value("style", "") },
-             { "tip", v.description }, { "enabled", v.enabled }, { "available", v.available }, { "reason", v.reason },
+    const std::string text = item.value("text", ""), style = item.value("style", "");
+    std::string control = !v.has_value || style == "toggle-only" ? "none" : style == "stepper" || style == "number" || style == "dropdown" ? style : v.choices.empty() ? "slider" : "dropdown";
+    if (control == "dropdown" && v.choices.empty()) control = "number";
+    std::string reason = v.reason;
+    if (!v.available) {
+        reason = reason.empty() ? "Not available." : "Not available: " + reason;
+        if (std::string(".!?").find(reason.back()) == std::string::npos) reason += '.';
+    }
+    return { { "type", "feature" }, { "id", v.id }, { "text", text.empty() ? v.name : text }, { "style", style },
+             { "tip", v.description }, { "help", item.value("help", "") }, { "enabled", v.enabled }, { "available", v.available }, { "reason", reason },
              { "hasValue", v.has_value }, { "value", v.value }, { "min", v.min }, { "max", v.max }, { "step", v.step },
-             { "hotkey", v.hotkey }, { "isAction", v.is_action }, { "group", v.group } };
+             { "hotkey", v.hotkey }, { "isAction", v.is_action }, { "group", v.group },
+             { "button", v.is_action || style == "button" }, { "control", control }, { "choices", v.choices }, { "inputs", v.inputs } };
 }
 
 json resolve(const json& layout)
@@ -174,17 +192,22 @@ json resolve(const json& layout)
                  { "accent", layout.value("accent", "") }, { "width", layout.value("width", 380) }, { "tabs", json::array() } };
     if (auto c = detail::credit(); !c.empty()) out["credit"] = c;
     if (out["accent"].get<std::string>().empty()) out["accent"] = settings::get().accent;
-    for (auto& t : layout["tabs"]) {
+    for (size_t t_at = 0; t_at < layout["tabs"].size(); t_at++) {
+        const json& t = layout["tabs"][t_at];
         json tab = { { "name", t["name"] }, { "items", json::array() } };
-        for (auto& it : t["items"]) {
+        for (size_t at = 0; at < t["items"].size(); at++) {
+            const json& it = t["items"][at];
             std::string type = it["type"];
+            // Where the row is in the layout, so renderers can remember what is open.
+            const std::string key = std::format("{}/{}", t_at, at);
             if (type == "all-features") {
                 // Ungrouped first, so nothing sits under another group's heading, then each group once.
                 std::vector<std::string> groups{ "" };
                 for (auto& v : list)
                     if (std::find(groups.begin(), groups.end(), v.group) == groups.end()) groups.push_back(v.group);
                 for (auto& group : groups) {
-                    if (!group.empty()) tab["items"].push_back({ { "type", "header" }, { "text", group } });
+                    if (!group.empty())
+                        tab["items"].push_back({ { "type", "section" }, { "key", key + "/" + group }, { "text", group }, { "folded", false } });
                     for (auto& v : list)
                         if (v.group == group) tab["items"].push_back(feature_item(v, json::object()));
                 }
@@ -194,9 +217,19 @@ json resolve(const json& layout)
                 std::string id = it.value("id", "");
                 auto f = std::find_if(list.begin(), list.end(), [&](auto& v) { return v.id == id; });
                 if (f != list.end()) tab["items"].push_back(feature_item(*f, it));
-                else
-                    tab["items"].push_back({ { "type", "feature" }, { "id", id }, { "text", it.value("text", id) }, { "available", false },
-                                             { "reason", "this feature was deleted" } });
+                else {
+                    features::View gone;
+                    gone.id = gone.name = id;
+                    gone.available = false;
+                    gone.reason = "this feature was deleted";
+                    tab["items"].push_back(feature_item(gone, it));
+                }
+            } else if (type == "section") {
+                tab["items"].push_back({ { "type", type }, { "key", key }, { "text", it.value("text", "Section") }, { "folded", it.value("folded", false) } });
+            } else if (type == "subtab") {
+                tab["items"].push_back({ { "type", type }, { "key", key }, { "text", it.value("text", "Page") } });
+            } else if (type == "reset") {
+                tab["items"].push_back({ { "type", type }, { "text", it.value("text", "Reset") } });
             } else {
                 tab["items"].push_back(it);
             }
@@ -245,50 +278,62 @@ void pick_renderer()
     std::string want = l.value("renderer", "auto");
     std::string api = graphics();
     std::string r = "none", why;
-    bool godot = godot_ui();
+    bool godot = godot_ui(), mono = is_unity_mono();
     bool hint_on = settings::get().hint;
     std::unique_lock lock(g_mutex);
+    bool managed = g_managed_failed.empty(), exclusive = g_exclusive;
     if (!g_claimed.empty()) {
         r = "in-tab";
         why = "drawn inside " + g_claimed;
     } else if (want == "off") {
         why = "turned off in the Menu Builder";
-    } else if (g_exclusive && api == "vulkan" && (godot || is_unity_mono())) {
+    } else if (managed && exclusive && api == "vulkan" && (godot || mono)) {
         r = godot ? "godot" : "unity";
         why = "Exclusive Vulkan fullscreen requires the in-game renderer";
-    } else if ((want == "auto" || want == "unity") && is_unity_mono()) {
+    } else if (managed && (want == "auto" || want == "unity") && mono) {
         r = "unity";
-    } else if (want == "unity") {
+    } else if (want == "unity" && !mono) {
         why = "Unity IMGUI needs a Unity Mono game";
-    } else if (want == "auto" && godot) {
+    } else if (managed && want == "auto" && godot) {
         r = "godot";
     } else if (!g_overlay) {
-        why = "this build has no in-game overlay (NO_OVERLAY)";
-    } else if (want == "desktop" || (api == "vulkan" && g_overlay->vulkan_failed())) {
+        why = managed ? "this build has no in-game overlay (NO_OVERLAY)" : g_managed_failed;
+    } else if (want == "desktop") {
         r = "desktop";
     } else {
         r = "imgui";
     }
     // The overlay hooks the game's drawing, so only install it when something will be shown.
     bool need = r == "imgui" && (l.value("enabled", false) || hint_on);
-    // install() is cheap once done and adds hooks for graphics DLLs the game loads later.
-    // Not under the lock: the hooks it adds run on the game's render thread and read the
-    // menu state, and making a probe device can wait on that thread.
+    // None of this runs under the lock: the hooks install() adds run on the game's render
+    // thread and read the menu state, and making a probe device can wait on that thread.
+    lock.unlock();
     if (need) {
-        std::string err;
-        lock.unlock();
+        // install() is cheap once done and adds hooks for graphics DLLs the game loads later.
+        std::string err, failed;
         bool ok = g_overlay->install(&err);
-        lock.lock();
-        if (ok) {
-            g_overlay_installed = true;
-        } else if (!g_overlay_installed) {
+        if (ok) g_overlay_installed = true;
+        if (g_overlay->state(&failed) == OverlayState::failed) {
+            r = "desktop";
+            why = failed;
+        } else if (!ok && !g_overlay_installed) {
             r = "none";
             why = err.empty() ? "the overlay could not hook this game's drawing" : err;
         }
     }
+    if (r == "desktop") {
+        const char* blocked = g_overlay->window_blocked();
+        if (!blocked && exclusive) blocked = kNeedsWindowed;
+        if (blocked) {
+            r = "none";
+            why = blocked;
+        }
+    }
+    lock.lock();
     if (r != g_renderer || why != g_reason) {
-        if (r == "none" && !why.empty()) log::info("Menu", "No in-game menu: {}.{}", why, detail::player() ? " Feature hotkeys still work." : " The browser pop-out still works.");
-        else if (r != "none") log::info("Menu", "In-game menu and status text drawn by {}", r == "desktop" ? "Windows desktop overlay" : r == "godot" ? "Godot UI" : r == "unity" ? "Unity IMGUI" : r == "imgui" ? "the ImGui overlay" : g_claimed);
+        if (r == "none" && !why.empty()) log::info("Menu", "No in-game menu: {}{}{}", why, why.ends_with('.') ? "" : ".", detail::player() ? " Feature hotkeys still work." : " The browser pop-out still works.");
+        else if (r != "none") log::info("Menu", "In-game menu and status text drawn by {}{}", r == "desktop" ? "Windows desktop overlay" : r == "godot" ? "Godot UI" : r == "unity" ? "Unity IMGUI" : r == "imgui" ? "the ImGui overlay" : g_claimed,
+                                        r == "desktop" && !why.empty() ? " (" + why + ")" : "");
         g_renderer = r;
         g_reason = why;
         g_rev++;
@@ -341,11 +386,9 @@ void report_driver(const json& res)
 
 void loop()
 {
-    DesktopMenu desktop;
     hotkey::Watch menu_key, hint_key;
     std::string last_sent;
     unsigned tick = 0;
-    bool bridge_failed = false;
     bool driver_checked = false;
     bool display_ready = false;
     while (g_run && !detail::shutting_down()) {
@@ -396,7 +439,7 @@ void loop()
             }
             // The bridge is fed every 250 ms, or every 50 ms while the menu is open or right after a key.
             // Owned windows must not join the game window during its initial mode switch.
-            desktop.tick(menu::renderer() == "desktop" && (display_ready || (!godot_ui() && !is_unity_mono())));
+            if (g_overlay) g_overlay->window(menu::renderer() == "desktop" && (display_ready || (!godot_ui() && !is_unity_mono())));
             bool feed = changed || g_visible || current % 5 == 0;
             if (!feed) {
                 Sleep(50);
@@ -421,39 +464,51 @@ void loop()
                 }
                 last_sent.clear();
             }
-            if (managed && bridge && bridge->ready() && !bridge_failed) {
-                json m = menu::resolved();
-                m["enabled"] = l.value("enabled", false);
-                m["visible"] = g_visible.load();
-                json msg = { { "op", "update" }, { "menu", m }, { "hint", menu::hint() } };
-                std::string body = msg.dump(-1, ' ', false, json::error_handler_t::replace);
-                if (body != last_sent) {
-                    json res = bridge->menu(msg);
-                    // Retry pending startup on the next update, even if the layout is unchanged.
-                    if (res.is_object() && res.value("waitingForFrame", false)) last_sent.clear();
-                    else last_sent = body;
-                    if (r == "godot") report_driver(res);
-                    if (res.is_object() && res.contains("error") && res["error"].is_string()) {
-                        std::lock_guard lock(g_mutex);
-                        g_renderer = "none";
-                        g_reason = r + " UI failed: " + res["error"].get<std::string>();
-                        bridge_failed = true;
-                        log::warn("Menu", "{}", g_reason);
-                    }
-                }
-                if (g_visible) {
-                    json res = bridge->menu({ { "op", "poll" } });
-                    if (res.is_object() && res.contains("actions"))
-                        for (auto& a : res["actions"]) menu::act(a);
-                }
-            }
+            if (managed && bridge && bridge->ready()) feed_managed(*bridge, r, l.value("enabled", false), current % 20 == 0, last_sent);
         } catch (const std::exception& e) {
             log::debug("Menu", "{}", e.what());
         } catch (...) {
         }
         Sleep(50);
     }
+    if (g_overlay && !detail::shutting_down()) g_overlay->window(false);
 }
+}
+
+void feed_managed(Engine& bridge, const std::string& r, bool enabled, bool poll_hint, std::string& last_sent)
+{
+    json m = menu::resolved();
+    m["enabled"] = enabled;
+    m["visible"] = g_visible.load();
+    json msg = { { "op", "update" }, { "menu", m }, { "hint", menu::hint() } };
+    std::string body = msg.dump(-1, ' ', false, json::error_handler_t::replace), failed;
+    auto check = [&](const json& res) {
+        if (res.is_object() && res.contains("error") && res["error"].is_string()) failed = res["error"].get<std::string>();
+    };
+    if (body != last_sent) {
+        json res = bridge.menu(msg);
+        // Retry pending startup on the next update, even if the layout is unchanged.
+        if (res.is_object() && res.value("waitingForFrame", false)) last_sent.clear();
+        else last_sent = body;
+        if (r == "godot") report_driver(res);
+        check(res);
+    }
+    // A menu that breaks later only says so when asked, and no update goes out while nothing changes.
+    if (failed.empty() && (g_visible || (poll_hint && msg["hint"].is_object() && msg["hint"].value("visible", false)))) {
+        json res = bridge.menu({ { "op", "poll" } });
+        if (res.is_object() && res.contains("actions"))
+            for (auto& a : res["actions"]) menu::act(a);
+        check(res);
+    }
+    if (failed.empty()) return;
+    {
+        std::lock_guard lock(g_mutex);
+        g_managed_failed = r + " UI failed: " + failed;
+        g_reason = g_managed_failed;
+        g_renderer = "none";
+        log::warn("Menu", "{}", g_managed_failed);
+    }
+    pick_renderer();
 }
 
 void register_overlay(const OverlayApi* api) { g_overlay = api; }
@@ -528,7 +583,19 @@ void do_act(const json& a)
     std::string op = a.value("op", ""), id = a.value("id", "");
     if (op == "trigger") features::trigger(id);
     else if (op == "enabled") features::set_enabled(id, a.value("on", false));
-    else if (op == "value" && a.contains("value") && a["value"].is_number()) features::set_value(id, a["value"].get<double>());
+    // The value keeps its JSON type, as from the dashboard, so 64-bit integers stay exact.
+    else if (op == "value" && a.contains("value")) detail::set_feature_value(id, a["value"]);
+    else if (op == "input" && a.contains("value") && a.value("index", json()).is_number_integer())
+        features::set_input(id, a["index"].get<int>(), a["value"]);
+    else if (op == "reset") {
+        // What the menu shows: the dashboard's other values are not the player's to undo.
+        std::vector<std::string> ids;
+        const json drawn = self::resolve(menu::layout());
+        for (auto& tab : drawn["tabs"])
+            for (auto& row : tab["items"])
+                if (row["type"] == "feature") ids.push_back(row["id"]);
+        features::reset(ids);
+    }
     else if (op == "hotkey") features::set_hotkey(id, a.value("hotkey", ""));
     else if (op == "close") set_visible(false);
 }
@@ -539,14 +606,18 @@ void do_act(const json& a)
 void act(const json& a)
 {
     if (!a.is_object()) return;
+    // At once, not queued behind a slow feature: a hotkey must not fire on the next key.
+    if (a.value("op", json()) == "typing") return hotkey::set_typing(a.value("on", json()) == true);
     static std::mutex m;
     static std::condition_variable cv;
     static std::deque<json>& q = *new std::deque<json>;
     static bool started = false;
     {
         std::lock_guard lock(m);
-        // A dragged slider sends a value every frame: only the newest one waiting matters.
-        if (!q.empty() && a.value("op", json()) == "value" && q.back().value("op", json()) == "value" && q.back().value("id", json()) == a.value("id", json()))
+        // A dragged slider or a text box sends a value every frame: only the newest one waiting matters.
+        const json op = a.value("op", json());
+        if (!q.empty() && (op == "value" || op == "input") && q.back().value("op", json()) == op &&
+            q.back().value("id", json()) == a.value("id", json()) && q.back().value("index", json()) == a.value("index", json()))
             q.back() = a;
         else if (q.size() < 256) q.push_back(a);
         if (!started) {

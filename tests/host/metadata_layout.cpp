@@ -1,4 +1,5 @@
 #include "engines/bridge_file.hpp"
+#include "engines/godot_hint.hpp"
 #include "self/metadata_layout.hpp"
 #include <cstdlib>
 #include <iostream>
@@ -73,6 +74,25 @@ static void reject(std::string data, std::string_view expected)
     throw std::runtime_error("Accepted an invalid fixture");
 }
 
+// GDScript says what an exported enum can be in its hint text.
+static void enum_hints()
+{
+    using Choices = std::vector<std::pair<std::string, long long>>;
+    auto check = [](const char* hint, const Choices& want) {
+        if (loathe::enum_hint(hint) == want) return;
+        std::cerr << "enum hint " << hint << "\n";
+        std::exit(1);
+    };
+    check("Calm,Angry", { { "Calm", 0 }, { "Angry", 1 } });
+    check("Calm:-1,Angry:7,Furious", { { "Calm", -1 }, { "Angry", 7 }, { "Furious", 8 } });
+    check("", {});
+    check("Calm:loud", {});
+    std::string many = "v";
+    for (int i = 0; i < 63; i++) many += ",v";
+    if (loathe::enum_hint(many).size() != 64) std::exit(1);
+    check((many + ",v").c_str(), {});
+}
+
 int main()
 {
     for (auto version : {16u, 24u, 27u, 29u, 31u, 38u, 39u, 40u}) {
@@ -102,5 +122,6 @@ int main()
     put(copy, 12, 0);
     reject(copy, "no data");
     bridge_file();
+    enum_hints();
     std::cout << "Metadata layout regression checks passed.\n";
 }

@@ -57,6 +57,13 @@ void menu_stop();
 // "starting", "running" or "failed" (with why). The hint shows it until the dashboard is up.
 void set_runtime_state(const std::string& state, const std::string& why = "");
 
+// waiting: no frame yet. drawing: the game's frames arrive. failed (with why): the menu cannot
+// be drawn inside the game. A game that only started late goes back to drawing.
+enum class OverlayState { waiting, drawing, failed };
+inline constexpr const char* kNeedsWindowed = "Switch the game to borderless or windowed to see the menu.";
+// Seer itself is about to load d3d11.dll, which then says nothing about how the game draws.
+void own_d3d11();
+
 // The native ImGui overlay (runtime/overlay) registers itself here at static init.
 // It is a separate object library so mods that ship their own ImGui can leave it out.
 struct OverlayApi
@@ -65,9 +72,14 @@ struct OverlayApi
     void (*uninstall)();
     const char* (*active_api)();         // "DirectX 11", "OpenGL" and so on once it has drawn a frame, else ""
     void (*early)();                     // at start up: watches DXGI make swap chains, before the game makes one
-    bool (*vulkan_failed)();             // it can not draw in this Vulkan game
+    OverlayState (*state)(std::string* why);
+    void (*window)(bool on);             // the menu window over the game. Only the menu thread calls it
+    const char* (*window_blocked)();     // why that window cannot show, or null
 };
 void overlay_early();
+// Sends a Unity or Godot menu its update and collects its clicks. poll_hint also asks a closed
+// menu how it is doing while the status text shows.
+void feed_managed(Engine& bridge, const std::string& renderer, bool enabled, bool poll_hint, std::string& last_sent);
 void register_overlay(const OverlayApi* api);
 // Saves a layout from the Menu Builder. send turns it on and shows it in game.
 json menu_set(const json& layout, bool send);

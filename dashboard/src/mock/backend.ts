@@ -74,6 +74,8 @@ function initialDoc() {
 
 interface FeatureState { def: FeatureDef & { id: string }; enabled: boolean; available: boolean; reason: string; base?: number }
 
+const defaultsOf = (d: FeatureDef) => ({ value: (d.kind === "clamp" ? d.clamp_min : d.value) as Json | undefined, args: d.args && [...d.args] });
+
 export class MockBackend {
   private settings: Settings = { accent: "#FE0F24", theme: "dark", repairPolicy: "auto", idleMinutes: 10, keyDashboard: "Ctrl+F8", keyRepair: "Ctrl+F9", port: 7777, hint: true, keyHint: "Ctrl+F7" };
   private targets = initialTargets();
@@ -103,14 +105,20 @@ export class MockBackend {
       emit: (ev, d) => this.emit(ev, d),
       engines: this.engines,
       features: () => this.features.map((f) => this.view(f)),
+      defs: () => this.features.map((f) => f.def),
       act: (x) => {
         const id = String(x.id ?? "");
         const f = this.features.find((y) => y.def.id === id);
         if (!f) return;
-        if (x.op === "trigger") this.setEnabled(id, true);
+        if (x.op === "trigger") {
+          this.setEnabled(id, true);
+          if (f.def.kind === "call") this.log("info", "Features", `${f.def.name} got ${JSON.stringify(f.def.args ?? [])}`);
+        }
         else if (x.op === "enabled") this.setEnabled(id, x.on === true);
-        else if (x.op === "value") { f.def.value = Number(x.value); this.featuresChanged(); }
+        else if (x.op === "value") this.setValue(f, x.value);
       },
+      input: (x) => this.setInput(String(x.id), Number(x.index), x.value as Json),
+      reset: () => this.reset(),
       settings: () => this.settings,
       log: (l, tag, text) => this.log(l, tag, text),
     });
@@ -137,6 +145,13 @@ export class MockBackend {
     this.addFeature({ name: "Stamina boost", kind: "scale", group: "Player", value_type: "float", value: 2, min: 1, max: 5, step: 0.5, hotkey: "Ctrl+F6", target: { engine: "unreal", class: "BP_ExampleCharacter_C", property: "Stamina" } }, false);
     this.addFeature({ name: "No recoil", kind: "patch", group: "Combat", bytes: "90 90 90 90 90", target: { type: "module", module: "ExampleGame.exe", rva: "0x1E40" } }, false);
     this.addFeature({ name: "Hide HUD", kind: "patch", group: "Visuals", bytes: "C3", target: { type: "target", name: "Hud.Draw" } }, false);
+    this.addFeature({ id: "god-mode", name: "God mode", kind: "toggle", group: "Player", value_type: "bool", target: { engine: "unity", class: "PlayerHealth", method: "SetInvincible" } }, false);
+    this.addFeature({ id: "difficulty", name: "Difficulty", kind: "set", group: "World", value_type: "int32", value: 1, choices: [{ name: "Easy", value: 0 }, { name: "Normal", value: 1 }, { name: "Hard", value: 2 }], target: { type: "module", module: "ExampleGame.exe", rva: "0x2000" } }, false);
+    this.addFeature({ id: "big-score", name: "Score", description: "A very large whole number", kind: "set", group: "Economy", value_type: "int64", value: "9007199254740993", max: 1e19, target: { type: "module", module: "ExampleGame.exe", rva: "0x2008" } }, false);
+    this.addFeature({ id: "give-item", name: "Give item", kind: "call", group: "Items", args: [0, 5, false, "Sword", 1], params: [
+      { name: "player", kind: "number", ask: false }, { name: "amount", kind: "number", ask: true }, { name: "quiet", kind: "bool", ask: true },
+      { name: "item", kind: "string", ask: true }, { name: "rarity", kind: "enum", ask: true, choices: [{ name: "Common", value: 0 }, { name: "Rare", value: 1 }, { name: "Epic", value: 2 }] },
+    ], target: { engine: "unity", class: "Inventory", method: "Give" } }, false);
     this.watches.push({ id: this.nextWatch++, label: "Player health (native)", expr: "[[ExampleGame.exe+0xC030]+0x8]+0x10", type: "float", engineRef: null, value: null });
     this.watches.push({ id: this.nextWatch++, label: "Unity currentHealth", expr: "", type: "float", engineRef: { engine: "unity", class: "PlayerHealth", field: "currentHealth" }, value: null });
     this.timer = setInterval(() => this.step(), 250);
@@ -270,7 +285,7 @@ export class MockBackend {
 
   private addFeature(def: FeatureDef, enabled: boolean) {
     const id = def.id || def.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") + "-" + (this.features.length + 1);
-    const f: FeatureState = { def: { ...def, id }, enabled: false, available: true, reason: "" };
+    const f: FeatureState = { def: { ...def, id, defaults: defaultsOf(def) }, enabled: false, available: true, reason: "" };
     this.check(f);
     this.features.push(f);
     if (enabled) f.enabled = true;  // saved as on: it waits, like the runtime
@@ -288,6 +303,43 @@ export class MockBackend {
       const cur = Number(eng.read(ref));
       if (!Number.isNaN(cur) && cur < f.base * Number(d.value ?? 1)) eng.write(ref, Math.min(100, cur * 1.02));
     }
+  }
+
+  private setValue(f: FeatureState, value: unknown) {
+    // Values too large for a double stay as their digits.
+    const next = typeof value === "string" ? value : Number(value);
+    // A clamp's slider is its lower limit, which stays at or below the upper one.
+    if (f.def.kind === "clamp") f.def.clamp_min = Math.min(Number(next), f.def.clamp_max ?? Infinity);
+    else f.def.value = next;
+    this.featuresChanged();
+  }
+
+  // index counts only the inputs the player sees.
+  private setInput(id: string, index: number, value: Json) {
+    const f = this.features.find((x) => x.def.id === id);
+    const asked = (f?.def.params ?? []).map((p, at) => ({ ...p, at })).filter((p) => p.ask)[index];
+    if (!f || !asked) throw new Error("no input there");
+    const fits = asked.kind === "bool" ? typeof value === "boolean"
+      : asked.kind === "number" ? typeof value === "number" || (typeof value === "string" && /^-?\d+$/.test(value))
+      : asked.kind === "string" ? typeof value === "string" && value.length <= 256
+      : !!asked.choices?.some((c) => String(c.value) === String(value));
+    if (!fits) throw new Error(`that does not fit ${asked.name}`);
+    const args = [...(f.def.args ?? [])];
+    args[asked.at] = value;
+    f.def.args = args;
+    this.featuresChanged();
+  }
+
+  // Values and inputs go back. Nothing is switched on or off.
+  private reset() {
+    for (const f of this.features) {
+      const d = f.def.defaults;
+      if (!d) continue;
+      if (f.def.kind === "clamp") f.def.clamp_min = d.value as number | undefined;
+      else f.def.value = d.value as number | string | undefined;
+      f.def.args = d.args;
+    }
+    this.featuresChanged();
   }
 
   private featuresChanged() {
@@ -551,6 +603,7 @@ export class MockBackend {
         const f = this.features.find((x) => x.def.id === a.id);
         if (!f) throw new Error("no feature with that id");
         Object.assign(f.def, a.patch ?? {});
+        f.def.defaults = defaultsOf(f.def);
         this.check(f);
         this.featuresChanged();
         return f.def;
@@ -565,12 +618,7 @@ export class MockBackend {
       case "features.value": {
         const f = this.features.find((x) => x.def.id === a.id);
         if (!f) return { ok: false };
-        // Values too large for a double stay as their digits.
-        const next = typeof a.value === "string" ? a.value : Number(a.value);
-        // A clamp's slider is its lower limit, which stays at or below the upper one.
-        if (f.def.kind === "clamp") f.def.clamp_min = Math.min(Number(next), f.def.clamp_max ?? Infinity);
-        else f.def.value = next;
-        this.featuresChanged();
+        this.setValue(f, a.value);
         return { ok: true };
       }
       case "features.hotkey": {

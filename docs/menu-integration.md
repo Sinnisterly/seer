@@ -106,7 +106,7 @@ Format: `F5`, `Ctrl+Shift+G`, `Alt+Num1`. Hotkeys only fire while the game windo
 
 ## Menus from the Menu Builder
 
-The Menu Builder saves a layout to `mod_menu.json`. With no mod menu, Seer draws it itself (ImGui on DirectX 9, 11, 12, Vulkan or OpenGL, Unity IMGUI in Unity Mono games). If your mod has its own menu, take the layout over so there is only one window:
+The Menu Builder saves a layout to `mod_menu.json`. With no mod menu, Seer draws it itself (ImGui on DirectX 9, 11, 12, Vulkan or OpenGL, Unity IMGUI in Unity Mono games, Godot UI in Godot C# games, or a window over the game). If your mod has its own menu, take the layout over so there is only one window:
 
 ```cpp
 #include <loathe/menu.hpp>
@@ -116,10 +116,30 @@ loathe::menu::claim("My menu");        // stops Seer's own window
 static uint64_t seen = 0;
 static loathe::json menu;
 if (loathe::menu::revision() != seen) { seen = loathe::menu::revision(); menu = loathe::menu::resolved(); }
-// draw menu["tabs"][i]["items"]: type is feature, header, text or separator.
-// a feature item has id, text, enabled, available, reason, hasValue, value, min, max, isAction
-loathe::menu::act({ { "op", "enabled" }, { "id", id }, { "on", true } });   // or "value" / "trigger" / "hotkey"
+// draw menu["tabs"][i]["items"]: see the rows below.
+loathe::menu::act({ { "op", "enabled" }, { "id", id }, { "on", true } });   // see the actions below
 ```
+
+| Row type | Fields |
+| --- | --- |
+| `feature` | `id`, `text`, `help`, `enabled`, `available`, `reason`, `button`, `control`, `value`, `min`, `max`, `step`, `choices`, `inputs` |
+| `section` | `text`, `key`, `folded`. It holds the rows up to the next `section` or `subtab` |
+| `subtab` | `text`, `key`. It holds the rows up to the next `subtab`. Rows before the first one show on every page |
+| `header`, `text`, `reset` | `text` |
+| `separator` | none |
+
+Draw a button when `button` is true, otherwise a switch. `control` is `none`, `slider`, `stepper`, `number` or `dropdown`. `choices` lists `{name, value}`. `inputs` are the values a call asks for. `reason` is a finished sentence, ready to show. Skip row types you do not know, since later versions may add some.
+
+| Action (`op`) | Fields |
+| --- | --- |
+| `enabled` | `id`, `on` |
+| `value` | `id`, `value` |
+| `input` | `id`, `index`, `value` |
+| `trigger` | `id` |
+| `hotkey` | `id`, `hotkey` |
+| `close` | none. Hides the menu |
+| `reset` | none. Puts back every value in the menu |
+| `typing` | `on`. Send it at least every 500 ms while a text box has the keyboard. Seer's hotkeys pause until a second after the last one |
 
 `resolved()` is a copy made a moment after each change, and `act()` is queued, so both are safe to call while drawing.
 

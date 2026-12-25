@@ -48,3 +48,12 @@ export function typedValue(text: string, current: number | string): number | big
 
 // The +/- buttons on a large value. The range is stored as doubles, so it is not applied.
 export const stepValue = (current: string, delta: number): bigint => BigInt(current) + BigInt(Math.round(delta));
+
+// A value that came from the game, ready to send back exactly.
+export const wireNumber = (v: number | bigint | string): number | bigint => (typeof v === "string" ? BigInt(v) : v);
+
+// One press of a stepper's minus or plus.
+export function stepped(current: number | string, dir: -1 | 1, step: number, min: number, max: number): number | bigint {
+  if (typeof current === "string") return stepValue(current, dir * step);
+  return Number(Math.min(max, Math.max(min, current + dir * step)).toFixed(6));
+}

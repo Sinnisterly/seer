@@ -47,7 +47,8 @@ LOATHE_C_API int Loathe_TriggerFeature(const char* id);
    Loathe_MenuClaim stops the built-in window: your menu draws the layout instead.
    Loathe_MenuJson fills out with the layout and live feature state (UTF-8 JSON) and
    returns the full length, so call it with cap 0 first to size the buffer.
-   Loathe_MenuAct takes one click as JSON: {"op":"trigger"|"enabled"|"value","id":"...","on":true,"value":1.5} */
+   Loathe_MenuAct takes one click as JSON: {"op":"trigger"|"enabled"|"value","id":"...","on":true,"value":1.5},
+   {"op":"input","id":"...","index":0,"value":"..."}, {"op":"reset"} or {"op":"typing","on":true} */
 LOATHE_C_API uint64_t Loathe_MenuRevision(void);
 LOATHE_C_API void Loathe_MenuClaim(const char* menu_name);
 LOATHE_C_API size_t Loathe_MenuJson(char* out, size_t cap);

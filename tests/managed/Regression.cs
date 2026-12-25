@@ -6,7 +6,6 @@ using System.Threading.Tasks;
 using System.Text.Json;
 using Loathe.Bridge;
 
-// Just enough of Godot's controls for GodotMenu to build one row.
 // Unity's text forms: components in the player's culture, and a prefix on colors.
 namespace UnityEngine
 {
@@ -24,36 +23,382 @@ namespace UnityEngine
     }
 }
 
+// Just enough of Godot's controls for GodotMenu to draw the menu.
 namespace Godot
 {
-    public class HBoxContainer
+    public class Node
     {
         public readonly System.Collections.Generic.List<object> Children = new();
-        public void AddChild(object node, bool force = false, int mode = 0) => Children.Add(node);
+        public Node Parent;
+        public bool Freed, Focused;
+        public void AddChild(object node, bool force = false, int mode = 0) { Children.Add(node); ((Node)node).Parent = this; }
+        public void RemoveChild(object node) { Children.Remove(node); ((Node)node).Parent = null; }
+        public void QueueFree() => Freed = true;
+        public bool Visible { get; set; } = true;
+        public string TooltipText { get; set; }
+        public int MouseFilter { get; set; }
+        public int SizeFlagsHorizontal { get; set; }
+        public int SizeFlagsVertical { get; set; }
+        public Color Modulate { get; set; }
+        public Vector2 CustomMinimumSize { get; set; }
+        public bool HasFocus(bool ignoreHidden = false) => Focused;
+        public void GrabFocus(bool hide = false) => Focused = true;
     }
-    public class Label : HBoxContainer { public string Text { get; set; } }
+    public struct Vector2 { public float X, Y; public Vector2(float x, float y) { X = x; Y = y; } }
+    public struct Color { public float R; public Color(float r, float g, float b, float a) { R = r; } }
+    public class VBoxContainer : Node { }
+    public class HBoxContainer : Node { }
+    public class HSeparator : Node { }
+    public class ScrollContainer : Node { public int HorizontalScrollMode { get; set; } }
+    public class Label : Node { public string Text { get; set; } public int AutowrapMode { get; set; } }
     public class Button : Label
     {
         public event Action Pressed;
+        public bool ButtonPressed { get; set; }
         public void Press() => Pressed();
+    }
+    public class CheckBox : Button { }
+    public class TabBar : Node
+    {
+        public delegate void TabChangedEventHandler(long tab);
+        public event TabChangedEventHandler TabChanged;
+        public readonly System.Collections.Generic.List<string> Titles = new();
+        int current;
+        public int CurrentTab { get => current; set { if (value == current) return; current = value; TabChanged?.Invoke(value); } }
+        public void AddTab(string title = "", object icon = null) => Titles.Add(title);
+        public void ClearTabs() { Titles.Clear(); current = 0; }
+    }
+    public class HSlider : Node
+    {
+        public delegate void ValueChangedEventHandler(double value);
+        public delegate void DragEndedEventHandler(bool changed);
+        public event ValueChangedEventHandler ValueChanged;
+        public event Action DragStarted;
+        public event DragEndedEventHandler DragEnded;
+        double value;
+        public double MinValue { get; set; }
+        public double MaxValue { get; set; } = 100;
+        public double Step { get; set; }
+        public bool Scrollable { get; set; } = true;
+        public double Value { get => value; set { if (value == this.value) return; this.value = value; ValueChanged?.Invoke(value); } }
+        public void Drag(double to) { DragStarted(); Value = to; }
+        public void Release() => DragEnded(true);
+    }
+    public class LineEdit : Node
+    {
+        public delegate void TextEventHandler(string text);
+        public event TextEventHandler TextChanged;
+        public event TextEventHandler TextSubmitted;
+        public event Action FocusExited;
+        public string Text { get; set; }
+        public int CaretColumn { get; set; }
+        public int MaxLength { get; set; }
+        public void Type(string text) { Focused = true; Text = text; CaretColumn = text.Length; TextChanged(text); }
+        public void Enter() => TextSubmitted(Text);
+        public void Blur() { Focused = false; FocusExited(); }
+    }
+}
+
+// Just enough of Unity's IMGUI, found by name the way Overlay.cs finds the real one.
+namespace UnityEngine
+{
+    public class Object { }
+    public class Behaviour : Object { }
+    public class MonoBehaviour : Behaviour { }
+    public struct Vector2 { public float x, y; }
+    public struct Rect
+    {
+        public float x, y; public float width { get; set; } public float height { get; set; } public float yMax => y + height;
+        public Rect(float x, float y, float width, float height) : this() { this.x = x; this.y = y; this.width = width; this.height = height; }
+        public bool Contains(Vector2 p) => p.x == 1;
+    }
+    public class GUILayoutOption { }
+    public class Event { public static Event current { get; } = new Event(); public string type { get; set; } public string keyCode { get; set; } public Vector2 mousePosition { get; set; } }
+    public static class GUI
+    {
+        public delegate void WindowFunction(int id);
+        public static bool enabled { get; set; } = true;
+        public static string Next, Focus = "";
+        public static void SetNextControlName(string name) => Next = name;
+        public static string GetNameOfFocusedControl() => Focus;
+        public static void DragWindow() { }
+    }
+    public static class GUIUtility { public static int keyboardControl { get; set; } }
+    public static class GUILayoutUtility { public static Rect GetLastRect() => new Rect(0, 120, 10, 10); }
+    public static class GUILayout
+    {
+        public static readonly System.Collections.Generic.List<string> Shown = new();
+        public static string Click, TypeInto, Typed;
+        public static int Depth;
+        static void Add(string kind, string text) => Shown.Add((GUI.enabled ? "" : "off ") + kind + " " + text);
+        static bool Press(string text) { if (Click != text || Event.current.type != "MouseUp") return false; Click = null; return true; }
+        public static Rect Window(int id, Rect r, GUI.WindowFunction f, string title, GUILayoutOption[] o) { Add("window", title); f(id); return r; }
+        public static void Label(string s, GUILayoutOption[] o) => Add("label", s);
+        public static bool Toggle(bool on, string s, GUILayoutOption[] o) { Add(on ? "toggle+" : "toggle", s); return Press(s) ? !on : on; }
+        public static bool Button(string s, GUILayoutOption[] o) { Add("button", s); return Press(s); }
+        public static float HorizontalSlider(float v, float min, float max, GUILayoutOption[] o) { Add("slider", v.ToString(System.Globalization.CultureInfo.InvariantCulture)); return Math.Max(min, Math.Min(max, v)); }
+        public static int Toolbar(int at, string[] names, GUILayoutOption[] o) { Add("toolbar", string.Join("|", names)); for (int i = 0; i < names.Length; i++) if (Press(names[i])) return i; return at; }
+        public static string TextField(string s, int max, GUILayoutOption[] o)
+        {
+            Add("field", s);
+            if (TypeInto != GUI.Next || Event.current.type != "KeyDown") return s;
+            TypeInto = null; GUI.Focus = GUI.Next; return Typed;
+        }
+        public static Vector2 BeginScrollView(Vector2 at, GUILayoutOption[] o) { Depth++; return at; }
+        public static void EndScrollView() => Depth--;
+        public static void BeginHorizontal(GUILayoutOption[] o) => Depth++;
+        public static void EndHorizontal() => Depth--;
+        public static void BeginVertical(GUILayoutOption[] o) => Depth++;
+        public static void EndVertical() => Depth--;
+        public static void Space(float s) { }
+        public static float Tall;
+        public static GUILayoutOption Height(float h) { Tall = h; return new GUILayoutOption(); }
     }
 }
 
 class Regression
 {
+    static System.Collections.Generic.Dictionary<string, object> MenuFixture()
+    {
+        return (System.Collections.Generic.Dictionary<string, object>)Json.Parse(System.IO.File.ReadAllText(
+            System.IO.Path.Combine(AppContext.BaseDirectory, "menu_rows_fixture.json")));
+    }
+
+    static void Expect(bool ok, string what)
+    {
+        if (!ok) throw new Exception(what);
+    }
+
+    static System.Collections.Generic.List<object> Items(System.Collections.Generic.Dictionary<string, object> menu)
+    {
+        return (System.Collections.Generic.List<object>)((System.Collections.Generic.Dictionary<string, object>)((System.Collections.Generic.List<object>)menu["tabs"])[0])["items"];
+    }
+
+    static System.Collections.Generic.Dictionary<string, object> Row(System.Collections.Generic.Dictionary<string, object> menu, string id)
+    {
+        foreach (System.Collections.Generic.Dictionary<string, object> it in Items(menu)) if (J.Str(it, "id") == id) return it;
+        throw new Exception("no row " + id);
+    }
+
+    static void MenuRowRules()
+    {
+        var state = new MenuState();
+        var menu = MenuFixture();
+        var page = MenuRows.Arrange(Items(menu), 0, state);
+        var names = string.Join(",", page.Rows.ConvertAll(r => J.Str(r.Map, "id", J.Str(r.Map, "type"))));
+        Expect(page.Subtabs.Count == 2 && page.Open == "s1" && names == "header,section,speed,gold,level,mode,rank,section", "page 1: " + names);
+        state.Folds["c2"] = false;
+        Expect(MenuRows.Arrange(Items(menu), 0, state).Rows.Count == 9, "unfolding did not show the row");
+        state.Subtabs[0] = "s2";
+        names = string.Join(",", MenuRows.Arrange(Items(menu), 0, state).Rows.ConvertAll(r => J.Str(r.Map, "id", J.Str(r.Map, "type"))));
+        Expect(names == "header,give,locked,separator,text,reset", "page 2: " + names);
+
+        Expect(MenuRows.Format(7.0) == "7" && MenuRows.Format(2.5) == "2.5" && MenuRows.Format(9007199254740993L) == "9007199254740993", "format");
+        Expect(Json.Write(MenuRows.Step(9007199254740993L, 1L, 0L, long.MaxValue)) == "9007199254740994", "64-bit step");
+        Expect(Json.Write(MenuRows.Step(0.2, 0.1, 0.0, 1.0)) == "0.3" && Json.Write(MenuRows.Step(9.5, 1.0, 0.0, 10.0)) == "10", "step and clamp");
+        Expect(Json.Write(MenuRows.ParseNumber(" 12 ")) == "12" && Json.Write(MenuRows.ParseNumber("1.5")) == "1.5"
+            && MenuRows.ParseNumber("1,5") == null && MenuRows.ParseNumber("NaN") == null && MenuRows.ParseNumber("") == null, "parse");
+        Expect(MenuRows.ChoiceName(Row(menu, "rank"), 5.0) == "5" && MenuRows.ChoiceName(Row(menu, "mode"), 2.0) == "Hard <i>", "choice name");
+
+        Expect(!state.ResetClick("r", 1000) && state.ResetClick("r", 3900) && !state.ResetClick("r", 4000) && !state.ResetClick("r", 7100), "reset needs two clicks within 3 seconds");
+        state.Hold("v", 8L, 7.0, 0);
+        Expect(MenuRows.Format(state.Shown("v", 7.0, 10)) == "8", "old value flickered back");
+        state.Hold("v", 9L, 7.0, 20);
+        Expect(MenuRows.Format(state.Shown("v", 8.0, 30)) == "9", "earlier value flickered back");
+        Expect(MenuRows.Format(state.Shown("v", 6.0, 40)) == "6" && MenuRows.Format(state.Shown("v", 7.0, 50)) == "7", "clamped value not shown");
+        state.Hold("v", 8L, 7.0, 0);
+        Expect(MenuRows.Format(state.Shown("v", 7.0, 5000)) == "7", "refused value stayed");
+
+        Expect(state.Typing(true, 0) == true && state.Typing(true, 100) == null && state.Typing(true, 450) == true
+            && state.Typing(false, 500) == false && state.Typing(false, 600) == null, "typing beat");
+    }
+
+    static System.Collections.Generic.List<Godot.Node> All(Godot.Node root)
+    {
+        var all = new System.Collections.Generic.List<Godot.Node>();
+        foreach (Godot.Node child in root.Children) { all.Add(child); all.AddRange(All(child)); }
+        return all;
+    }
+
+    static T Find<T>(Godot.Node root, Func<T, bool> match = null) where T : Godot.Node
+    {
+        foreach (var n in All(root)) if (n is T t && (match == null || match(t))) return t;
+        throw new Exception("no " + typeof(T).Name);
+    }
+
+    static Godot.Button ByText(Godot.Node root, string text) => Find<Godot.Button>(root, b => b.Text == text);
+
+    static string Texts(Godot.Node root) => string.Join("\n", All(root).ConvertAll(n => n is Godot.Label l ? l.Text : ""));
+
     static void GodotMenuSteps()
     {
-        var menu = typeof(Entry).Assembly.GetType("Loathe.Bridge.GodotMenu");
-        var box = new Godot.HBoxContainer();
-        menu.GetMethod("Item", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, new object[] { box,
-            J.Obj("type", "feature", "id", "speed", "text", "Speed", "hasValue", true, "value", 2.5, "step", 0.5, "min", 0.0, "max", 2.75) });
-        var row = ((Godot.HBoxContainer)box.Children[0]).Children;
-        var shown = ((Godot.Label)row[2]).Text;
-        ((Godot.Button)row[1]).Press();
-        ((Godot.Button)row[3]).Press();
-        var sent = Json.Write(menu.GetMethod("Poll").Invoke(null, null));
-        if (shown != "2.5" || !sent.Contains("\"value\":2}") || !sent.Contains("\"value\":2.75}"))
-            throw new Exception("Godot menu lost decimals: shows " + shown + ", sends " + sent);
+        var assembly = typeof(Entry).Assembly;
+        var menuType = assembly.GetType("Loathe.Bridge.GodotMenu");
+        Func<string> sent = () => Json.Write(menuType.GetMethod("Poll").Invoke(null, null));
+        sent();
+        var outer = new Godot.VBoxContainer();
+        var view = new GodotView(outer, new MenuState());
+        var menu = MenuFixture();
+        view.Render(menu);
+        var texts = Texts(outer);
+        Expect(Find<Godot.TabBar>(outer).Titles.Count == 2, "no tabs");
+        Expect(texts.Contains("Speed <size=90>  [F5]") || texts.Contains("Speed <size=90>"), "missing row: " + texts);
+        Expect(texts.Contains("Higher is faster") && texts.Contains("9007199254740993") && texts.Contains("Hard <i>") && texts.Contains("Made with Seer") && !texts.Contains("Hidden row"), "page 1: " + texts);
+        Expect(All(outer).Exists(n => n.TooltipText == "How fast you run"), "no hover text");
+
+        // A dragged slider sends on release, survives an update and does not jump back.
+        var slider = Find<Godot.HSlider>(outer);
+        Expect(!slider.Scrollable && slider.Value == 2.5, "slider");
+        slider.Drag(4);
+        Row(menu, "speed")["hotkey"] = "F6";
+        view.Render(menu);
+        Expect(slider.Value == 4 && !sent().Contains("\"op\""), "drag sent early or moved");
+        slider.Release();
+        view.Render(menu);
+        var actions = sent();
+        Expect(slider.Value == 4 && actions.Contains("\"op\":\"value\",\"id\":\"speed\",\"value\":4}"), "release: " + actions);
+
+        ByText(outer, "+").Press();
+        actions = sent();
+        Expect(actions.Contains("\"value\":9007199254740994}"), "stepper: " + actions);
+
+        // Typing survives an update, and a rebuild.
+        var field = Find<Godot.LineEdit>(outer);
+        Expect(field.Text == "7", "number box shows " + field.Text);
+        field.Type("1");
+        field.Type("12");
+        view.Tick();
+        view.Render(menu);
+        Expect(field.Text == "12" && Find<Godot.LineEdit>(outer) == field, "text lost on update");
+        ByText(outer, "\u25BA Items").Press();
+        var rebuilt = Find<Godot.LineEdit>(outer);
+        Expect(rebuilt.Text == "12" && rebuilt.Focused && rebuilt.CaretColumn == 2 && Texts(outer).Contains("Hidden row"), "text or focus lost on rebuild");
+        actions = sent();
+        Expect(actions.Contains("\"op\":\"typing\",\"on\":true") && !actions.Contains("\"level\""), "typing: " + actions);
+        rebuilt.Enter();
+        rebuilt.Blur();
+        view.Tick();
+        actions = sent();
+        Expect(actions == "{\"actions\":[{\"op\":\"value\",\"id\":\"level\",\"value\":12},{\"op\":\"typing\",\"on\":false}]}", "commit: " + actions);
+
+        // An open dropdown survives an update.
+        ByText(outer, "Hard <i> \u25BC").Press();
+        view.Render(menu);
+        ByText(outer, "Easy").Press();
+        actions = sent();
+        Expect(actions.Contains("\"id\":\"mode\",\"value\":1}") && Texts(outer).Contains("Easy \u25BC"), "dropdown: " + actions);
+
+        Find<Godot.TabBar>(outer, t => t.Titles.Contains("World")).CurrentTab = 1;
+        texts = Texts(outer);
+        Expect(texts.Contains("Not available: load into the world first.") && texts.Contains("Plain note"), "page 2: " + texts);
+        Find<Godot.CheckBox>(outer).ButtonPressed = true;
+        Find<Godot.CheckBox>(outer).Press();
+        Find<Godot.LineEdit>(outer, l => l.Text == "3").Type("40");
+        var name = Find<Godot.LineEdit>(outer, l => l.Text == "Sword");
+        Expect(name.MaxLength == 256, "no limit");
+        name.Type("<b>Axe");
+        ByText(outer, "Iron \u25BC").Press();
+        ByText(outer, "Gold bar").Press();
+        ByText(outer, "Give item").Press();
+        actions = sent();
+        foreach (var part in new[] { "\"index\":1,\"value\":true", "\"index\":0,\"value\":40", "\"index\":2,\"value\":\"<b>Axe\"", "\"index\":3,\"value\":2", "\"op\":\"trigger\",\"id\":\"give\"" })
+            Expect(actions.Contains(part), "inputs: " + actions);
+        ByText(outer, "Reset to defaults").Press();
+        Expect(!sent().Contains("reset"), "reset on one click");
+        ByText(outer, "Click again to reset").Press();
+        Expect(sent().Contains("\"op\":\"reset\""), "no reset");
+
+        // One bad row costs only that row.
+        Row(menu, "give")["inputs"] = new System.Collections.Generic.List<object> { "junk" };
+        view.Render(menu);
+        texts = Texts(outer);
+        Expect(texts.Contains("This row could not be drawn.") && texts.Contains("Plain note"), "bad row: " + texts);
+    }
+
+    static void UnityMenuSteps()
+    {
+        var menu = MenuFixture();
+        Overlay.Update(J.Obj("menu", J.Obj("enabled", false), "hint", J.Obj()));
+        menu["enabled"] = true;
+        menu["visible"] = true;
+        Overlay.Update(J.Obj("menu", menu, "hint", J.Obj()));
+        Func<string> sent = () => Json.Write(Overlay.Poll());
+        var shown = UnityEngine.GUILayout.Shown;
+        sent();
+        // One frame of Unity's events. Layout and the event after it must draw the same controls.
+        Func<string, string> frame = input =>
+        {
+            UnityEngine.Event.current.type = "Layout";
+            shown.Clear();
+            Overlay.Draw();
+            var layout = shown.Count;
+            UnityEngine.Event.current.type = input == "Repaint" ? "repaint" : input;  // as Unity 6 spells it
+            shown.Clear();
+            Overlay.Draw();
+            var after = string.Join("\n", shown);
+            Expect(shown.Count == layout, input + " drew " + shown.Count + " controls, layout " + layout + "\n" + after);
+            Expect(UnityEngine.GUILayout.Depth == 0, "unbalanced groups");
+            return after;
+        };
+        Func<string, string> click = label => { UnityEngine.GUILayout.Click = label; frame("MouseUp"); Expect(UnityEngine.GUILayout.Click == null, "no control " + label); return frame("Repaint"); };
+
+        var text = frame("Repaint");
+        Expect(text.Contains("toolbar Player|Other") && text.Contains("toolbar Combat|World") && text.Contains("Speed <\u200Bsize=90>  [F5]")
+            && text.Contains("Higher is faster") && text.Contains("field 7") && text.Contains("9007199254740993") && text.Contains("Hard <\u200Bi> \u25BC")
+            && text.Contains("button 5 \u25BC") && !text.Contains("Hidden row") && !text.Contains("<b>menu"), "page 1:\n" + text);
+        UnityEngine.Event.current.mousePosition = new UnityEngine.Vector2 { x = 1 };
+        frame("Repaint");
+        Expect(UnityEngine.GUILayout.Tall == 138, "the menu is not as tall as its rows: " + UnityEngine.GUILayout.Tall);
+        var hovered = frame("Repaint"); Expect(hovered.Contains("How fast you run"), "no hover text\n" + hovered);
+        UnityEngine.Event.current.mousePosition = default;
+
+        // A value outside the slider's range is not rewritten just by showing it.
+        Row(menu, "speed")["value"] = 25.0;
+        frame("Repaint");
+        Expect(!sent().Contains("speed"), "slider clamped the game's value");
+        Row(menu, "speed")["value"] = 2.5;
+        click("+");
+        var actions = sent();
+        Expect(actions.Contains("\"value\":9007199254740994}"), "stepper: " + actions);
+        Expect(click("\u25BA Items").Contains("Hidden row"), "fold");
+        click("Hard <\u200Bi> \u25BC");
+        click("Easy");
+        actions = sent();
+        Expect(actions == "{\"actions\":[{\"op\":\"value\",\"id\":\"mode\",\"value\":1}]}", "dropdown: " + actions);
+
+        // A menu that breaks after a good update says so in the next poll: no update goes out while nothing changes.
+        var broke = typeof(Overlay).GetField("error", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        broke.SetValue(null, "boom");
+        Expect(sent().Contains("\"error\":\"boom\""), "a later failure is not in the poll reply");
+        broke.SetValue(null, null);
+
+        UnityEngine.GUILayout.TypeInto = "seer:level#0";
+        UnityEngine.GUILayout.Typed = "12";
+        frame("KeyDown");
+        frame("Repaint");
+        actions = sent();
+        Expect(actions == "{\"actions\":[{\"op\":\"typing\",\"on\":true}]}", "typing: " + actions);
+        UnityEngine.Event.current.keyCode = "Return";
+        frame("KeyDown");
+        UnityEngine.Event.current.keyCode = null;
+        UnityEngine.GUI.Focus = "";
+        frame("Repaint");
+        actions = sent();
+        Expect(actions.Contains("\"id\":\"level\",\"value\":12}") && actions.Contains("\"op\":\"typing\",\"on\":false"), "commit: " + actions);
+
+        text = click("World");
+        Expect(text.Contains("off label Fly") && text.Contains("Not available: load into the world first.") && text.Contains("Plain note"), "page 2:\n" + text);
+        click("Give item");
+        click("Reset to defaults");
+        click("Click again to reset");
+        actions = sent();
+        Expect(actions == "{\"actions\":[{\"op\":\"trigger\",\"id\":\"give\"},{\"op\":\"reset\"}]}", "buttons: " + actions);
+
+        Row(menu, "give")["inputs"] = new System.Collections.Generic.List<object> { "junk" };
+        Overlay.Update(J.Obj("menu", new System.Collections.Generic.Dictionary<string, object>(menu), "hint", J.Obj()));
+        frame("Repaint");
+        text = frame("Repaint");
+        Expect(text.Contains("This row could not be drawn.") && text.Contains("Plain note"), "bad row:\n" + text);
     }
 
     static void Check(string member, string expected)
@@ -292,6 +637,34 @@ class Regression
         DiscoverHero.Instance = hero;
     }
 
+    // Named values of the game's own become dropdown choices.
+    public static class EnumBox
+    {
+        public static DiscoverMood Mood;
+        public static DiscoverMood Current { get; set; }
+        public static EnumBits Bits;
+        public static EnumMany Many;
+        public static EnumFull Full;
+        public static EnumWide Wide;
+        public static int Plain;
+    }
+
+    static void EnumChoices()
+    {
+        var id = "t:" + typeof(EnumBox).AssemblyQualifiedName;
+        string Choices(string name) => Row(id, name).TryGetValue("choices", out var c) ? Json.Write(c) : null;
+        const string Mood = "[{\"name\":\"Calm\",\"value\":0},{\"name\":\"Angry\",\"value\":7}]";
+        Require(Choices("Mood") == Mood, "field choices " + Choices("Mood"));
+        Require(Choices("Current") == Mood, "property choices " + Choices("Current"));
+        Require(Choices("Wide") == "[{\"name\":\"Huge\",\"value\":1099511627776}]", "long choices " + Choices("Wide"));
+        Require(Choices("Full") != null, "64 names are still a list");
+        Require(Choices("Bits") == null, "Flags are not a list of choices");
+        Require(Choices("Many") == null, "65 names do not fit a dropdown");
+        Require(Choices("Plain") == null, "A number has no choices");
+        Explorer.Set(J.Obj("id", id, "member", "Mood", "value", 7.0));
+        Require(EnumBox.Mood == DiscoverMood.Angry, "A number did not set the enum: " + EnumBox.Mood);
+    }
+
     static void DumpText()
     {
         var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "seer-dump-" + Environment.ProcessId, "mono");
@@ -339,7 +712,9 @@ class Regression
         System.Globalization.CultureInfo.CurrentCulture = culture;
         Structs();
         Overloads();
+        MenuRowRules();
         GodotMenuSteps();
+        UnityMenuSteps();
         DiscoverRows();
         DumpText();
         Check("\"field\":\"Health\",\"type\":\"Int32\"", "ok");
@@ -443,6 +818,7 @@ class Regression
         Pump.Tick();
         if (count != 0) throw new Exception("Expired work ran on the next frame");
         GameThreadCallsBack();
+        EnumChoices();
         Console.WriteLine("Passed binding, player replacement, stale write, queued timeout and game thread tests.");
     }
 }
@@ -460,6 +836,10 @@ class TestBody { public int _currentHp = 40; public int _maxHp = 80; }
 
 // ---- Discover fixtures ----
 public enum DiscoverMood { Calm = 0, Angry = 7 }
+[Flags] public enum EnumBits { A = 1, B = 2 }
+public enum EnumFull { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46, V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59, V60, V61, V62, V63 }
+public enum EnumMany { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46, V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59, V60, V61, V62, V63, V64 }
+public enum EnumWide : long { Huge = 1L << 40 }
 public class DiscoverHero
 {
     public static DiscoverHero Instance = new DiscoverHero();

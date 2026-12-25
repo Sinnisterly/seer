@@ -25,6 +25,8 @@ struct View
     double value = 0, min = 0, max = 100, step = 1;
     std::string hotkey;      // "F5", "Ctrl+Shift+G"
     bool is_action = false;  // call features are buttons, not toggles
+    json choices = json::array();  // [{name, value}] for a dropdown
+    json inputs = json::array();   // [{name, kind, value, choices?}] a call lets the player fill in
 };
 
 uint64_t revision();
@@ -37,6 +39,9 @@ bool set_enabled(const std::string& id, bool on);
 bool set_value(const std::string& id, double value);
 bool set_hotkey(const std::string& id, const std::string& hotkey);
 bool trigger(const std::string& id);  // runs a call feature once
+// index counts only the inputs the player sees (params with "ask").
+bool set_input(const std::string& id, int index, const json& value);
+void reset(const std::vector<std::string>& ids);  // values and inputs back to "defaults"
 
 // Used by the runtime and the dashboard.
 void load();

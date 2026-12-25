@@ -8,9 +8,17 @@ New:
 - Discover lists only what you can change or run right now, and each row names the object it acts on. Everything else is under **Not usable right now**, with the reason. Constants are left out.
 - Discover can run functions that take up to six numbers, true or false values, text or named choices. It asks for each value and shows what the function returned. Save one as a feature and it sends the same values every time.
 - Unreal Engine 3: on/off values can be read and changed. On 32-bit games, function calls now pass the function correctly. UE3 calls still need `UObject.ProcessEvent` set by hand.
+- Menu Builder: sections that fold, pages inside a tab, a reset button, and help text under a row. Each feature can be a slider, a dropdown with named choices, - and + buttons, a number box or only a switch.
+- Menus can ask the player for a function's values: numbers, text, true or false, or a named choice.
+- Older versions of Seer do not know the new rows. They leave them out and keep your original as `mod_menu.broken.<time>.json`.
+- Values that have names in the game bring them along as dropdown choices. Unreal's one-byte enum values can now be changed.
+- When Seer cannot draw inside a game, the same menu opens in a window on top of it. It replaces the plain text list of the old Windows overlay and covers games on DirectX 8, DirectX 10 and DirectDraw. The game has to be windowed or borderless.
+- Seer's hotkeys pause while the player types in the menu.
 
 Fixes:
 
+- A menu that fails to draw, at the start or later, now moves to the window over the game. Seer used to say it was showing when nothing was.
+- The menu in Unity games is as tall as its rows and has a solid background.
 - Dumps: enums are written as enums, with their values. Unity Mono and .NET dumps gain constants with values, events and constructors, and one unreadable member no longer hides the rest of its class. Unreal dumps include widget and animation Blueprints.
 - Unreal: when several objects share a class, Seer picks the local player's.
 - Unity: an update that changes only the game's code now counts as a new build.

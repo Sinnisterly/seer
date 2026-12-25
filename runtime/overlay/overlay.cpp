@@ -9,6 +9,8 @@
 //
 // This file is its own object library. Mods that ship their own ImGui build with
 // NO_OVERLAY and draw the menu themselves (see loathe/menu.hpp).
+//
+// When nothing can be drawn inside the game, window.cpp shows the same menu over it.
 #include "core/unity_close.hpp"
 #include "self/self.hpp"
 #include "core/internal.hpp"
@@ -16,12 +18,14 @@
 #include "loathe/hook.hpp"
 #include "loathe/log.hpp"
 #include "loathe/menu.hpp"
-#include "tab_label.hpp"
+#include "rows.hpp"
+#include "window.hpp"
 
 #include <windows.h>
 #ifdef _MSC_VER
 #include <intrin.h>
 #endif
+#include <d3d10_1.h>
 #include <d3d11.h>
 #include <d3d12.h>
 #include <d3d9.h>
@@ -96,6 +100,19 @@ SwapFn o_swap = nullptr;
 enum Backend { NONE = 0, DX11 = 1, GL = 2, DX9 = 3, DX12 = 4, VULKAN = 5 };
 std::atomic<int> g_backend{ NONE };
 std::atomic<bool> g_broken{ false };
+std::atomic<bool> g_frames{ false };  // the game has shown a frame through a hooked call
+
+// Test switch, read once: SEER_TEST_IMGUI_FAIL=1 makes ImGui fail to start inside the game and
+// =crash makes it crash in its first frame, so the menu window has to take over.
+int test_fail()
+{
+    static const int mode = [] {
+        wchar_t text[8]{};
+        DWORD n = GetEnvironmentVariableW(L"SEER_TEST_IMGUI_FAIL", text, 8);
+        return !n ? 0 : !wcscmp(text, L"crash") ? 2 : 1;
+    }();
+    return mode;
+}
 HWND g_hwnd = nullptr;
 WNDPROC g_wndproc = nullptr;
 ID3D11Device* g_dev = nullptr;
@@ -109,209 +126,12 @@ std::recursive_mutex g_draw_mutex;
 // while drawing, which can send messages to the window thread.
 std::recursive_timed_mutex g_input_mutex;
 
-// What to draw, refreshed from the menu module a few times a second (not every frame).
-struct Frame
-{
-    uint64_t rev = ~0ull;
-    ULONGLONG hint_at = 0;
-    json menu;
-    json hint;
-    bool visible = false;
-    bool mine = false;  // this overlay is the active renderer
-    std::string accent;
-};
 Frame g_frame;
-// Slider values being dragged, or let go and not yet in the copy (sent is when).
-struct Held { std::string id; float v; ULONGLONG sent; };
-std::vector<Held> g_held;
+Rows g_rows;
 
-ImVec4 hex(const std::string& s, float a = 1.f)
-{
-    if (s.size() != 7 || s[0] != '#') return ImVec4(0.996f, 0.059f, 0.141f, a);
-    unsigned v = strtoul(s.c_str() + 1, nullptr, 16);
-    return ImVec4(((v >> 16) & 255) / 255.f, ((v >> 8) & 255) / 255.f, (v & 255) / 255.f, a);
-}
+void refresh() { g_frame.refresh("imgui"); }
 
-void style(const std::string& accent)
-{
-    // The menu can load before the first frame sets ImGui up. init_common applies it then.
-    if (!ImGui::GetCurrentContext()) return;
-    ImGui::StyleColorsDark();
-    auto& s = ImGui::GetStyle();
-    s.WindowRounding = 8;
-    s.FrameRounding = 5;
-    s.GrabRounding = 5;
-    s.TabRounding = 5;
-    s.WindowPadding = ImVec2(12, 12);
-    s.ItemSpacing = ImVec2(8, 7);
-    s.WindowBorderSize = 1;
-    ImVec4* c = s.Colors;
-    c[ImGuiCol_WindowBg] = ImVec4(0.067f, 0.078f, 0.094f, 0.96f);
-    c[ImGuiCol_Border] = ImVec4(1, 1, 1, 0.08f);
-    c[ImGuiCol_FrameBg] = ImVec4(1, 1, 1, 0.05f);
-    c[ImGuiCol_FrameBgHovered] = ImVec4(1, 1, 1, 0.09f);
-    c[ImGuiCol_FrameBgActive] = ImVec4(1, 1, 1, 0.12f);
-    c[ImGuiCol_TitleBg] = c[ImGuiCol_TitleBgActive] = c[ImGuiCol_TitleBgCollapsed] = ImVec4(0.09f, 0.1f, 0.12f, 1);
-    ImVec4 a = hex(accent);
-    c[ImGuiCol_CheckMark] = c[ImGuiCol_SliderGrab] = c[ImGuiCol_SliderGrabActive] = a;
-    c[ImGuiCol_Button] = ImVec4(a.x, a.y, a.z, 0.25f);
-    c[ImGuiCol_ButtonHovered] = ImVec4(a.x, a.y, a.z, 0.45f);
-    c[ImGuiCol_ButtonActive] = ImVec4(a.x, a.y, a.z, 0.65f);
-    c[ImGuiCol_Header] = c[ImGuiCol_Tab] = ImVec4(a.x, a.y, a.z, 0.2f);
-    c[ImGuiCol_HeaderHovered] = c[ImGuiCol_TabHovered] = ImVec4(a.x, a.y, a.z, 0.4f);
-    c[ImGuiCol_HeaderActive] = c[ImGuiCol_TabSelected] = ImVec4(a.x, a.y, a.z, 0.55f);
-    c[ImGuiCol_SeparatorHovered] = c[ImGuiCol_ResizeGripHovered] = ImVec4(a.x, a.y, a.z, 0.5f);
-}
-
-void refresh()
-{
-    ULONGLONG now = GetTickCount64();
-    uint64_t rev = menu::revision();
-    if (rev != g_frame.rev) {
-        g_frame.rev = rev;
-        g_frame.mine = menu::renderer() == "imgui";  // Unity or the mod's own menu may have taken over
-        g_frame.menu = g_frame.mine && menu::layout().value("enabled", false) ? menu::resolved() : json();
-        g_frame.visible = g_frame.mine && menu::visible();
-        std::string accent = g_frame.menu.is_object() ? g_frame.menu.value("accent", "") : "";
-        if (accent != g_frame.accent) {
-            g_frame.accent = accent;
-            style(accent);
-        }
-        g_frame.hint_at = 0;
-    }
-    if (now - g_frame.hint_at > 500) {
-        g_frame.hint = g_frame.mine ? menu::hint() : json();
-        g_frame.hint_at = now;
-    }
-}
-
-bool anything_to_draw()
-{
-    return (g_frame.hint.is_object() && g_frame.hint.value("visible", false)) || (g_frame.visible && g_frame.menu.is_object());
-}
-
-void draw_hint()
-{
-    const json& h = g_frame.hint;
-    if (!h.is_object() || !h.value("visible", false)) return;
-    std::string text = h.value("text", "");
-    std::string tip = "  (" + h.value("tip", "") + ")";
-    ImDrawList* dl = ImGui::GetForegroundDrawList();
-    ImFont* f = ImGui::GetFont();
-    float size = ImGui::GetFontSize() * 0.9f;
-    ImVec2 t1 = f->CalcTextSizeA(size, FLT_MAX, 0, text.c_str());
-    ImVec2 t2 = f->CalcTextSizeA(size, FLT_MAX, 0, tip.c_str());
-    ImVec2 p(10, 10);
-    float dot = 8;
-    dl->AddRectFilled(p, ImVec2(p.x + dot + 18 + t1.x + t2.x + 10, p.y + t1.y + 10), IM_COL32(10, 12, 15, 170), 6);
-    ImVec4 c = hex(h.value("color", "#3FB950"));
-    dl->AddCircleFilled(ImVec2(p.x + 10, p.y + 5 + t1.y / 2), dot / 2, ImGui::ColorConvertFloat4ToU32(c));
-    dl->AddText(f, size, ImVec2(p.x + 20, p.y + 5), IM_COL32(235, 238, 242, 255), text.c_str());
-    dl->AddText(f, size, ImVec2(p.x + 20 + t1.x, p.y + 5), IM_COL32(150, 156, 164, 255), tip.c_str());
-}
-
-void act(json a)
-{
-    try {
-        menu::act(a);
-    } catch (...) {
-    }
-}
-
-void draw_item(const json& it)
-{
-    std::string type = it.value("type", ""), text = it.value("text", ""), id = it.value("id", "");
-    if (type == "header") {
-        // Accent text over a full-width line. ImGui's SeparatorText puts a short bar on the left
-        // that reads like a switch next to the checkboxes.
-        ImGui::Spacing();
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_CheckMark));
-        ImGui::TextUnformatted(text.c_str());
-        ImGui::PopStyleColor();
-        ImGui::Separator();
-        return;
-    }
-    if (type == "text") { ImGui::TextWrapped("%s", text.c_str()); return; }
-    if (type == "separator") { ImGui::Separator(); return; }
-    ImGui::PushID(id.c_str());
-    std::string label = text;
-    std::string key = it.value("hotkey", "");
-    if (!it.value("available", true)) {
-        ImGui::BeginDisabled();
-        bool off = false;
-        ImGui::Checkbox(label.c_str(), &off);
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("Unavailable: %s", it.value("reason", "unknown").c_str());
-    } else if (it.value("isAction", false) || it.value("style", "") == "button") {
-        if (ImGui::Button(label.c_str())) act({ { "op", "trigger" }, { "id", id } });
-    } else {
-        bool on = it.value("enabled", false);
-        if (ImGui::Checkbox(label.c_str(), &on)) act({ { "op", "enabled" }, { "id", id }, { "on", on } });
-    }
-    std::string tip = it.value("tip", "");
-    if (!tip.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip.c_str());
-    if (!key.empty()) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("[%s]", key.c_str());
-    }
-    if (it.value("available", true) && it.value("hasValue", false) && it.value("style", "") != "toggle-only") {
-        float v = (float)it.value("value", 0.0);
-        auto find = [&] { return std::find_if(g_held.begin(), g_held.end(), [&](auto& h) { return h.id == id; }); };
-        auto held = find();
-        // The copy is a moment old: keep what was let go until it shows up there.
-        if (held != g_held.end() && held->sent && (held->v == v || GetTickCount64() - held->sent > 5000)) {
-            g_held.erase(held);
-            held = g_held.end();
-        }
-        if (held != g_held.end()) v = held->v;
-        ImGui::SetNextItemWidth(-1);
-        if (ImGui::SliderFloat("##v", &v, (float)it.value("min", 0.0), (float)it.value("max", 100.0), "%.2f")) {
-            if (held == g_held.end()) g_held.push_back({ id, v, 0 });
-            else *held = { id, v, 0 };
-        }
-        // Send once the user lets go, so a drag does not write the file every frame.
-        if (ImGui::IsItemDeactivatedAfterEdit()) {
-            act({ { "op", "value" }, { "id", id }, { "value", v } });
-            if (auto h = find(); h != g_held.end()) h->sent = GetTickCount64();
-        }
-    }
-    ImGui::PopID();
-}
-
-void draw_menu()
-{
-    if (!g_frame.visible || !g_frame.menu.is_object()) return;
-    const json& m = g_frame.menu;
-    ImGui::SetNextWindowPos(ImVec2(40, 60), ImGuiCond_FirstUseEver);
-    // Width is the one set in the Menu Builder. Height follows the content.
-    float width = (float)std::clamp(m.value("width", 380), 260, 640);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0), ImVec2(width, FLT_MAX));
-    bool open = true;
-    std::string title = m.value("title", "Mod menu") + "###loathe_menu";
-    if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize)) {
-        const json& tabs = m["tabs"];
-        if (tabs.size() > 1 && ImGui::BeginTabBar("tabs")) {
-            for (size_t i = 0; i < tabs.size(); i++) {
-                const json& t = tabs[i];
-                if (ImGui::BeginTabItem(overlay::tab_label(t.value("name", "Tab"), i).c_str())) {
-                    for (auto& it : t["items"]) draw_item(it);
-                    ImGui::EndTabItem();
-                }
-            }
-            ImGui::EndTabBar();
-        } else if (tabs.size() == 1) {
-            for (auto& it : tabs[0]["items"]) draw_item(it);
-        } else {
-            ImGui::TextUnformatted("Nothing here yet. Build the menu in the dashboard.");
-        }
-        ImGui::Spacing();
-        ImGui::TextDisabled("%s hides this menu", m.value("hotkey", "Insert").c_str());
-        if (m.contains("credit") && m["credit"].is_string()) ImGui::TextDisabled("%s", m["credit"].get<std::string>().c_str());
-    }
-    ImGui::End();
-    if (!open) act({ { "op", "close" } });
-}
+bool anything_to_draw() { return g_frame.hint_shown() || g_frame.menu_shown(); }
 
 LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l)
 {
@@ -338,6 +158,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l)
 
 bool init_common(HWND hwnd)
 {
+    if (test_fail() == 1) return false;
     g_hwnd = hwnd;
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -345,17 +166,13 @@ bool init_common(HWND hwnd)
     io.IniFilename = nullptr;  // the window position is not worth a file in the game folder
     io.LogFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
-    // A clean system font when there is one. ImGui's built-in pixel font is the fallback.
-    wchar_t win[MAX_PATH];
-    UINT n = GetWindowsDirectoryW(win, MAX_PATH);
-    for (const wchar_t* name : { L"segoeui.ttf", L"tahoma.ttf", L"arial.ttf" }) {
-        std::wstring font = std::wstring(win, n) + L"\\Fonts\\" + name;
-        if (!n || GetFileAttributesW(font.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
-        int len = WideCharToMultiByte(CP_UTF8, 0, font.c_str(), -1, nullptr, 0, nullptr, nullptr);
-        std::string u(len, '\0');
-        WideCharToMultiByte(CP_UTF8, 0, font.c_str(), -1, u.data(), len, nullptr, nullptr);
-        if (io.Fonts->AddFontFromFileTTF(u.c_str(), 17.f)) break;
-    }
+    load_font();
+    g_rows.act = [](json a) {
+        try {
+            menu::act(a);
+        } catch (...) {
+        }
+    };
     style(g_frame.accent);
     g_wndproc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(wndproc)));
     return g_wndproc != nullptr;
@@ -393,8 +210,9 @@ void begin_frame()
         io.MouseDrawCursor = g_frame.visible;
         ImGui::NewFrame();
     }
-    draw_hint();
-    draw_menu();
+    draw_hint(g_frame.hint);
+    if (g_frame.menu_shown()) g_rows.window(g_frame.menu, GetTickCount64());
+    if (test_fail() == 2) *static_cast<volatile int*>(nullptr) = 1;
     ImGui::Render();
 }
 
@@ -575,6 +393,14 @@ void release_renderer();
 
 void init_dxgi(IDXGISwapChain* sc)
 {
+    // Windows runs DirectX 10 on DirectX 11 and hands out a DirectX 11 device for its swap chain,
+    // but nothing drawn with that device shows. The menu window covers these games.
+    if (ID3D10Device* ten = nullptr; SUCCEEDED(sc->GetDevice(__uuidof(ID3D10Device), reinterpret_cast<void**>(&ten))) && ten) {
+        ten->Release();
+        g_broken = true;
+        log::warn("Overlay", "Seer does not draw inside DirectX 10 games");
+        return;
+    }
     if (SUCCEEDED(sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&g_dev))) && g_dev) {
         g_dev->GetImmediateContext(&g_ctx);
         DXGI_SWAP_CHAIN_DESC d{};
@@ -682,6 +508,7 @@ void on_present(IDXGISwapChain* sc, void* caller)
             self::set_graphics("vulkan", true);
             return;
         }
+    g_frames = true;
     std::lock_guard lock(g_draw_mutex);
     int b = g_backend;
     if (g_broken || t_in_present || (b != NONE && b != DX11 && b != DX12)) return;
@@ -912,6 +739,7 @@ bool on_back_buffer(IDirect3DDevice9* d)
 
 HRESULT STDMETHODCALLTYPE end_scene(IDirect3DDevice9* d)
 {
+    g_frames = true;
     int b = g_backend;
     if (g_broken || (b != NONE && b != DX9)) return o_end_scene(d);
     std::lock_guard lock(g_draw_mutex);
@@ -976,6 +804,7 @@ BOOL WINAPI swap_buffers(HDC dc)
     int b = g_backend;
     if (g_broken || (b != NONE && b != GL)) return o_swap(dc);
     if (b == NONE && from_direct3d(CALLER)) return o_swap(dc);
+    g_frames = true;
     auto g = guarded([&] {
             refresh();
             if (!g_inited) {
@@ -1276,9 +1105,33 @@ const char* active_api()
     return b == DX11 ? "DirectX 11" : b == GL ? "OpenGL" : b == DX9 ? "DirectX 9" : b == DX12 ? "DirectX 12" : b == VULKAN ? "Vulkan" : "";
 }
 
-bool vulkan_failed() { return g_vk_failed; }
+self::OverlayState state(std::string* why)
+{
+    using enum self::OverlayState;
+    auto say = [&](const char* text) {
+        if (why) *why = text;
+        return failed;
+    };
+    if (g_broken) return say("ImGui failed in the game, see seer.log");
+    int b = g_backend;
+    if (g_vk_failed && (b == VULKAN || (b == NONE && self::graphics() == "vulkan"))) return say("Seer cannot draw in this Vulkan game");
+    if (g_frames) return drawing;
+    // The 15 seconds count only while the game window is showing.
+    static std::mutex mutex;
+    static ULONGLONG last = 0, waited = 0;
+    std::lock_guard lock(mutex);
+    ULONGLONG now = GetTickCount64();
+    HWND game = game_window();
+    if (game && !IsIconic(game)) {
+        if (last) waited += std::min<ULONGLONG>(now - last, 3000);
+        last = now;
+    } else {
+        last = 0;
+    }
+    return waited >= 15000 ? say("the game has not drawn a frame Seer can use") : waiting;
+}
 
-const self::OverlayApi kApi{ install, uninstall, active_api, early, vulkan_failed };
+const self::OverlayApi kApi{ install, uninstall, active_api, early, state, window, window_blocked };
 
 struct Register
 {

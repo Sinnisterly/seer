@@ -260,13 +260,7 @@ namespace Loathe.Bridge
             {
                 var t = p.ParameterType;
                 var row = J.Obj("name", p.Name ?? "", "type", Unity.Friendly(t), "kind", ParamKind(t));
-                if (t.IsEnum)
-                {
-                    var choices = new List<object>();
-                    foreach (var v in Enum.GetValues(t))
-                        choices.Add(J.Obj("name", v.ToString(), "value", System.Convert.ChangeType(v, Enum.GetUnderlyingType(t))));
-                    row["choices"] = choices;
-                }
+                if (t.IsEnum) row["choices"] = Explorer.EnumChoices(t);
                 list.Add(row);
             }
             return list;

@@ -46,27 +46,41 @@ export function parseArgs(params: DiscoverParam[], text: string[]): Json[] {
   });
 }
 
-export function ParamFields({ params, text, onChange }: { params: DiscoverParam[]; text: string[]; onChange: (text: string[]) => void }) {
+// With onAsk, each value also gets the "Let the player change this" box.
+export function ParamFields({ params, text, onChange, ask, onAsk }: { params: DiscoverParam[]; text: string[]; onChange: (text: string[]) => void; ask?: boolean[]; onAsk?: (ask: boolean[]) => void }) {
   const set = (i: number, v: string) => onChange(params.map((_, j) => (j === i ? v : (text[j] ?? ""))));
   return (
     <>
-      {params.map((p, i) => p.kind === "bool" ? (
-        <label key={i} className="row">
-          <input type="checkbox" checked={text[i] === "true"} onChange={(e) => set(i, String(e.target.checked))} />
-          <span className="mono">{p.name}</span>
-        </label>
-      ) : (
-        <label key={i} className="field">
-          <span className="mono">{p.name} <span className="faint">{p.type}</span></span>
-          {p.kind === "enum" ? (
-            <select className="select" value={text[i] || "0"} onChange={(e) => set(i, e.target.value)}>
-              {p.choices?.map((c, j) => <option key={j} value={j}>{c.name}</option>)}
-            </select>
-          ) : (
-            <input className="input mono" inputMode={p.kind === "number" ? "decimal" : undefined} value={text[i] ?? ""} onChange={(e) => set(i, e.target.value)} />
-          )}
-        </label>
-      ))}
+      {params.map((p, i) => {
+        const field = p.kind === "bool" ? (
+          <label className="row">
+            <input type="checkbox" checked={text[i] === "true"} onChange={(e) => set(i, String(e.target.checked))} />
+            <span className="mono">{p.name}</span>
+          </label>
+        ) : (
+          <label className="field">
+            <span className="mono">{p.name} <span className="faint">{p.type}</span></span>
+            {p.kind === "enum" ? (
+              <select className="select" value={text[i] || "0"} onChange={(e) => set(i, e.target.value)}>
+                {p.choices?.map((c, j) => <option key={j} value={j}>{c.name}</option>)}
+              </select>
+            ) : (
+              <input className="input mono" inputMode={p.kind === "number" ? "decimal" : undefined} maxLength={p.kind === "string" ? 256 : undefined} value={text[i] ?? ""} onChange={(e) => set(i, e.target.value)} />
+            )}
+          </label>
+        );
+        return (
+          <div key={i} className="col" style={{ gap: 4 }}>
+            {field}
+            {onAsk && (
+              <label className="row muted" style={{ fontSize: 12.5 }}>
+                <input type="checkbox" checked={!!ask?.[i]} aria-label={`Let the player change this: ${p.name}`} onChange={(e) => onAsk(params.map((_, j) => (j === i ? e.target.checked : !!ask?.[j])))} />
+                <span>Let the player change this</span>
+              </label>
+            )}
+          </div>
+        );
+      })}
     </>
   );
 }

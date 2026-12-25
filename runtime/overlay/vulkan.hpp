@@ -329,6 +329,7 @@ template <int N> struct VkHooks
     {
         VkSemaphore done = VK_NULL_HANDLE;
         VkPresentInfoKHR p = *info;
+        g_frames = true;
         if (vk_usable()) {
             std::lock_guard lock(g_draw_mutex);
             t_in_present = true;

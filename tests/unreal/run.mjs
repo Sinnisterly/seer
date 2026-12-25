@@ -74,6 +74,20 @@ async function check(version) {
       assert.equal(row("bCanBeDamaged").value, true, "the neighbor bit stays");
       await assert.rejects(set("Weapon", 1), /can not be edited/);
     });
+    await test("enum values carry their names and take numbers", async () => {
+      const level = (await g.ask("explorer.tree", { engine, parent: (await g.ask("explorer.tree", { engine })).nodes.find((n) => n.name === "/Script/ShooterGame").id }))
+        .nodes.find((n) => n.name === "PersistentLevel");
+      const rifle = (await g.ask("explorer.tree", { engine, parent: level.id, filter: "Rifle" })).nodes[0];
+      page = await g.ask("explorer.inspect", { engine, id: rifle.id });
+      const names = [{ name: "Fist", value: 0 }, { name: "Rifle", value: 1 }, { name: "Rocket", value: 10 }];
+      assert.deepEqual(row("Kind").choices, names);
+      assert.deepEqual(row("Mode").choices, names);
+      assert.equal(row("Slot").choices, undefined);
+      assert.equal(row("Kind").editable, true);
+      const ref = { engine, class: "Weapon", property: "Kind", object: "Rifle_3" };
+      assert.equal((await g.ask("ref.write", { ref, value: 10 })).value, 10);
+      await assert.rejects(g.ask("ref.write", { ref, value: 300 }), /did not take/);
+    });
     await test("paths into structs, arrays, maps and sets", async () => {
       assert.equal(await value("Pawn", "Stats.Level"), 7);
       assert.equal(await value("Pawn", "Location.Y"), 200.5);

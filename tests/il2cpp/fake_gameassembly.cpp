@@ -69,7 +69,7 @@ struct Class
     std::vector<Field*> fields;
     std::vector<Method*> methods;
     std::vector<Prop*> props;
-    bool valuetype = false, enumt = false;
+    bool valuetype = false, enumt = false, flags_enum = false;
     Type* enum_base = nullptr;
     int flags = 1;  // public
     size_t size = H;  // instance size (header included)
@@ -303,6 +303,7 @@ void build()
 {
     Image* core = image("mscorlib.dll");
     g_object = cls(core, "System", "Object", nullptr, 0x1C);
+    cls(core, "System", "FlagsAttribute", g_object);
     g_string = cls(core, "System", "String", g_object, 0x0E);
     g_int = cls(core, "System", "Int32", g_object, 0x08);
     g_float = cls(core, "System", "Single", g_object, 0x0C);
@@ -661,6 +662,21 @@ void build()
     wide_enum("Mask", numbers("UInt32", 0x09, 4), 4, "All", 0xFFFFFFFF);
     wide_enum("Big", g_long, 8, "Huge", 1ll << 40);
     wide_enum("Small", numbers("Int16", 0x06, 2), 2, "Minus", -1);
+    // Static enum values: an ordinary one, a [Flags] one and one with more names than a dropdown holds.
+    auto loadout = cls(game, "Game", "Loadout", g_object);
+    field(loadout, "team", p_team, 4, 0x10 | 6);
+    auto choice_enum = [&](const char* name, int count) {
+        auto* c = cls(game, "Game", name, g_object, 0x11);
+        c->valuetype = c->enumt = true;
+        c->enum_base = T(g_int);
+        for (int i = 0; i < count; i++)
+            memcpy(field(c, _strdup(("V" + std::to_string(i)).c_str()), c, 4, 0x10 | 0x40 | 6)->sdata, &i, 4);
+        return c;
+    };
+    auto bits = choice_enum("Bits", 3);
+    bits->flags_enum = true;
+    field(loadout, "bits", bits, 4, 0x10 | 6);
+    field(loadout, "many", choice_enum("Many", 65), 4, 0x10 | 6);
     // A Unity object the game destroys without making another.
     static void* ghost;
     auto phantom = cls(game, "Game", "Phantom", u_mono);
@@ -806,6 +822,7 @@ API void* il2cpp_class_from_type(void* t) { return ((Type*)t)->klass; }
 #endif
 API bool il2cpp_class_is_enum(void* k) { return ((Class*)k)->enumt; }
 API void* il2cpp_class_enum_basetype(void* k) { return ((Class*)k)->enum_base; }
+API bool il2cpp_class_has_attribute(void* k, void* attribute) { return ((Class*)k)->flags_enum && std::string(((Class*)attribute)->name) == "FlagsAttribute"; }
 API bool il2cpp_class_is_valuetype(void* k) { return ((Class*)k)->valuetype; }
 API int32_t il2cpp_class_value_size(void* k, uint32_t* align)
 {

@@ -20,7 +20,7 @@ function pickedOf(engine: EngineId, it: DiscoverItem): (Picked & { params?: Disc
   const { engine: _e, ...entry } = it.ref as Record<string, Json>;
   return {
     engine, label: `${it.owner}.${it.member}`, ref: { engine, ...it.ref }, valueType: it.action ? "float" : valueTypeOf(engine, it.type),
-    value: it.value, isMethod: it.action, boolArg: it.action && takesBool(it), params: it.action ? it.params : undefined, pin: { section: engine === "unity" ? "unity" : engine, name: `${it.owner}.${it.member}`, entry },
+    value: it.value, isMethod: it.action, boolArg: it.action && takesBool(it), params: it.action ? it.params : undefined, choices: it.action ? undefined : it.params?.[0]?.choices, pin: { section: engine === "unity" ? "unity" : engine, name: `${it.owner}.${it.member}`, entry },
   };
 }
 

@@ -86,12 +86,28 @@ For any game, even with no names to go on.
 
 ## Menu Builder
 
-Lay out an in-game menu: tabs, single features, *All features* (grouped, new ones show up on their own), headings, text and lines. The preview on the right works for real.
+Lay out an in-game menu from tabs and rows. The preview on the right works for real.
+
+| Row | Does |
+| --- | --- |
+| Feature | One of your features, with its own control |
+| All features | Every feature by group. New ones show up on their own |
+| Section | A title the player can click to fold the rows under it, up to the next section or subtab. It can start folded |
+| Subtab | A page inside a tab. Rows above the first subtab show on every page |
+| Heading, Text, Line | Labels and spacing |
+| Reset | A button that puts every value in the menu back to what it was when you saved the feature. It never turns a feature on or off. Players click it twice |
+
+**Show as** picks the control for a feature. A value starts as a slider, or as a dropdown when it has named choices. You can also pick minus and plus buttons, a number box, or only the checkbox. **Help text** shows in small print under the row.
+
+For a dropdown, add **Choices** to the feature: a name and a number for each. When the game itself has names for a value, Seer fills them in. A feature that calls a function can ask the player for its values: tick **Let the player change this** next to each one.
+
+While a player types in the menu, Seer's hotkeys pause so that letters do not set them off.
 
 - **Save** writes `mod_menu.json`. **Send to game** saves and turns the menu on. Its hotkey (Insert by default) shows or hides it.
 - Once it is in the game, the button reads **Update in game**: press it after changing the look or **Draw with**, and the game switches over. **Remove from game** takes the menu out and keeps it saved.
-- The status card says how the game will draw it: ImGui on DirectX 9, 11, 12 or OpenGL, Unity IMGUI in Unity Mono games, or inside your own mod's menu if it claimed the layout.
-- Vulkan games get the same menu as DirectX games. If Seer can not draw in one, it switches to the **Windows overlay**, which needs windowed or borderless mode. You can also pick that yourself. When Godot C# or Unity Mono reports exclusive Vulkan fullscreen, Seer switches to its in-engine UI. Other engines may require borderless mode, the browser pop-out, or hotkeys.
+- The status card says how the game will draw it: ImGui on DirectX 9, 11, 12, Vulkan or OpenGL, Unity IMGUI in Unity Mono games, Godot UI in Godot C# games, or inside your own mod's menu if it claimed the layout.
+- When Seer cannot draw inside a game, the same menu opens in its own window on top of the game. This happens by itself, for example in DirectX 8, DirectX 10 and older DirectDraw games. You can also pick it under **Draw with** as **Windows overlay**. No window can show over exclusive fullscreen. Switch the game to borderless or windowed, or use the browser pop-out or hotkeys.
+- In a few Unity games, keys you type in the menu also reach the game.
 - The browser asks before you close or reload the tab with unsaved menu changes.
 
 ![Menu Builder](screenshots/24-menu-builder.png)

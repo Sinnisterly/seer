@@ -92,6 +92,70 @@ std::thread& g_saver = *new std::thread;
 const char* slider_key(const State& s) { return s.def.value("kind", "") == "clamp" ? "clamp_min" : "value"; }
 double slider_value(const State& s) { return s.def.value(slider_key(s), s.def.value("value", 0.0)); }
 
+// What Reset goes back to. "value" is what the slider holds, so a clamp's lower limit.
+void keep_defaults(json& def)
+{
+    json d = json::object();
+    const char* key = def.value("kind", "") == "clamp" ? "clamp_min" : "value";
+    if (def.contains(key)) d["value"] = def[key];
+    if (def.contains("args")) d["args"] = def["args"];
+    def["defaults"] = std::move(d);
+}
+
+// The value as an input of this kind stores it, or nothing when it does not fit.
+std::optional<json> fit(const json& param, const json& value)
+{
+    const std::string kind = param.value("kind", "");
+    if (kind == "bool" && value.is_boolean()) return value;
+    if (kind == "string" && value.is_string()) return json(util::cut(value.get_ref<const std::string&>(), 256));
+    if (kind == "number" && value.is_number()) {
+        const double d = value.get<double>();
+        if (!std::isfinite(d)) return std::nullopt;
+        // A native call skips 5.0 where it takes 5.
+        if (value.is_number_float() && d == std::trunc(d) && std::abs(d) < 9e15) return json((int64_t)d);
+        return value;
+    }
+    if (kind == "enum")
+        for (auto& c : param.value("choices", json::array()))
+            if (c["value"] == value) return c["value"];
+    return std::nullopt;
+}
+
+json blank(const json& param)
+{
+    const std::string kind = param.value("kind", "");
+    if (kind == "bool") return false;
+    if (kind == "string") return "";
+    if (kind == "enum")
+        if (auto c = param.value("choices", json::array()); !c.empty()) return c[0]["value"];
+    return 0;
+}
+
+// What the input at this position holds now: the argument if it fits, else the default.
+json arg_at(const json& def, size_t pos, const json& param)
+{
+    for (const json& args : { def.value("args", json::array()), def.value("defaults", json::object()).value("args", json::array()) })
+        if (args.is_array() && pos < args.size())
+            if (auto v = fit(param, args[pos])) return *v;
+    return blank(param);
+}
+
+void put_arg(json& def, size_t pos, json value)
+{
+    json& args = def["args"];
+    if (!args.is_array()) args = json::array();
+    for (size_t i = args.size(); i < pos; i++) args.push_back(blank(def["params"][i]));
+    args[pos] = std::move(value);
+}
+
+// Saved inputs belong to these names and kinds. If a function's inputs change, they are dropped.
+json signature(const json& def)
+{
+    json out = json::array();
+    for (auto& p : def.value("params", json::array())) out.push_back({ p.value("name", ""), p.value("kind", "") });
+    return out;
+}
+
 // What goes on disk: each def plus whether it was on. Runtime state such as
 // "available" and "reason" is worked out again on every load. An exported menu only
 // keeps the player's choices.
@@ -105,6 +169,11 @@ json file_doc()
             auto& st = g_items[id];
             json& entry = doc["features"][id] = { { "enabled", st.enabled }, { "hotkey", hotkey::format(st.key) } };
             if (const char* key = slider_key(st); st.def.contains(key)) entry[key] = st.def[key];
+            // Only changed inputs, so a new export's own values are not hidden by old ones.
+            if (st.def.contains("params") && st.def.contains("args") && st.def["args"] != st.def["defaults"].value("args", json())) {
+                entry["args"] = st.def["args"];
+                entry["params"] = signature(st.def);
+            }
         }
         return doc;
     }
@@ -617,6 +686,32 @@ bool valid(const json& f, std::string& why)
     for (const char* k : { "hold", "enabled" })
         if (f.contains(k) && !f[k].is_boolean()) { why = std::string(k) + " must be true or false"; return false; }
     if (f.contains("patch_offset") && !f["patch_offset"].is_number_integer()) { why = "patch_offset must be a whole number"; return false; }
+    auto choice_list = [](const json& list, bool numbers) {
+        return list.is_array() && std::all_of(list.begin(), list.end(), [&](const json& c) {
+            return c.is_object() && c.contains("name") && c["name"].is_string() && c.contains("value") && (!numbers || c["value"].is_number());
+        });
+    };
+    if (f.contains("choices") && (!choice_list(f["choices"], true) || f["choices"].size() > 64)) {
+        why = "choices must be a list of up to 64 names with numbers";
+        return false;
+    }
+    if (f.contains("params")) {
+        bool ok = f["params"].is_array();
+        if (ok)
+            for (auto& p : f["params"]) {
+                const std::string kind = p.is_object() && p.contains("kind") && p["kind"].is_string() ? p["kind"].get<std::string>() : "";
+                ok = ok && (kind == "number" || kind == "bool" || kind == "string" || kind == "enum") && p.contains("name") && p["name"].is_string() &&
+                     (!p.contains("ask") || p["ask"].is_boolean()) && (!p.contains("choices") || choice_list(p["choices"], false));
+            }
+        if (!ok) { why = "params must be a list of inputs, each with a name and a kind of number, bool, string or enum"; return false; }
+    }
+    if (f.contains("defaults")) {
+        const json& d = f["defaults"];
+        if (!d.is_object() || (d.contains("value") && !d["value"].is_number()) || (d.contains("args") && !d["args"].is_array())) {
+            why = "defaults must hold a number value and a list of args";
+            return false;
+        }
+    }
     for (const char* k : { "value", "min", "max", "step", "clamp_min", "clamp_max", "on_value", "off_value" })
         if (f.contains(k) && !f[k].is_number()) { why = std::string(k) + " must be a number"; return false; }
     for (const char* k : { "group", "description", "hotkey", "value_type", "id" })
@@ -661,6 +756,7 @@ std::string add_state(json def, bool enabled)
     std::string id = def.value("id", "");
     if (id.empty() || g_items.count(id)) id = make_id(def.value("name", ""));
     def["id"] = id;
+    if (!def.contains("defaults")) keep_defaults(def);  // saved before Reset existed
     s.key = hotkey::parse(def.value("hotkey", ""));
     s.def = std::move(def);
     s.enabled = false;
@@ -756,6 +852,14 @@ std::vector<View> snapshot()
         v.max = s.def.value("max", v.kind == "scale" ? 10.0 : 1000.0);
         v.step = s.def.value("step", v.kind == "scale" ? 0.1 : 1.0);
         v.hotkey = hotkey::format(s.key);
+        v.choices = s.def.value("choices", json::array());
+        const json params = s.def.value("params", json::array());
+        for (size_t i = 0; v.kind == "call" && i < params.size(); i++) {
+            if (!params[i].value("ask", false)) continue;
+            json in = { { "name", params[i]["name"] }, { "kind", params[i]["kind"] }, { "value", arg_at(s.def, i, params[i]) } };
+            if (in["kind"] == "enum") in["choices"] = params[i].value("choices", json::array());
+            v.inputs.push_back(std::move(in));
+        }
         out.push_back(v);
     }
     return out;
@@ -796,6 +900,43 @@ bool toggle(const std::string& id)
 bool set_value(const std::string& id, double value)
 {
     return detail::set_feature_value(id, value);
+}
+
+bool set_input(const std::string& id, int index, const json& value)
+{
+    std::lock_guard lock(g_mutex);
+    auto it = g_items.find(id);
+    if (it == g_items.end() || kind_of(it->second) != "call") return false;
+    auto& def = it->second.def;
+    const json params = def.value("params", json::array());
+    for (size_t i = 0; i < params.size(); i++) {
+        if (!params[i].value("ask", false) || index-- != 0) continue;
+        auto v = fit(params[i], value);
+        if (!v) return false;
+        put_arg(def, i, std::move(*v));
+        queue_save();
+        changed();
+        return true;
+    }
+    return false;
+}
+
+void reset(const std::vector<std::string>& ids)
+{
+    std::lock_guard lock(g_mutex);
+    for (auto& id : ids) {
+        auto it = g_items.find(id);
+        if (it == g_items.end()) continue;
+        auto& def = it->second.def;
+        const json d = def.value("defaults", json::object());
+        // Key by key: the caller may be inside an engine call that is reading the rest of def.
+        for (auto [key, from] : { std::pair{ slider_key(it->second), "value" }, std::pair{ "args", "args" } }) {
+            if (d.contains(from)) def[key] = d[from];
+            else def.erase(key);
+        }
+    }
+    queue_save();
+    changed();
 }
 
 }
@@ -881,6 +1022,7 @@ void load_player()
                 log::warn("Features", "Packed feature {} skipped: {}", label(f), why);
                 continue;
             }
+            keep_defaults(f);  // an exported menu resets to what was exported
             bool on = false;
             std::string id = f.value("id", "");
             if (choices.contains(id) && choices[id].is_object()) {
@@ -890,6 +1032,11 @@ void load_player()
                 const char* key = f.value("kind", "") == "clamp" ? "clamp_min" : "value";
                 if (c.contains(key) && c[key].is_number()) f[key] = c[key];
                 if (c.contains("hotkey") && c["hotkey"].is_string()) f["hotkey"] = c["hotkey"];
+                const json params = f.value("params", json::array()), args = c.value("args", json::array());
+                if (c.value("params", json()) == signature(f) && args.is_array())
+                    for (size_t i = 0; i < params.size() && i < args.size(); i++)
+                        if (params[i].value("ask", false))
+                            if (auto v = fit(params[i], args[i])) put_arg(f, i, std::move(*v));
             }
             add_state(f, on);
         }
@@ -966,6 +1113,7 @@ json add(const json& def)
     d.erase("enabled");
     d.erase("available");
     d.erase("reason");
+    keep_defaults(d);
     // By id from here: a call made from an engine can add more behind this one.
     const std::string id = add_state(d, false);
     auto& s = g_items.at(id);
@@ -997,6 +1145,7 @@ json update(const std::string& id, const json& patch)
         if (k != "id" && k != "enabled" && k != "available" && k != "reason") candidate[k] = v;
     std::string why;
     if (!valid(candidate, why)) throw std::runtime_error(why);
+    keep_defaults(candidate);
     const bool was = s.enabled, waited = s.waiting;
     Busy busy(s);
     // A value that is already out of reach stays off if the edit cannot start it.

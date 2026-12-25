@@ -445,6 +445,7 @@ namespace Loathe.Bridge
                     try { v = f.GetValue(o); } catch (Exception e) { v = "(error: " + e.Message + ")"; }
                     var field = Value(f.Name, Unity.Friendly(f.FieldType), v, Unity.Simple(f.FieldType) && !f.IsLiteral && !f.IsInitOnly, owner);
                     if (prefix != null) PathLink(field, prefix + f.Name);
+                    AddChoices(field, f.FieldType);
                     rows.Add(field);
                 }
                 foreach (var p in t.GetProperties(Unity.All))
@@ -456,11 +457,27 @@ namespace Loathe.Bridge
                     var r = Value(p.Name, Unity.Friendly(p.PropertyType), v, Unity.Simple(p.PropertyType) && p.GetSetMethod(true) != null, owner);
                     if (prefix != null) PathLink(r, prefix + p.Name);
                     r["property"] = true;
+                    AddChoices(r, p.PropertyType);
                     rows.Add(r);
                 }
                 if (statics) break;
             }
             return rows;
+        }
+
+        public static List<object> EnumChoices(Type t)
+        {
+            var choices = new List<object>();
+            foreach (var v in Enum.GetValues(t))
+                choices.Add(J.Obj("name", v.ToString(), "value", Convert.ChangeType(v, Enum.GetUnderlyingType(t))));
+            return choices;
+        }
+
+        // Flags combine, so they are not a list to pick one from. A dropdown holds 64.
+        static void AddChoices(Dictionary<string, object> row, Type t)
+        {
+            if (t.IsEnum && !t.IsDefined(typeof(FlagsAttribute), false) && Enum.GetValues(t).Length <= 64)
+                row["choices"] = EnumChoices(t);
         }
 
         static List<object> Methods(Type type, bool statics)

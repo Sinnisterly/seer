@@ -95,6 +95,7 @@ struct Api
     F(int32_t, class_value_size, void*, uint32_t*)
     F(int, class_get_flags, void*)
     F(bool, class_is_interface, void*)
+    F(bool, class_has_attribute, void*, void*)
     F(void*, class_get_declaring_type, void*)
     F(void*, class_get_element_class, void*)
     F(int, class_array_element_size, void*)
@@ -167,7 +168,7 @@ public:
         L(domain_get) L(thread_attach) L(thread_current) L(thread_detach) L(domain_get_assemblies) L(assembly_get_image) L(image_get_name)
         L(image_get_class_count) L(image_get_class) L(class_get_name) L(class_get_namespace) L(class_get_parent)
         L(class_get_fields) L(class_get_methods) L(class_get_properties) L(class_from_name) L(class_get_type) L(class_from_type)
-        L(class_is_enum) L(class_enum_basetype) L(class_is_valuetype) L(class_value_size) L(class_get_flags) L(class_is_interface)
+        L(class_is_enum) L(class_enum_basetype) L(class_is_valuetype) L(class_value_size) L(class_get_flags) L(class_is_interface) L(class_has_attribute)
         L(class_get_declaring_type) L(class_get_element_class) L(class_array_element_size) L(class_is_assignable_from)
         L(field_get_name) L(field_get_offset) L(field_get_type) L(field_get_flags) L(field_static_get_value)
         L(field_static_set_value) L(property_get_name) L(property_get_get_method) L(property_get_set_method)
@@ -984,6 +985,7 @@ private:
     struct Cached { uintptr_t obj; void* field; };
     std::unordered_map<void*, Cached> m_inst_cache;
     std::map<std::string, void*> m_unity;
+    void* m_flags_attribute = nullptr;
     std::map<std::tuple<void*, std::string, int, std::string>, void*> m_method_cache;
     std::vector<void*> m_roots;
     std::chrono::steady_clock::time_point m_roots_at{};
@@ -1454,6 +1456,27 @@ private:
         return out;
     }
 
+    bool is_flags(void* k)
+    {
+        if (!m_api.class_has_attribute) return false;
+        if (!m_flags_attribute)
+            for (void* img : m_images)
+                if ((m_flags_attribute = class_named(img, "System", "FlagsAttribute"))) break;
+        bool has = false;
+        return m_flags_attribute && guarded([&] { has = m_api.class_has_attribute(k, m_flags_attribute); }).ok && has;
+    }
+
+    // The game's names for an enum member. Flags combine, so they are not a list, and a dropdown holds 64.
+    void add_choices(json& row, void* t)
+    {
+        if (!value_type(t)) return;
+        void* k = class_from(t);
+        if (!is_enum(k) || is_flags(k)) return;
+        const auto values = enum_values(k);
+        if (values.empty() || values.size() > 64) return;
+        for (auto& [n, v] : values) row["choices"].push_back({ { "name", n }, { "value", v } });
+    }
+
     // Instance fields of a struct that are plain numbers, with offsets into the unboxed data.
     std::vector<Field> struct_fields(void* k)
     {
@@ -1896,6 +1919,7 @@ private:
     {
         json v = o ? value_of(f.type, o + f.offset) : value_of(f.type, 0, &f);
         json r = member(f.name, f.type_name, v, "field", writable(f));
+        add_choices(r, f.type);
         if (!o && f.is_static) r["static"] = true;
         if (o) {
             r["offset"] = util::hex(f.offset);
@@ -1908,6 +1932,7 @@ private:
     {
         json v = p.get ? prop_value(p, o) : json("(set only)");
         json r = member(p.name, friendly(p.type), v, "field", p.set && editable(p.type));
+        add_choices(r, p.type);
         r["property"] = true;
         if (p.is_static) r["static"] = true;
         return linkify(r);
@@ -1965,6 +1990,7 @@ private:
             if (f.is_static || f.name.find('<') != std::string::npos) continue;
             json r = member(f.name, f.type_name, nullptr);
             r["offset"] = util::hex(f.offset);
+            add_choices(r, f.type);
             layout.push_back(r);
         }
         sections.push_back(section("Instance fields", layout));

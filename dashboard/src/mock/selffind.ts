@@ -1,10 +1,11 @@
 // Mock answers for the self-finding ops: game info, search, discover, the value
 // scanner, the in-game menu and the dumper. Kept apart from backend.ts so the
 // shapes are easy to compare with runtime/src/self/*.cpp.
-import type { FeatureView, GameHistory, Json } from "../protocol";
+import type { FeatureDef, FeatureView, GameHistory, Json, MenuTab } from "../protocol";
 import type { MockEngine } from "./engines";
 import { sim } from "./engines";
 import * as M from "./memory";
+import { resolve } from "../lib/menu";
 
 type Args = Record<string, Json>;
 type Emit = (event: string, data: unknown) => void;
@@ -22,7 +23,10 @@ interface Hooks {
   emit: Emit;
   engines: Record<string, MockEngine>;
   features: () => FeatureView[];
+  defs: () => FeatureDef[];
   act: (a: Args) => void;
+  input: (a: Args) => void;
+  reset: () => void;
   settings: () => { keyDashboard: string; hint: boolean; keyHint: string };
   log: (level: "info" | "warn" | "error", tag: string, text: string) => void;
 }
@@ -42,7 +46,25 @@ export class SelfFind {
   private scan = { busy: false, progress: 0, round: 0, type: "int32", message: "", tooMany: false, hits: [] as { addr: number; last: number; real: boolean }[] };
   private layout: Args = {
     version: 1, title: "Mod menu", hotkey: "Insert", accent: "", width: 380, renderer: "auto", enabled: false,
-    tabs: [{ name: "Self-found", items: [{ type: "all-features" }] }],
+    // One of every row and control, so the menu can be checked without a game.
+    tabs: [{ name: "Main", items: [
+      { type: "header", text: "Cheats" },
+      { type: "feature", id: "infinite-health-1", help: "You cannot die while this is on." },
+      { type: "separator" },
+      { type: "subtab", text: "Player" },
+      { type: "section", text: "Movement", folded: false },
+      { type: "feature", id: "stamina-boost-3", style: "stepper" },
+      { type: "feature", id: "god-mode", help: "Takes no damage." },
+      { type: "section", text: "World", folded: true },
+      { type: "feature", id: "difficulty", style: "dropdown" },
+      { type: "text", text: "Change this on the title screen." },
+      { type: "subtab", text: "Items" },
+      { type: "feature", id: "gold-2", style: "number" },
+      { type: "feature", id: "big-score", style: "number" },
+      { type: "feature", id: "give-item" },
+      { type: "feature", id: "hide-hud-5", style: "button" },
+      { type: "reset", text: "Reset to defaults" },
+    ] }, { name: "Self-found", items: [{ type: "all-features" }] }],
   };
   private visible = false;
   private claimed = "";
@@ -110,7 +132,9 @@ export class SelfFind {
       case "menu.resolved": return { menu: this.resolved(), revision: Date.now() };
       case "menu.act":
         if (a.op === "close") this.visible = false;
-        else this.h.act(a);
+        else if (a.op === "input") this.h.input(a);
+        else if (a.op === "reset") this.h.reset();
+        else if (a.op !== "typing") this.h.act(a);   // the mock has no hotkeys to hold back
         return { ok: true };
       case "menu.visible":
         this.visible = a.visible !== false;
@@ -310,25 +334,8 @@ export class SelfFind {
 
   // ---- menu ----
   private resolved() {
-    const feats = this.h.features();
-    const tabs = ((this.layout.tabs as Args[]) ?? []).map((t) => {
-      const items: Args[] = [];
-      for (const it of (t.items as Args[]) ?? []) {
-        if (it.type === "all-features") {
-          let group = "\u0001";
-          for (const f of feats) {
-            if (f.group !== group && f.group) items.push({ type: "header", text: f.group });
-            group = f.group;
-            items.push(featureItem(f, {}));
-          }
-          if (!feats.length) items.push({ type: "text", text: "No features yet. Make some in the web dashboard." });
-        } else if (it.type === "feature") {
-          const f = feats.find((x) => x.id === it.id);
-          items.push(f ? featureItem(f, it) : { type: "feature", id: it.id ?? "", text: it.text ?? String(it.id), available: false, reason: "this feature was deleted" });
-        } else items.push(it);
-      }
-      return { name: t.name, items };
-    });
+    const feats = this.h.features(), defs = this.h.defs();
+    const tabs = (this.layout.tabs as unknown as MenuTab[]).map((t) => ({ name: t.name, items: resolve(t.items, feats, defs) }));
     return { title: this.layout.title, hotkey: this.layout.hotkey, accent: this.layout.accent || "#FE0F24", width: this.layout.width, tabs };
   }
 
@@ -372,13 +379,6 @@ export class SelfFind {
     }, 350);
     return this.dump;
   }
-}
-
-function featureItem(f: FeatureView, it: Args) {
-  return {
-    type: "feature", id: f.id, text: (it.text as string) || f.name, style: it.style ?? "", tip: f.description, enabled: f.enabled, available: f.available,
-    reason: f.reason, hasValue: f.hasValue, value: f.value, min: f.min, max: f.max, step: f.step, hotkey: f.hotkey, isAction: f.isAction, group: f.group,
-  };
 }
 
 // "m_maxHealth" -> "max health"

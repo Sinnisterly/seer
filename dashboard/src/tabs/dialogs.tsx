@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import type { DiscoverParam, FeatureDef, FeatureKind, Json } from "../protocol";
+import type { Choice, DiscoverParam, FeatureDef, FeatureKind, FeatureParam, Json } from "../protocol";
 import { useStore } from "../lib/store";
 import { refFromExpr, type Picked } from "../lib/refs";
-import { parseNumber, parseValue } from "../lib/num";
+import { parseNumber, parseValue, wireNumber } from "../lib/num";
+import { parseChoices } from "../lib/menu";
 import { Dialog } from "../ui/Dialog";
-import { HotkeyInput } from "../ui/controls";
+import { HotkeyInput, IconBtn } from "../ui/controls";
 import { Icon } from "../ui/Icon";
 import { useToast } from "../ui/Toast";
 import { ParamFields, parseArgs, show } from "./CallDialog";
@@ -26,6 +27,35 @@ export function niceName(raw: string) {
   return words ? words[0].toUpperCase() + words.slice(1) : raw;
 }
 
+export type ChoiceRow = { name: string; value: string };
+export const choiceRows = (choices?: { name: string; value: unknown }[]): ChoiceRow[] => (choices && choices.length > 64 ? [] : choices ?? []).map((c) => ({ name: c.name, value: String(c.value) }));
+
+// The names a dropdown in a menu offers, each with the number the game gets.
+export function ChoicesEditor({ rows, onChange }: { rows: ChoiceRow[]; onChange: (rows: ChoiceRow[]) => void }) {
+  const set = (i: number, patch: Partial<ChoiceRow>) => onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  return (
+    <fieldset className="col" style={{ gap: 6, minWidth: 0 }}>
+      <legend>Dropdown choices (optional)</legend>
+      <small className="muted">Only needed if a menu shows this value as a dropdown list. Give each choice a name and the number the game uses for it.</small>
+      {rows.map((r, i) => (
+        <div key={i} className="row">
+          <input className="input sm grow" size={8} aria-label={`Choice ${i + 1} name`} placeholder="Name, like Hard" maxLength={64} value={r.name} onChange={(e) => set(i, { name: e.target.value })} />
+          <input className="input sm mono" style={{ width: 110, flex: "none" }} aria-label={`Choice ${i + 1} number`} placeholder="Number" inputMode="decimal" value={r.value} onChange={(e) => set(i, { value: e.target.value })} />
+          <IconBtn icon="x" danger tip={`Remove choice ${i + 1}`} onClick={() => onChange(rows.filter((_, j) => j !== i))} />
+        </div>
+      ))}
+      <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} disabled={rows.length >= 64} onClick={() => onChange([...rows, { name: "", value: "" }])}><Icon name="plus" size={12} /> Add a choice</button>
+    </fieldset>
+  );
+}
+
+export function featureParams(params: DiscoverParam[], ask: boolean[]): FeatureParam[] {
+  return params.map((p, i) => ({
+    name: p.name, kind: p.kind, ask: !!ask[i],
+    ...(p.choices ? { choices: p.choices.map((c): Choice => ({ name: c.name, value: wireNumber(c.value as number | string) })) } : {}),
+  }));
+}
+
 export function FeatureDialog({ picked, onClose, onSaved }: { picked: (Picked & { params?: DiscoverParam[] }) | null; onClose: () => void; onSaved?: () => void }) {
   const { t } = useStore();
   const toast = useToast();
@@ -43,6 +73,8 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: (Picked & 
   const [hold, setHold] = useState(false);
   const [busy, setBusy] = useState(false);
   const [argText, setArgText] = useState<string[]>([]);
+  const [ask, setAsk] = useState<boolean[]>([]);
+  const [choices, setChoices] = useState<ChoiceRow[]>([]);
   const isMethod = !!picked?.isMethod;
   const native = picked?.engine === "native";
 
@@ -64,13 +96,16 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: (Picked & 
     setBytes(picked.bytes ?? "90 90 90 90 90");
     setHotkey("");
     setArgText([]);
+    setAsk([]);
+    setChoices(choiceRows(picked.choices));
   }, [picked]);
 
   const boolArg = !!picked?.boolArg;
   const allowed = kinds.filter((k) =>
     isMethod
       ? k.method || (k.value === "toggle" && boolArg) || (k.value === "patch" && native)
-      : !k.method && (k.value !== "patch" || native));
+      // Named choices are not amounts, so there is nothing to multiply or keep in a range.
+      : !k.method && (k.value !== "patch" || native) && !(picked?.choices && (k.value === "scale" || k.value === "clamp")));
   const isBool = valueType === "bool";
   const num = (x: string) => (isBool ? Number(x) !== 0 : parseValue(x));
   const hasValue = ["freeze", "set", "scale", "clamp"].includes(kind);
@@ -106,7 +141,8 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: (Picked & 
     try {
       if (hasValue) Object.assign(def, { value: parseValue(value), min: parseNumber(min), max: parseNumber(max), step: valueType.includes("int") ? 1 : kind === "scale" ? 0.1 : 0.5 });
       if (kind === "clamp") Object.assign(def, { clamp_min: parseNumber(min), clamp_max: parseNumber(max) });
-      if (params.length) def.args = parseArgs(params, argText);
+      if (params.length) Object.assign(def, { args: parseArgs(params, argText), params: featureParams(params, ask) });
+      if (hasValue && choices.length) def.choices = parseChoices(choices);
       if (kind === "toggle" && !isMethod) Object.assign(def, { on_value: Number(num(onValue)), off_value: Number(num(offValue)), hold });
     } catch (e) {
       return toast("warn", "Check the values", e instanceof Error ? e.message : String(e));
@@ -159,7 +195,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: (Picked & 
       {params.length > 0 && (
         <fieldset className="col" style={{ gap: 8 }}>
           <legend>Values sent when it runs</legend>
-          <ParamFields params={params} text={argText} onChange={setArgText} />
+          <ParamFields params={params} text={argText} onChange={setArgText} ask={ask} onAsk={setAsk} />
         </fieldset>
       )}
       {hasValue && (
@@ -174,6 +210,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: (Picked & 
           <label className="field"><span>Max</span><input className="input mono" value={max} onChange={(e) => setMax(e.target.value)} /></label>
         </div>
       )}
+      {hasValue && <ChoicesEditor rows={choices} onChange={setChoices} />}
       {kind === "toggle" && isMethod && (
         <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>On calls <span className="mono">{picked?.label}(true)</span>. Off calls it with <span className="mono">false</span>.</p>
       )}
