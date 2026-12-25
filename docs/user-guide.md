@@ -105,12 +105,37 @@ While a player types in the menu, Seer's hotkeys pause so that letters do not se
 
 - **Save** writes `mod_menu.json`. **Send to game** saves and turns the menu on. Its hotkey (Insert by default) shows or hides it.
 - Once it is in the game, the button reads **Update in game**: press it after changing the look or **Draw with**, and the game switches over. **Remove from game** takes the menu out and keeps it saved.
-- The status card says how the game will draw it: ImGui on DirectX 9, 11, 12, Vulkan or OpenGL, Unity IMGUI in Unity Mono games, Godot UI in Godot C# games, or inside your own mod's menu if it claimed the layout.
+- Seer draws the menu itself, so it looks the same in every game on DirectX 9, 11, 12, Vulkan and OpenGL. If that does not work in a Unity Mono or Godot C# game, the game's own UI draws a simpler menu in your colors. The status card says which one is in use, or that your own mod's menu claimed the layout.
 - When Seer cannot draw inside a game, the same menu opens in its own window on top of the game. This happens by itself, for example in DirectX 8, DirectX 10 and older DirectDraw games. You can also pick it under **Draw with** as **Windows overlay**. No window can show over exclusive fullscreen. Switch the game to borderless or windowed, or use the browser pop-out or hotkeys.
 - In a few Unity games, keys you type in the menu also reach the game.
 - The browser asks before you close or reload the tab with unsaved menu changes.
 
 ![Menu Builder](screenshots/24-menu-builder.png)
+
+### Change how it looks
+
+Open **Look** next to **Pages and rows**. Pick a layout and a theme, then change anything you like. The preview follows along, and **Checkered**, **Light** and **Dark** behind it show how see-through the menu is.
+
+| Layout | What you get |
+| --- | --- |
+| Sidebar | Pages down the left side |
+| Top bar | Pages along the top, with a details panel |
+| Dock | Two columns with pages along the bottom |
+| Wide | Two columns with a details panel |
+| Panels | Separate floating panels |
+| Compact | A small, simple window. Menus from older versions open as this |
+
+A layout never changes your colors, and a theme never moves anything. The themes are Slate, Orbit, Ember, Midnight and Paper.
+
+- **Arrangement**: where the page list goes, one or two columns, the size, and the space between rows. **Details panel** shows the help for the row you point at. **Separate panels** splits the menu into pieces.
+- **Background**: one color, a gradient, or your own picture. Add stripes, dots or a grid on top. **Opacity** goes from solid to fully clear, and the text and buttons stay solid.
+- **Colors and shape**: every color, the corners and the border. Seer warns you when text would be hard to read.
+- **Font**: one that comes with Windows, your own `.ttf` or `.otf` file, or one from the game's folder. A game font is read from the player's own copy of the game and is never put in your menu. Check that the license of a font you add lets you share it.
+- **Logo**: a picture next to the title. For an icon on a page, open the page under **Pages and rows** and use **Page icon**: pick a built-in one or your own picture.
+
+Pictures and fonts you add are kept in the `mod_menu_files` folder next to the DLL. An exported menu carries the ones it uses.
+
+In the game, drag the top of the menu to move it and drag its bottom corner to make it bigger or smaller. Double-click the corner to undo both. Seer remembers the place and size in `seer_menu.json`.
 
 ### Export as a standalone DLL
 

@@ -12,6 +12,7 @@
 #include "loathe/paths.hpp"
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
+#include "self/look.hpp"
 
 #include <windows.h>
 
@@ -22,7 +23,7 @@ namespace loathe::detail {
 
 namespace {
 constexpr char kMagic[8] = { 'S', 'E', 'E', 'R', 'P', 'A', 'K', '1' };
-constexpr uint64_t kMaxPack = 8ull << 20;  // menus and features are small; anything bigger is not ours
+constexpr uint64_t kMaxPack = 32ull << 20;  // pictures and fonts take the most; anything bigger is not ours
 const char* kCredit = "Made with Seer";
 
 std::wstring module_file(HMODULE m)
@@ -141,6 +142,7 @@ std::string build_export(std::string& why)
         { "menu", layout },
         { "features", feats },
         { "offsets", targets::document() },
+        { "files", self::files_packed(layout) },
     };
     std::string text = p.dump();
     uint64_t len = text.size();

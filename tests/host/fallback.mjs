@@ -18,7 +18,9 @@ async function run(name, exe, args, fail, check) {
     tabs: [{name: "Main", items: [{type: "text", text: "hello"}]}]}));
   const env = {...process.env, SEER_GAMES_DIR: join(dir, "games")};
   delete env.SEER_TEST_IMGUI_FAIL;
-  if (fail) env.SEER_TEST_IMGUI_FAIL = fail;
+  delete env.SEER_TEST_DX12_QUEUE;
+  if (typeof fail === "object") Object.assign(env, fail);
+  else if (fail) env.SEER_TEST_IMGUI_FAIL = fail;
   // Not windowsHide: the 15 seconds only count while the game window is showing.
   const child = spawn(join(dir, basename(exe)), args, {cwd: dir, env});
   let out = "";
@@ -67,6 +69,17 @@ const cases = [
     assert.ok(took >= 0, "the window never took over");
     assert.match(log.slice(took), ingame);
     assert.match(log.slice(took), /Drawing on DirectX 11/);
+  }],
+  // Godot presents through a composition swap chain, which names no window.
+  ["a DirectX 12 composition swap chain", host, ["dx12comp", "14", "recreate"], "", (log, out) => {
+    assert.match(log, /DirectX 12 command queue (came from the swap chain|was seen)/);
+    assert.match(log, /Drawing on DirectX 12/);
+    assert.doesNotMatch(log, window_);
+  }],
+  ["a DirectX 12 swap chain that will not name its queue", host, ["dx12", "14"], {SEER_TEST_DX12_QUEUE: "seen"}, log => {
+    assert.match(log, /DirectX 12 command queue is the game's direct queue/);
+    assert.match(log, /Drawing on DirectX 12/);
+    assert.doesNotMatch(log, window_);
   }],
   ["a game that draws keeps the menu inside it", host, ["dx11", "24"], "", (log, out) => {
     assert.match(log, /Drawing on DirectX 11/);

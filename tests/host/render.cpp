@@ -1,5 +1,5 @@
 // RenderGame.exe: a fake game that draws with DirectX 9, 11, 12 or OpenGL, to test
-// the in-game overlay. Usage: RenderGame.exe dx9|dx11|dx12|gl <seconds> [recreate]
+// the in-game overlay. Usage: RenderGame.exe dx9|dx11|dx12|dx12comp|gl <seconds> [recreate]
 // With "recreate", halfway through it drops its swap chain (DirectX 9: its device) and
 // makes a new one on the same window, as games do on settings changes. Exit code 2
 // means that failed. The overlay is drawing again when seer.log says so a second time.
@@ -36,6 +36,8 @@ struct Dx12
     HANDLE event = nullptr;
     UINT step = 0;
 
+    bool composition = false;  // a swap chain for DirectComposition, which names no window
+
     bool init(HWND wnd)
     {
         if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), (void**)&dev))) return false;
@@ -71,7 +73,13 @@ struct Dx12
         d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         d.SampleDesc.Count = 1;
         IDXGISwapChain1* sc1 = nullptr;
-        if (FAILED(factory->CreateSwapChainForHwnd(queue, wnd, &d, nullptr, nullptr, &sc1))) return false;
+        if (composition) {
+            RECT area{};
+            GetClientRect(wnd, &area);
+            d.Width = area.right;
+            d.Height = area.bottom;
+            if (FAILED(factory->CreateSwapChainForComposition(queue, &d, nullptr, &sc1))) return false;
+        } else if (FAILED(factory->CreateSwapChainForHwnd(queue, wnd, &d, nullptr, nullptr, &sc1))) return false;
         sc1->QueryInterface(__uuidof(IDXGISwapChain3), (void**)&sc);
         sc1->Release();
         for (UINT i = 0; i < 2; i++) {
@@ -151,7 +159,7 @@ static bool frame10(ID3D10Device* dev, IDXGISwapChain* sc, const float (&colour)
 int main(int argc, char** argv)
 {
     const char* mode = argc > 1 ? argv[1] : "dx11";
-    bool gl = strcmp(mode, "gl") == 0, dx9 = strcmp(mode, "dx9") == 0, dx12 = strcmp(mode, "dx12") == 0;
+    bool gl = strcmp(mode, "gl") == 0, dx9 = strcmp(mode, "dx9") == 0, dx12 = strncmp(mode, "dx12", 4) == 0;
     bool dx10 = strcmp(mode, "dx10") == 0;
     // gdi never touches a graphics DLL. late does the same, then starts DirectX 11 after 20 seconds.
     bool late = strcmp(mode, "late") == 0, gdi = late || strcmp(mode, "gdi") == 0;
@@ -234,6 +242,7 @@ int main(int argc, char** argv)
             return 1;
         }
     } else if (dx12) {
+        d12.composition = strcmp(mode, "dx12comp") == 0;
         if (!d12.init(wnd)) {
             printf("no d3d12\n");
             return 1;

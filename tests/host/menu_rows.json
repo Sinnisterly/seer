@@ -1,8 +1,53 @@
 {
   "accent": "#3FB950",
   "hotkey": "Insert",
+  "look": {
+    "background": {
+      "angle": 180,
+      "color": "#111418",
+      "color2": "#1D2128",
+      "fit": "fill",
+      "image": "",
+      "kind": "color",
+      "opacity": 96,
+      "strength": 10,
+      "texture": "none"
+    },
+    "border": 1,
+    "colors": {
+      "dim": "#9AA3AE",
+      "field": "#0A0B0E",
+      "line": "#2A2F37",
+      "row": "#FFFFFF",
+      "text": "#F0F2F5"
+    },
+    "corners": 8,
+    "font": {
+      "kind": "system",
+      "name": "Segoe UI",
+      "size": 17
+    },
+    "layout": {
+      "columns": 1,
+      "details": false,
+      "height": 0,
+      "pages": "top",
+      "spacing": 6,
+      "split": false
+    },
+    "logo": "",
+    "preset": "",
+    "row_opacity": 5,
+    "theme": ""
+  },
+  "place": {
+    "scale": 1.0,
+    "x": -1.0,
+    "y": -1.0
+  },
   "tabs": [
     {
+      "icon": "",
       "items": [
         {
           "key": "0/0",
@@ -319,6 +364,7 @@
       "name": "Main"
     },
     {
+      "icon": "",
       "items": [
         {
           "available": true,

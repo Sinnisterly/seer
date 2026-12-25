@@ -142,7 +142,6 @@ struct Window
         io.IniFilename = nullptr;
         io.LogFilename = nullptr;
         io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
-        load_font();
         rows.act = [](json a) {
             try {
                 menu::act(a);
@@ -209,9 +208,9 @@ struct Window
         LONG_PTR ex = GetWindowLongPtrW(wnd, GWL_EXSTYLE);
         LONG_PTR next = frame.menu_shown() ? ex & ~WS_EX_TRANSPARENT : ex | WS_EX_TRANSPARENT;
         if (ex != next) SetWindowLongPtrW(wnd, GWL_EXSTYLE, next);
-        if (frame.menu_shown()) ClipCursor(nullptr);
 
         auto& io = ImGui::GetIO();
+        if (rows.prepare(frame.menu, (float)height)) ImGui_ImplDX11_InvalidateDeviceObjects();
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         io.MouseDrawCursor = frame.menu_shown() && io.WantCaptureMouse;

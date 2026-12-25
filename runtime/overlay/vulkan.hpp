@@ -250,6 +250,13 @@ bool vk_draw(VkQueue queue, VkSwapchainKHR sc, uint32_t index, const VkPresentIn
     auto& m = gvk.image[index];
     if (vk.WaitForFences(gvk.dev, 1, &m.fence, VK_TRUE, 1000000000ull) != VK_SUCCESS) return false;
 
+    g_rows.atlas.darken = vk_srgb(gvk.format);  // as the colors below
+    if (stale_fonts()) {
+        // Every earlier frame has to be done with the old texture before it is replaced.
+        for (auto& i : gvk.image)
+            if (i.fence) vk.WaitForFences(gvk.dev, 1, &i.fence, VK_TRUE, 1000000000ull);
+        ImGui_ImplVulkan_CreateFontsTexture();
+    }
     ImGui_ImplVulkan_NewFrame();
     begin_frame();
     auto* data = ImGui::GetDrawData();

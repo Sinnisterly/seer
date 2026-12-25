@@ -3,6 +3,7 @@
 #include "self/self.hpp"
 #include "loathe/engine.hpp"
 #include "loathe/menu.hpp"
+#include "../../runtime/overlay/cursor_hold.hpp"
 
 #include <cstdio>
 #include <string>
@@ -22,8 +23,13 @@ struct Fake : loathe::Engine
     json invoke(const json&) override { return {}; }
     json classes(const json&) override { return {}; }
     json class_info(const json&) override { return {}; }
+    std::string cursor;  // the cursor calls, in order
     json menu(const json& a) override
     {
+        if (a.value("op", "") == "cursor") {
+            cursor += a.value("free", false) ? "free " : "give ";
+            return json::object();
+        }
         if (a.value("op", "") == "update") {
             ++updates;
             return { { "installed", true }, { "error", nullptr } };
@@ -52,6 +58,41 @@ int main()
     loathe::self::feed_managed(fake, "unity", true, true, last_sent);
     CHECK(fake.updates == 1);
     CHECK(reason() == "unity UI failed: Unity could not draw the menu: boom");
+
+    // The game's cursor is freed on every pass while a menu is open, and given back once.
+    Fake game;
+    bool held = false;
+    loathe::self::game_cursor(game, false, held);
+    CHECK(game.cursor.empty());
+    loathe::self::game_cursor(game, true, held);
+    loathe::self::game_cursor(game, true, held);
+    loathe::self::game_cursor(game, false, held);
+    loathe::self::game_cursor(game, false, held);
+    CHECK(game.cursor == "free free give ");
+
+    // With the menu open the game can neither move nor confine the cursor, and a raw mouse looks still.
+    namespace cursor = loathe::overlay::cursor;
+    POINT before{}, after{};
+    RECT clip{}, now{};
+    const RECT small{ 0, 0, 50, 50 };
+    cursor::hold(true);
+    GetClipCursor(&clip);
+    ClipCursor(&small);
+    GetClipCursor(&now);
+    CHECK(EqualRect(&clip, &now));
+    CHECK(cursor::clipped && EqualRect(&cursor::wish, &small));  // the game's newest wish is kept
+    GetCursorPos(&before);
+    SetCursorPos(before.x > 100 ? before.x - 40 : before.x + 40, before.y);
+    GetCursorPos(&after);
+    CHECK(before.x == after.x && before.y == after.y);
+    RAWINPUT raw{};
+    raw.header.dwType = RIM_TYPEMOUSE;
+    raw.data.mouse.lLastX = 9;
+    raw.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_1_DOWN | RI_MOUSE_BUTTON_2_UP;
+    cursor::still(raw);
+    CHECK(raw.data.mouse.lLastX == 0 && raw.data.mouse.usButtonFlags == RI_MOUSE_BUTTON_2_UP);
+    cursor::wish = clip;  // never confine the mouse of whoever runs the test
+    cursor::hold(false);
 
     std::printf("%d failures\n", failures);
     return failures != 0;

@@ -12,6 +12,7 @@ namespace Loathe.Bridge
     {
         static object layer, hint, panel, title;
         static GodotView view;
+        static string themed;
         static readonly MenuState State = new MenuState();
         static readonly List<object> Actions = new List<object>();
 
@@ -63,7 +64,41 @@ namespace Loathe.Bridge
             }
             panel = null;
             view = null;
+            themed = null;
             if (State.Typing(false, 0) == false) Act("op", "typing", "on", false);
+        }
+
+        // The look's colors and text size. A game whose Godot lacks one of these keeps its own theme.
+        static void Dress(object panel, Map menu)
+        {
+            var look = MenuLook.Of(menu);
+            var key = Json.Write(J.Obj("look", MenuRows.Get(menu, "look"), "accent", J.Str(menu, "accent")));
+            if (key == themed) return;
+            themed = key;
+            try
+            {
+                Func<string, object> name = s => Activator.CreateInstance(Unity.T("Godot.StringName"), s);
+                Func<float[], object> color = c => Activator.CreateInstance(Unity.T("Godot.Color"), c[0], c[1], c[2], c[3]);
+                if (look.Back != null)
+                {
+                    var box = Activator.CreateInstance(Unity.T("Godot.StyleBoxFlat"));
+                    Set(box, "BgColor", color(look.Back));
+                    GodotView.Do(panel, "AddThemeStyleboxOverride", name("panel"), box);
+                }
+                var theme = Activator.CreateInstance(Unity.T("Godot.Theme"));
+                if (look.Size > 0) Set(theme, "DefaultFontSize", look.Size);
+                if (look.Text != null)
+                    foreach (var type in new[] { "Label", "Button", "CheckBox", "LineEdit" })
+                        GodotView.Do(theme, "SetColor", name("font_color"), name(type), color(look.Text));
+                if (look.Text != null) GodotView.Do(theme, "SetColor", name("font_unselected_color"), name("TabBar"), color(look.Text));
+                if (look.Accent != null)
+                {
+                    GodotView.Do(theme, "SetColor", name("font_selected_color"), name("TabBar"), color(look.Accent));
+                    GodotView.Do(theme, "SetColor", name("font_pressed_color"), name("CheckBox"), color(look.Accent));
+                }
+                Set(panel, "Theme", theme);
+            }
+            catch { }
         }
 
         public static object Update(Map args)
@@ -121,6 +156,7 @@ namespace Loathe.Bridge
                         view = new GodotView(outer, State);
                     }
                     Set(title, "Text", J.Str(menu, "title", "Seer") + "   [Close]");
+                    Dress(panel, menu);
                     view.Render(menu);
                 }
                 catch
@@ -184,7 +220,7 @@ namespace Loathe.Bridge
         }
 
         // Godot adds optional parameters between versions.
-        static object Do(object node, string name, params object[] args)
+        internal static object Do(object node, string name, params object[] args)
         {
             foreach (var m in node.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance))
             {

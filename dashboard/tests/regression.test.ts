@@ -10,6 +10,9 @@ import { indented, moveItem, parseChoices, resolve, stylesFor } from "../src/lib
 import { stepped } from "../src/lib/num";
 import { MenuPreview } from "../src/tabs/MenuPreview";
 import type { DiscoverParam } from "../src/protocol";
+import { MENU_ICONS, svgPath } from "../src/lib/menuIcons";
+import { plainName, sendFile, usedFiles } from "../src/lib/menuFiles";
+import { applyLayout, applyTheme, contrast, DEFAULT_LOOK, fillLook, LAYOUTS, readability, THEMES } from "../src/lib/menuLooks";
 import { ParamFields } from "../src/tabs/CallDialog";
 import { ChoicesEditor, choiceRows, featureParams } from "../src/tabs/dialogs";
 import type { Member } from "../src/protocol";
@@ -519,7 +522,7 @@ test("menu test rows use only fields the runtime sends", () => {
     for (const r of rows(file)) assert.deepEqual(Object.keys(r).filter((k) => !real.get(r.type)?.includes(k)), [], `${file}: ${r.type} ${r.id ?? ""}`);
   const all = rows("../../tests/host/menu_rows.json") as never;
   const html = renderToStaticMarkup(createElement(MenuPreview, { title: "T", hotkey: "F1", accent: "", width: 380, tabs: [{ name: "Main", items: all }], onAct: () => {} }));
-  assert.match(html, /ig-section/);
+  assert.match(html, /gm-section/);
 });
 
 test("A value with named choices is saved with them, on its current one", () => {
@@ -581,4 +584,83 @@ test("the mock dump writes only what was asked, keeps the old request and report
   const old = mock();
   assert.ok(old.call<DumpStatus>("dump.run", { parts: ["native"] }).busy);
   old.stop();
+});
+
+test("the game menu and the dashboard draw the same icons", () => {
+  const hpp = readFileSync(new URL("../../runtime/overlay/icons.hpp", import.meta.url), "utf8");
+  const game = Object.fromEntries([...hpp.matchAll(/\{ "(\w+)", "([^"]*)" \},/g)].map((m) => [m[1], m[2]]));
+  assert.deepEqual(game, MENU_ICONS);
+  assert.equal(Object.keys(game).length, 30);
+  for (const path of Object.values(game))
+    assert.match(path, /^(?:(?:[ML] [\d.]+ [\d.]+|Z|O [\d.]+ [\d.]+ [\d.]+)(?: |$))+$/);
+});
+
+test("themes are readable and a layout and a theme leave each other alone", () => {
+  const menu = { version: 1, title: "T", hotkey: "F1", accent: "#123456", width: 500, renderer: "auto" as const, enabled: false, tabs: [] };
+  for (const t of THEMES) {
+    const look = applyTheme(menu, t.id).look!;
+    for (const text of [look.colors.text, look.colors.dim]) assert.ok(readability(look, text) >= 4.5, `${t.id} ${text}`);
+    assert.ok(contrast(t.accent, look.background.color) >= 4.5, `${t.id} accent`);
+    assert.deepEqual(fillLook(look), look, t.id);
+  }
+  assert.ok(THEMES.filter((t) => t.skin.background.kind === "gradient" || t.skin.background.texture !== "none").length >= 2);
+  for (const l of LAYOUTS) {
+    const themed = applyTheme(menu, "paper"), placed = applyLayout(themed, l.id);
+    assert.deepEqual([placed.accent, placed.look!.colors, placed.look!.background, placed.look!.font, placed.look!.layout.spacing],
+      [themed.accent, themed.look!.colors, themed.look!.background, themed.look!.font, themed.look!.layout.spacing]);
+    const again = applyTheme(placed, "ember");
+    assert.equal(again.width, l.width);
+    assert.deepEqual({ ...again.look!.layout, spacing: 0 }, { ...placed.look!.layout, spacing: 0 });
+  }
+  assert.deepEqual(fillLook(undefined), DEFAULT_LOOK);
+  assert.equal(fillLook({ corners: 999, layout: { columns: 7, height: 10 }, colors: { text: "red" } }).corners, 24);
+});
+
+test("the preview follows the look: pages, details, panels, columns, icons, logo and background", () => {
+  const menu = { version: 1, title: "T", hotkey: "F1", accent: "#123456", width: 380, renderer: "auto" as const, enabled: false, tabs: [] };
+  const look = applyLayout(applyTheme(menu, "midnight"), "panels").look!;
+  look.logo = "logo-a.png";
+  Object.assign(look.background, { kind: "gradient", color: "#0B1026", color2: "#251650", angle: 135, texture: "dots" });
+  const items = [{ type: "feature", id: "a", text: "Speed", help: "How fast you run.", enabled: false }] as ResolvedItem[];
+  const tabs = [{ name: "Main", icon: "sword", items }, { name: "More", icon: "file:icon-b.png", items: [] }];
+  const draw = (l: typeof look, t = tabs) => renderToStaticMarkup(createElement(MenuPreview, {
+    title: "T", hotkey: "F1", accent: "", width: 860, look: l, tabs: t, files: { "logo-a.png": "data:image/png;base64,AA", "icon-b.png": "data:image/png;base64,BB" }, onAct: () => {},
+  }));
+  const html = draw(look);
+  for (const part of ["gm-pages-left split", "gm-side gm-panel", "gm-details gm-panel", "gm-title gm-panel", 'class="gm-logo"', 'role="switch"', "data:image/png;base64,BB", "radial-gradient", "linear-gradient(135deg, #0B1026, #251650)", ">Close<"]) assert.ok(html.includes(part), part);
+  assert.ok(html.includes(svgPath(MENU_ICONS.sword)));
+  assert.ok(!html.includes("How fast you run."), "help moves to the details panel");
+  const plain = draw(fillLook({ layout: { columns: 2 } }), [tabs[0]]);
+  assert.ok(plain.includes("gm-rows two") && plain.includes("How fast you run.") && !plain.includes('aria-label="Menu tabs"') && !plain.includes("gm-details"));
+  assert.deepEqual(usedFiles(look, tabs), ["icon-b.png", "logo-a.png"]);
+  assert.equal(svgPath("O 12 12 4"), "M 8 12 a 4 4 0 1 0 8 0 a 4 4 0 1 0 -8 0");
+});
+
+test("odd file names are made plain and big files are sent in parts the mock puts together", async () => {
+  assert.equal(plainName("Caf\u00e9 (final)..v2 \ud83d\ude80.PNG", "png", "bg-"), "bg-Cafe _final_.v2.png");
+  assert.equal(plainName("../..", "ttf"), "file.ttf");
+  const backend = new MockBackend(() => {});
+  let requests = 0;
+  const request = async <T,>(op: string, args: object = {}) => {
+    const reply = backend.handle({ id: ++requests, op, args: args as never });
+    if (!reply.ok) throw new Error(reply.error);
+    return reply.result as T;
+  };
+  try {
+    const bytes = new Uint8Array(700 * 1024).map((_, i) => i % 251);
+    await sendFile(request, "big.ttf", bytes);
+    assert.equal(requests, 2);
+    const got = await request<{ data: string }>("menu.file.get", { name: "big.ttf" });
+    assert.deepEqual(new Uint8Array(Buffer.from(got.data, "base64")), bytes);
+    assert.equal((await request<{ files: { kind: string }[] }>("menu.files")).files[0].kind, "font");
+    await assert.rejects(sendFile(request, "../x.png", bytes), /plain name/);
+    const old = await request<{ layout: { width: number; accent: string; look: typeof DEFAULT_LOOK } }>("menu.get");
+    assert.deepEqual([old.layout.width, old.layout.accent, old.layout.look], [380, "", DEFAULT_LOOK]);
+    const set = await request<{ layout: { look: typeof DEFAULT_LOOK } }>("menu.set", { layout: { look: { corners: 99 } }, send: false });
+    assert.equal(set.layout.look.corners, 24);
+    const resolved = await request<{ menu: { look: object; place: object; tabs: { icon: string }[] } }>("menu.resolved");
+    assert.ok(resolved.menu.look && resolved.menu.place && resolved.menu.tabs.every((t) => t.icon === ""));
+  } finally {
+    backend.stop();
+  }
 });

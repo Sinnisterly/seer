@@ -5,7 +5,7 @@ A modding SDK that builds into one proxy DLL (`version.dll` by default). The uni
 - **Export forwarding.** The game still gets the real `version.dll` functions. Unknown exes only forward and do nothing else.
 - **Self-healing offsets.** Targets are found by several anchors (signatures, string refs, RTTI). When an update moves something, the runtime finds it again, re-binds it live, and writes a dated dump you can review and save.
 - **Seer, a local web dashboard.** Finds the game's engine, version and graphics API by itself. Discover lists likely cheats by name, Find a value scans memory for a number you can see, and the Explorer browses and searches the whole game. Save what works as features.
-- **An in-game menu builder.** Lay out your features, preview them, and send the menu to the game. Seer uses ImGui on DirectX 9, 11 and 12, Vulkan and OpenGL, Unity IMGUI in Mono games, and Godot UI in Godot C# games. In other games the menu opens in a window on top.
+- **An in-game menu builder.** Lay out your features, preview them, and send the menu to the game. Pick a layout and a theme, then change the colors, background, font, icons and logo. Seer draws it on DirectX 9, 11 and 12, Vulkan and OpenGL. In other games the menu opens in a window on top.
 - **Dumpers.** Unity Mono, .NET and Godot C# as readable code. IL2CPP adds `il2cpp.h`, signatures and text for IDA and Ghidra. Unreal gets a C++ SDK with callable functions, global offsets, function addresses and a `.usmap` file. There are Godot scripts too, and a native scan for any game: modules, exports, C++ classes, strings and a starter file of offsets. After a game update, Seer shows what changed. Everything goes in a `dump` folder next to the DLL.
 - **In-game status text.** The top left of the game shows the dashboard key and whether it is ready. Ctrl+F7 hides it.
 - **User-made features.** Freeze, set, scale, clamp, byte patch or call. Saved in `mod_features.json` with hotkeys. They show up in your in-game menu's "Self-found" tab.
@@ -88,6 +88,8 @@ For 32-bit games, use `win32` in place of `win64`. MinGW then needs its i686 com
 | `mod_offsets(YYYY-MM-DD_HH-MM-SS).json` | A dump written after a repair. Not loaded until you press Save |
 | `mod_features.json` | Features you made in the dashboard |
 | `mod_menu.json` | The in-game menu layout from the Menu Builder |
+| `mod_menu_files/` | Pictures and fonts you added to the menu |
+| `seer_menu.json` | Where you moved the menu in the game, and its size |
 | `dump/` | Output of the Dumper page. Safe to delete |
 
 Any of these can be deleted or hand-edited. A missing file means defaults. A broken file is moved to `*.broken.<date>.*`, a clean one is written from what still loaded, and the last good copy stays as `.bak`.

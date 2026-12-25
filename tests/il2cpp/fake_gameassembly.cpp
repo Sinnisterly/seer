@@ -366,6 +366,14 @@ void build()
     o_go_layer = field(u_go, "_fakeLayer", g_int, 4, 1)->offset;
     o_go_tr = field(u_go, "_fakeTr", g_object, P, 1)->offset;
     o_go_comps = field(u_go, "_fakeComps", g_intptr, P, 1)->offset;
+    // A game that locks its cursor and hides it.
+    static int32_t lock_state = 1;
+    static uint8_t cursor_shown = 0;
+    Class* u_cursor = cls(ue, "UnityEngine", "Cursor", g_object);
+    method(u_cursor, "get_lockState", g_int, {}, [](void*, void**) { return box(g_int, &lock_state, 4); }, true, true);
+    method(u_cursor, "set_lockState", g_void, { { g_int, "value" } }, [](void*, void** a) { lock_state = *static_cast<int32_t*>(a[0]); return static_cast<void*>(nullptr); }, true, true);
+    method(u_cursor, "get_visible", g_bool, {}, [](void*, void**) { return box(g_bool, &cursor_shown, 1); }, true, true);
+    method(u_cursor, "set_visible", g_void, { { g_bool, "value" } }, [](void*, void** a) { cursor_shown = *static_cast<uint8_t*>(a[0]); return static_cast<void*>(nullptr); }, true, true);
     u_app = cls(ue, "UnityEngine", "Application", g_object);
     u_sysinfo = cls(ue, "UnityEngine", "SystemInfo", g_object);
     u_gdt = cls(ue, "UnityEngine.Rendering", "GraphicsDeviceType", g_object, 0x11);

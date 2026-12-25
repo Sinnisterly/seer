@@ -677,8 +677,8 @@ const oddTypes = JSON.stringify({version:1, width:1e300, title:7, tabs:[
 writeFileSync(menuFile, oddTypes);
 await session(async request => {
   const {layout} = await request("menu.get");
-  assert.deepEqual(layout.tabs, [{name:"Tab", items:[{type:"header", text:"Kept"}]}]);
-  assert.equal(layout.width, 900);
+  assert.deepEqual(layout.tabs, [{name: "Tab", icon: "", items:[{type:"header", text:"Kept"}]}]);
+  assert.equal(layout.width, 1600);
   assert.ok(keptCopy(oddTypes));
 });
 

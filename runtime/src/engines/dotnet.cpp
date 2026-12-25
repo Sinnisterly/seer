@@ -71,6 +71,7 @@ public:
     json menu(const json& a) override
     {
         if (ready() && a.value("op", "") == "display") return call("display", a);
+        if (a.value("op", "") == "cursor") return call("cursor", a);
         return call(a.value("op", "update") == "poll" ? "menu.poll" : "menu.update", a);
     }
     json tree(const json& a) override { return call("tree", a); }

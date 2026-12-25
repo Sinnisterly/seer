@@ -1,6 +1,7 @@
 // Mock answers for the self-finding ops: game info, search, discover, the value
 // scanner, the in-game menu and the dumper. Kept apart from backend.ts so the
 // shapes are easy to compare with runtime/src/self/*.cpp.
+import { fillLook } from "../lib/menuLooks";
 import type { FeatureDef, FeatureView, GameHistory, Json, MenuTab, DumpChanges } from "../protocol";
 import type { MockEngine } from "./engines";
 import { sim } from "./engines";
@@ -46,6 +47,8 @@ const categories: { id: string; label: string; hint: string }[] = [
 ];
 
 export class SelfFind {
+  private files = new Map<string, string>();   // name -> base64
+  private parts: string[] = [];
   private scan = { busy: false, progress: 0, round: 0, type: "int32", message: "", tooMany: false, hits: [] as { addr: number; last: number; real: boolean }[] };
   private layout: Args = {
     version: 1, title: "Mod menu", hotkey: "Insert", accent: "", width: 380, renderer: "auto", enabled: false,
@@ -125,17 +128,17 @@ export class SelfFind {
         this.scan = { ...this.scan, round: 0, hits: [], message: "", progress: 0, tooMany: false };
         return this.status();
       case "export.info": return { file: "version.dll", game: "Mock Game (all engines)", exe: "ExampleGame.exe", features: this.h.features().length, title: this.layout.title, hotkey: this.layout.hotkey, renderer: this.layout.renderer ?? "auto", credit: "Made with Seer" };
-      case "menu.get": return { layout: this.layout, status: this.menuStatus(), hint: this.hint() };
+      case "menu.get": return { layout: this.filled(), status: this.menuStatus(), hint: this.hint() };
       case "menu.set": {
         const l = (a.layout ?? {}) as Args;
-        this.layout = { ...this.layout, ...l, enabled: a.send ? true : (l.enabled ?? this.layout.enabled) };
+        this.layout = { ...this.layout, ...l, ...(l.look ? { look: fillLook(l.look) as unknown as Args } : {}), enabled: a.send ? true : (l.enabled ?? this.layout.enabled) };
         if (!this.layout.enabled) this.visible = false;
         if (a.send) {
           this.visible = true;
           this.h.log("info", "Menu", `Menu sent to the game. ${this.layout.hotkey} shows or hides it.`);
         }
         this.h.emit("menu", { revision: Date.now() });
-        return { layout: this.layout, status: this.menuStatus(), problems: [] };
+        return { layout: this.filled(), status: this.menuStatus(), problems: [] };
       }
       case "menu.status": return { status: this.menuStatus(), hint: this.hint() };
       case "menu.resolved": return { menu: this.resolved(), revision: Date.now() };
@@ -143,8 +146,27 @@ export class SelfFind {
         if (a.op === "close") this.visible = false;
         else if (a.op === "input") this.h.input(a);
         else if (a.op === "reset") this.h.reset();
-        else if (a.op !== "typing") this.h.act(a);   // the mock has no hotkeys to hold back
+        else if (a.op !== "typing" && a.op !== "place") this.h.act(a);   // the mock has no hotkeys to hold back
         return { ok: true };
+      case "menu.files": return { files: this.savedFiles(), gameFonts: ["Data/Fonts/GameSans.ttf"] };
+      case "menu.file.get": {
+        const data = this.files.get(String(a.name));
+        if (!data) throw new Error("that file is not there anymore");
+        return { data };
+      }
+      case "menu.file.add": {
+        const part = Number(a.part ?? 0), parts = Number(a.parts ?? 1);
+        if (!/^[A-Za-z0-9_-][A-Za-z0-9 _.-]{0,79}$/.test(String(a.name)) || !/\.(png|jpe?g|ttf|otf)$/i.test(String(a.name)))
+          throw new Error("Use a PNG, JPG, TTF or OTF file with a plain name (letters, numbers, spaces, dots and dashes).");
+        if (part === 0) this.parts = [];
+        if (part !== this.parts.length) throw new Error("The upload was interrupted. Try again.");
+        this.parts.push(atob(String(a.data)));
+        if (part + 1 === parts) this.files.set(String(a.name), btoa(this.parts.join("")));
+        return { done: part + 1 === parts, files: this.savedFiles() };
+      }
+      case "menu.file.remove":
+        this.files.delete(String(a.name));
+        return { files: this.savedFiles() };
       case "menu.visible":
         this.visible = a.visible !== false;
         return this.menuStatus();
@@ -342,16 +364,28 @@ export class SelfFind {
   }
 
   // ---- menu ----
+  // A menu saved without a look gets the runtime's defaults, which are the Compact layout.
+  private filled() {
+    return { ...this.layout, look: fillLook(this.layout.look) };
+  }
+
+  private savedFiles() {
+    return [...this.files].map(([name, data]) => ({ name, size: atob(data).length, kind: /\.(ttf|otf)$/i.test(name) ? "font" : "image" }));
+  }
+
   private resolved() {
     const feats = this.h.features(), defs = this.h.defs();
-    const tabs = (this.layout.tabs as unknown as MenuTab[]).map((t) => ({ name: t.name, items: resolve(t.items, feats, defs) }));
-    return { title: this.layout.title, hotkey: this.layout.hotkey, accent: this.layout.accent || "#FE0F24", width: this.layout.width, tabs };
+    const tabs = (this.layout.tabs as unknown as MenuTab[]).map((t) => ({ name: t.name, icon: t.icon ?? "", items: resolve(t.items, feats, defs) }));
+    return {
+      title: this.layout.title, hotkey: this.layout.hotkey, accent: this.layout.accent || "#FE0F24", width: this.layout.width,
+      look: fillLook(this.layout.look), place: { x: -1, y: -1, scale: 1 }, tabs,
+    };
   }
 
   private menuStatus() {
-    const r = this.claimed ? "in-tab" : this.layout.renderer === "off" ? "none" : "unity";
+    const r = this.claimed ? "in-tab" : this.layout.renderer === "off" ? "none" : this.layout.renderer === "unity" ? "unity" : "imgui";
     return {
-      renderer: r, rendererName: r === "unity" ? "Unity IMGUI (drawn by the game)" : r === "in-tab" ? `Inside ${this.claimed}` : "None",
+      renderer: r, rendererName: r === "imgui" ? "Seer's own look on DirectX 11" : r === "unity" ? "Unity IMGUI (simpler look)" : r === "in-tab" ? `Inside ${this.claimed}` : "None",
       available: r !== "none", reason: r === "none" ? "turned off in the Menu Builder" : "", graphics: "dx11", overlayBuilt: true,
       enabled: this.layout.enabled, visible: this.visible, hotkey: this.layout.hotkey, claimed: this.claimed,
       alternative: r === "none" ? "Use the pop-out menu window from the dashboard, and give features hotkeys so they work in game." : "",

@@ -18,6 +18,7 @@
 #include "loathe/hook.hpp"
 #include "loathe/log.hpp"
 #include "loathe/menu.hpp"
+#include "cursor_hold.hpp"
 #include "rows.hpp"
 #include "window.hpp"
 
@@ -35,6 +36,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <format>
 #include <map>
 #include <mutex>
 #include <set>
@@ -93,6 +95,10 @@ using MakeScHwndFn = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, HWND
                                                  IDXGIOutput*, IDXGISwapChain1**);
 MakeScFn o_make_sc = nullptr;
 MakeScHwndFn o_make_sc_hwnd = nullptr;
+using MakeScCompFn = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, const DXGI_SWAP_CHAIN_DESC1*, IDXGIOutput*, IDXGISwapChain1**);
+MakeScCompFn o_make_sc_comp = nullptr;
+using ExecuteFn = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
+ExecuteFn o_execute = nullptr;
 EndSceneFn o_end_scene = nullptr;
 Reset9Fn o_reset9 = nullptr;
 SwapFn o_swap = nullptr;
@@ -166,14 +172,12 @@ bool init_common(HWND hwnd)
     io.IniFilename = nullptr;  // the window position is not worth a file in the game folder
     io.LogFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
-    load_font();
     g_rows.act = [](json a) {
         try {
             menu::act(a);
         } catch (...) {
         }
     };
-    style(g_frame.accent);
     g_wndproc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(wndproc)));
     return g_wndproc != nullptr;
 }
@@ -194,16 +198,27 @@ bool attach_window(HWND hwnd)
 // True while another window still has the overlay.
 bool taken(HWND w) { return g_wndproc && w != g_hwnd && IsWindow(g_hwnd); }
 
+// A composition swap chain names no window: it shows in the game's own.
+HWND window_or_game(HWND w) { return w ? w : g_wndproc && IsWindow(g_hwnd) ? g_hwnd : game_window(); }
+
 HWND window_of(IDXGISwapChain* sc)
 {
     DXGI_SWAP_CHAIN_DESC d{};
-    return SUCCEEDED(sc->GetDesc(&d)) ? d.OutputWindow : nullptr;
+    return SUCCEEDED(sc->GetDesc(&d)) ? window_or_game(d.OutputWindow) : nullptr;
+}
+
+// The menu's font and pictures follow its look. Called before each renderer's own new frame:
+// true when the font texture it made is stale and has to go.
+bool stale_fonts()
+{
+    RECT client{};
+    GetClientRect(g_hwnd, &client);
+    return g_rows.prepare(g_frame.menu, (float)(client.bottom - client.top));
 }
 
 void begin_frame()
 {
     auto& io = ImGui::GetIO();
-    if (g_frame.visible) ClipCursor(nullptr);
     {
         std::lock_guard input(g_input_mutex);
         ImGui_ImplWin32_NewFrame();
@@ -336,9 +351,8 @@ bool init_dx12(IDXGISwapChain* sc, ID3D12Device* dev)
     if (FAILED(dev->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&g12.srv_heap)))) return false;
     if (FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), reinterpret_cast<void**>(&g12.fence)))) return false;
     g12.event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    DXGI_SWAP_CHAIN_DESC d{};
-    sc->GetDesc(&d);
-    if (!g12.event || !attach_window(d.OutputWindow)) return false;
+    HWND w = window_of(sc);
+    if (!g12.event || !w || !attach_window(w)) return false;
     if (!make_buffers12()) return false;
     ID3D12CommandAllocator* a = g12.alloc[0];
     if (FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, a, nullptr, __uuidof(ID3D12GraphicsCommandList), reinterpret_cast<void**>(&g12.list)))) return false;
@@ -368,6 +382,10 @@ void draw_dx12(IDXGISwapChain* sc)
         if (FAILED(g12.fence->SetEventOnCompletion(g12.done_at[i], g12.event)) || WaitForSingleObject(g12.event, 200) != WAIT_OBJECT_0) return;
     }
     if (FAILED(g12.alloc[i]->Reset()) || FAILED(g12.list->Reset(g12.alloc[i], nullptr))) return;
+    if (stale_fonts()) {
+        wait_gpu12(5000);  // earlier frames still read the old texture
+        ImGui_ImplDX12_InvalidateDeviceObjects();
+    }
     ImGui_ImplDX12_NewFrame();
     begin_frame();
     barrier12(g12.back[i], D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -388,7 +406,7 @@ void draw_dx12(IDXGISwapChain* sc)
 
 thread_local bool t_in_present = false;  // Present1 and Present can call each other inside DXGI
 
-ID3D12CommandQueue* queue_for(IDXGISwapChain* sc);
+ID3D12CommandQueue* find_queue(IDXGISwapChain* sc, ID3D12Device* dev, std::string& how);
 void release_renderer();
 
 void init_dxgi(IDXGISwapChain* sc)
@@ -403,9 +421,8 @@ void init_dxgi(IDXGISwapChain* sc)
     }
     if (SUCCEEDED(sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&g_dev))) && g_dev) {
         g_dev->GetImmediateContext(&g_ctx);
-        DXGI_SWAP_CHAIN_DESC d{};
-        sc->GetDesc(&d);
-        if (!attach_window(d.OutputWindow) || !ImGui_ImplDX11_Init(g_dev, g_ctx)) {
+        HWND w = window_of(sc);
+        if (!w || !attach_window(w) || !ImGui_ImplDX11_Init(g_dev, g_ctx)) {
             g_broken = true;
             log::warn("Overlay", "Could not set up ImGui on DirectX 11");
             return;
@@ -416,14 +433,27 @@ void init_dxgi(IDXGISwapChain* sc)
         log::info("Overlay", "Drawing on DirectX 11");
         return;
     }
-    ID3D12CommandQueue* q = nullptr;
+    // A back buffer always says which device it is on, whatever the swap chain says.
     ID3D12Device* d12 = nullptr;
-    q = queue_for(sc);
-    if (!q || FAILED(q->GetDevice(__uuidof(ID3D12Device), reinterpret_cast<void**>(&d12))) || !d12) {
+    if (ID3D12Resource* back = nullptr; SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&back))) && back) {
+        back->GetDevice(__uuidof(ID3D12Device), reinterpret_cast<void**>(&d12));
+        back->Release();
+    }
+    if (!d12) {
         g_broken = true;
-        log::warn("Overlay", "Could not obtain a DirectX 11 device or DirectX 12 command queue for this swap chain");
+        log::warn("Overlay", "This swap chain is neither DirectX 11 nor DirectX 12");
         return;
     }
+    std::string how;
+    ID3D12CommandQueue* q = find_queue(sc, d12, how);
+    if (!q) {
+        d12->Release();
+        if (how.empty()) return;  // still watching the game's queues
+        g_broken = true;
+        log::warn("Overlay", "Could not obtain a DirectX 12 command queue: {}", how);
+        return;
+    }
+    log::info("Overlay", "DirectX 12 command queue {}", how);
     g12.queue = q;
     if (!init_dx12(sc, d12)) {
         g_backend = DX12;
@@ -516,7 +546,8 @@ void on_present(IDXGISwapChain* sc, void* caller)
     auto g = guarded([&] {
         refresh();
         if (!g_inited) {
-            if (!anything_to_draw() || taken(window_of(sc))) return;
+            // No window yet: a composition swap chain can come before the game shows one.
+            if (const HWND w = window_of(sc); !anything_to_draw() || !w || taken(w)) return;
             init_dxgi(sc);
             if (!g_inited) return;
         }
@@ -528,6 +559,7 @@ void on_present(IDXGISwapChain* sc, void* caller)
         }
         if (!g_rtv) make_rtv(sc);
         if (!g_rtv) return;
+        if (stale_fonts()) ImGui_ImplDX11_InvalidateDeviceObjects();
         ImGui_ImplDX11_NewFrame();
         begin_frame();
         g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
@@ -658,6 +690,14 @@ void adopt(IUnknown* obj)
 std::mutex g_queue_mutex;
 std::vector<std::pair<IUnknown*, ID3D12CommandQueue*>> g_sc_queues;
 
+// One object can be handed out as different pointers. Its IUnknown is always the same.
+IUnknown* identity(IUnknown* obj)
+{
+    IUnknown* u = nullptr;
+    if (obj && SUCCEEDED(obj->QueryInterface(__uuidof(IUnknown), reinterpret_cast<void**>(&u))) && u) u->Release();
+    return u;
+}
+
 void remember_queue(IUnknown* sc, IUnknown* dev)
 {
     ID3D12CommandQueue* q = nullptr;
@@ -667,26 +707,116 @@ void remember_queue(IUnknown* sc, IUnknown* dev)
         g_sc_queues.front().second->Release();
         g_sc_queues.erase(g_sc_queues.begin());
     }
-    g_sc_queues.emplace_back(sc, q);  // keeps the AddRef from QueryInterface
+    g_sc_queues.emplace_back(identity(sc), q);  // keeps the AddRef from QueryInterface
 }
 
-ID3D12CommandQueue* queue_for(IDXGISwapChain* sc)
+// The last resort: direct queues seen running the game's work, newest last. Each keeps a reference.
+struct SeenQueue
 {
+    ID3D12CommandQueue* q;
+    IUnknown* dev;
+    DWORD thread;
+};
+std::vector<SeenQueue> g_seen;  // under g_queue_mutex
+std::atomic<bool> g_watch_queues{ false };
+int g_queue_tries = 0;
+
+void STDMETHODCALLTYPE execute(ID3D12CommandQueue* q, UINT n, ID3D12CommandList* const* lists)
+{
+    if (g_watch_queues && q->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
+        ID3D12Device* dev = nullptr;
+        if (SUCCEEDED(q->GetDevice(__uuidof(ID3D12Device), reinterpret_cast<void**>(&dev))) && dev) {
+            std::lock_guard lock(g_queue_mutex);
+            auto it = std::find_if(g_seen.begin(), g_seen.end(), [&](const SeenQueue& s) { return s.q == q; });
+            SeenQueue now{ q, identity(dev), GetCurrentThreadId() };
+            if (it != g_seen.end()) g_seen.erase(it);
+            else if (g_seen.size() < 8) q->AddRef();
+            else {
+                g_seen.front().q->Release();
+                g_seen.erase(g_seen.begin());
+                q->AddRef();
+            }
+            g_seen.push_back(now);
+            dev->Release();
+        }
+    }
+    o_execute(q, n, lists);
+}
+
+bool watch_queues(ID3D12Device* dev)
+{
+    std::lock_guard lock(g_install_mutex);
+    if (!o_execute) {
+        D3D12_COMMAND_QUEUE_DESC d{};
+        d.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        ID3D12CommandQueue* q = nullptr;
+        if (FAILED(dev->CreateCommandQueue(&d, __uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&q))) || !q) return false;
+        void* target = (*reinterpret_cast<void***>(q))[10];  // ExecuteCommandLists
+        hook_now("overlay.execute", target, &execute, &o_execute);
+        q->Release();
+    }
+    g_watch_queues = o_execute != nullptr;
+    return g_watch_queues;
+}
+
+// The queue the swap chain presents with, and how it was found. With no queue, how says why,
+// or stays empty while the game's queues are still being watched.
+// Test switch: SEER_TEST_DX12_QUEUE=seen acts as if the swap chain says nothing about its queue.
+ID3D12CommandQueue* find_queue(IDXGISwapChain* sc, ID3D12Device* dev, std::string& how)
+{
+    static const bool test_seen = GetEnvironmentVariableW(L"SEER_TEST_DX12_QUEUE", nullptr, 0) != 0;
     ID3D12CommandQueue* q = nullptr;
     // Windows returns the queue from GetDevice. Wine does not, so the one seen at creation is used.
-    if (SUCCEEDED(sc->GetDevice(__uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&q))) && q) return q;
-    std::lock_guard lock(g_queue_mutex);
-    for (auto it = g_sc_queues.rbegin(); it != g_sc_queues.rend(); ++it)
-        if (it->first == sc) {
-            it->second->AddRef();
-            return it->second;
+    HRESULT hr = E_FAIL;
+    if (!test_seen) {
+        hr = sc->GetDevice(__uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&q));
+        if (SUCCEEDED(hr) && q) {
+            how = "came from the swap chain";
+            return q;
         }
+    }
+    IUnknown* me = identity(sc);
+    IUnknown* device = identity(dev);
+    bool know_one = false;
+    {
+        std::lock_guard lock(g_queue_mutex);
+        for (auto it = g_sc_queues.rbegin(); !test_seen && it != g_sc_queues.rend(); ++it)
+            if (it->first == me) {
+                how = "was seen when the swap chain was made";
+                it->second->AddRef();
+                return it->second;
+            }
+        // A queue on the presenting thread, or the only direct queue this device has been seen to use.
+        const SeenQueue* found = nullptr;
+        int on_device = 0;
+        for (auto& s : g_seen)
+            if (s.dev == device) {
+                on_device++;
+                if (s.thread == GetCurrentThreadId()) found = &s;
+            }
+        if (!found && on_device == 1 && g_queue_tries >= 30)
+            for (auto& s : g_seen)
+                if (s.dev == device) found = &s;
+        know_one = on_device > 0;
+        if (found) {
+            how = "is the game's direct queue on the same device";
+            g_watch_queues = false;
+            g_queue_tries = 0;
+            found->q->AddRef();
+            return found->q;
+        }
+    }
+    // Nothing yet: watch for a while, since the game runs its work between frames.
+    if (g_queue_tries++ < 120 && watch_queues(dev)) return nullptr;
+    g_watch_queues = false;
+    how = std::format("the swap chain did not give it (0x{:08X}), none was seen when it was made, and {}", static_cast<unsigned>(hr),
+                      know_one ? "several direct queues use its device, none on the presenting thread" : "no direct queue on its device was seen working");
     return nullptr;
 }
 
 HRESULT STDMETHODCALLTYPE make_sc(IDXGIFactory* f, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* d, IDXGISwapChain** out)
 {
-    if (d) before_swap_chain(d->OutputWindow);
+    if (d) before_swap_chain(window_or_game(d->OutputWindow));
     HRESULT hr = o_make_sc(f, dev, d, out);
     if (SUCCEEDED(hr) && out && !g_broken) guarded([&] {
             adopt(*out);
@@ -700,6 +830,18 @@ HRESULT STDMETHODCALLTYPE make_sc_hwnd(IDXGIFactory2* f, IUnknown* dev, HWND w, 
 {
     before_swap_chain(w);
     HRESULT hr = o_make_sc_hwnd(f, dev, w, d, fs, o, out);
+    if (SUCCEEDED(hr) && out && !g_broken) guarded([&] {
+            adopt(*out);
+            remember_queue(*out, dev);
+        });
+    return hr;
+}
+
+// For DirectComposition, which Godot uses.
+HRESULT STDMETHODCALLTYPE make_sc_comp(IDXGIFactory2* f, IUnknown* dev, const DXGI_SWAP_CHAIN_DESC1* d, IDXGIOutput* o, IDXGISwapChain1** out)
+{
+    before_swap_chain(window_or_game(nullptr));
+    HRESULT hr = o_make_sc_comp(f, dev, d, o, out);
     if (SUCCEEDED(hr) && out && !g_broken) guarded([&] {
             adopt(*out);
             remember_queue(*out, dev);
@@ -763,6 +905,7 @@ HRESULT STDMETHODCALLTYPE end_scene(IDirect3DDevice9* d)
             log::info("Overlay", "Drawing on DirectX 9");
         }
         if (d != g_dev9 || !anything_to_draw() || !on_back_buffer(d)) return;
+        if (stale_fonts()) ImGui_ImplDX9_InvalidateDeviceObjects();
         ImGui_ImplDX9_NewFrame();
         begin_frame();
         ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
@@ -821,6 +964,7 @@ BOOL WINAPI swap_buffers(HDC dc)
                 log::info("Overlay", "Drawing on OpenGL");
             }
             if (!anything_to_draw()) return;
+            if (stale_fonts()) ImGui_ImplOpenGL3_DestroyFontsTexture();
             ImGui_ImplOpenGL3_NewFrame();
             begin_frame();
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
@@ -891,7 +1035,7 @@ void probe_dxgi()
 }
 
 // DXGI's swap chain makers, from a factory alone (no device, so nothing to wait on).
-bool find_factory(void** make, void** make_hwnd)
+bool find_factory(void** make, void** make_hwnd, void** make_comp)
 {
     HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
     if (!dxgi) return false;
@@ -902,6 +1046,7 @@ bool find_factory(void** make, void** make_hwnd)
     void** vt = *reinterpret_cast<void***>(f);
     *make = vt[10];       // CreateSwapChain
     *make_hwnd = vt[15];  // CreateSwapChainForHwnd
+    *make_comp = vt[24];  // CreateSwapChainForComposition
     f->Release();
     return true;
 }
@@ -1016,10 +1161,11 @@ bool install(std::string* why)
         }
     }
     if (!I.factory && GetModuleHandleW(L"dxgi.dll")) {
-        void *mk = nullptr, *mkh = nullptr;
-        if (find_factory(&mk, &mkh) && hook_one("overlay.makeswapchain", mk, &make_sc, &o_make_sc)) {
+        void *mk = nullptr, *mkh = nullptr, *mkc = nullptr;
+        if (find_factory(&mk, &mkh, &mkc) && hook_one("overlay.makeswapchain", mk, &make_sc, &o_make_sc)) {
             I.factory = true;
             hook_one("overlay.makeswapchain2", mkh, &make_sc_hwnd, &o_make_sc_hwnd);
+            hook_one("overlay.makeswapchain3", mkc, &make_sc_comp, &o_make_sc_comp);
         }
     }
     if (!I.dx9 && GetModuleHandleW(L"d3d9.dll")) {
@@ -1077,15 +1223,20 @@ void early()
     // loader lock while the game loads its own DLLs (seen under Wine and Proton). install()
     // hooks it later when the game loads it, and the probe covers a swap chain made before that.
     if (!GetModuleHandleW(L"dxgi.dll")) return;
-    void *mk = nullptr, *mkh = nullptr;
-    if (find_factory(&mk, &mkh) && hook_now("overlay.makeswapchain", mk, &make_sc, &o_make_sc)) {
+    void *mk = nullptr, *mkh = nullptr, *mkc = nullptr;
+    if (find_factory(&mk, &mkh, &mkc) && hook_now("overlay.makeswapchain", mk, &make_sc, &o_make_sc)) {
         g_installed.factory = true;
         hook_now("overlay.makeswapchain2", mkh, &make_sc_hwnd, &o_make_sc_hwnd);
+        hook_now("overlay.makeswapchain3", mkc, &make_sc_comp, &o_make_sc_comp);
     }
 }
 
 void uninstall()
 {
+    cursor::hold(false);
+    g_watch_queues = false;
+    for (const char* n : cursor::kHooks) hooks::enable(n, false);
+    for (const char* n : { "overlay.makeswapchain3", "overlay.execute" }) hooks::enable(n, false);
     for (const char* n : { "overlay.present", "overlay.present1", "overlay.resize", "overlay.resize1", "overlay.present_b", "overlay.present1_b",
                            "overlay.resize_b", "overlay.resize1_b", "overlay.makeswapchain", "overlay.makeswapchain2", "overlay.endscene",
                            "overlay.reset9", "overlay.swapbuffers" })
@@ -1131,7 +1282,7 @@ self::OverlayState state(std::string* why)
     return waited >= 15000 ? say("the game has not drawn a frame Seer can use") : waiting;
 }
 
-const self::OverlayApi kApi{ install, uninstall, active_api, early, state, window, window_blocked };
+const self::OverlayApi kApi{ install, uninstall, active_api, early, state, window, window_blocked, cursor::hold };
 
 struct Register
 {

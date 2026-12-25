@@ -56,6 +56,14 @@ bool dump_write(const std::string& rel, const std::string& text);
 json dump_il2cpp_metadata();
 
 // ---- in-game menu and status hint (menu.cpp) ----
+// Who draws the menu: "imgui", "desktop", "unity", "godot", "in-tab" or "none", and why.
+struct Drawer { std::string renderer = "none", why; };
+struct DrawerFacts
+{
+    std::string want = "auto", api, claimed, managed_failed, overlay_failed;
+    bool godot = false, mono = false, overlay = true, exclusive = false;
+};
+Drawer choose_renderer(const DrawerFacts& f);
 void menu_start();   // after engines::start: picks a renderer and keeps it fed
 void menu_stop();
 // "starting", "running" or "failed" (with why). The hint shows it until the dashboard is up.
@@ -79,11 +87,14 @@ struct OverlayApi
     OverlayState (*state)(std::string* why);
     void (*window)(bool on);             // the menu window over the game. Only the menu thread calls it
     const char* (*window_blocked)();     // why that window cannot show, or null
+    void (*cursor)(bool free);           // keeps the game from locking the mouse or reading it
 };
 void overlay_early();
 // Sends a Unity or Godot menu its update and collects its clicks. poll_hint also asks a closed
 // menu how it is doing while the status text shows.
 void feed_managed(Engine& bridge, const std::string& renderer, bool enabled, bool poll_hint, std::string& last_sent);
+// Lets go of the game's cursor lock through its engine, and gives it back once. held is kept by the caller.
+void game_cursor(Engine& engine, bool free, bool& held);
 void register_overlay(const OverlayApi* api);
 // Saves a layout from the Menu Builder. send turns it on and shows it in game.
 json menu_set(const json& layout, bool send);

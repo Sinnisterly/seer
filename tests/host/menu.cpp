@@ -3,7 +3,9 @@
 // menu_rows.json is the real resolve() output for the layout below.
 #include "core/internal.hpp"
 #include "features/hotkey.hpp"
+#include "self/look.hpp"
 #include "self/self.hpp"
+#include "server/sha1.hpp"
 #include <loathe/features.hpp>
 #include <loathe/files.hpp>
 #include <loathe/menu.hpp>
@@ -14,6 +16,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <format>
 #include <functional>
 #include <limits>
 #include <set>
@@ -431,6 +434,94 @@ void player()
 }
 }
 
+// A look from anywhere is safe to draw: every key is there and in range.
+void looks()
+{
+    std::vector<std::string> bad;
+    auto clean = [&](const json& in) { bad.clear(); return self::clean_look(in, [&](std::string w) { bad.push_back(std::move(w)); }); };
+    const json plain = clean(nullptr);
+    check(bad.empty() && clean(plain) == plain && bad.empty(), "the plain look is not stable");
+
+    const json good = { { "layout", { { "pages", "left" }, { "columns", 2 }, { "details", true }, { "split", true }, { "height", 640 }, { "spacing", 10 } } },
+                        { "background", { { "kind", "image" }, { "image", "sky.png" }, { "fit", "tile" }, { "opacity", 0 }, { "texture", "dots" } } },
+                        { "font", { { "kind", "game" }, { "name", "data/fonts/title.ttf" }, { "size", 20 } } }, { "logo", "my logo.png" } };
+    json out = clean(good);
+    check(bad.empty(), "a good look had problems");
+    for (auto& [key, part] : good.items())
+        if (part.is_object()) for (auto& [k, v] : part.items()) check(out[key][k] == v, "the look lost " + key + "." + k);
+        else check(out[key] == part, "the look lost " + key);
+
+    out = clean({ { "layout", { { "pages", "middle" }, { "columns", 1e300 }, { "height", 5 } } }, { "corners", -4 }, { "border", "thick" },
+                  { "background", { { "color", "red" }, { "opacity", 900 }, { "image", "../../secret.png" } } }, { "colors", 7 }, { "logo", "C:\\x.png" } });
+    check(out["layout"]["pages"] == "top" && out["layout"]["columns"] == 2 && out["layout"]["height"] == 200 && out["corners"] == 0 &&
+          out["border"] == 1 && out["background"]["opacity"] == 100 && out["background"]["image"] == "" && out["logo"] == "", "a bad look was kept");
+    check(bad.size() == 6, std::format("a bad look gave {} problems", bad.size()));
+    for (const char* path : { "../other/font.ttf", "C:/Windows/Fonts/arial.ttf", "/font.ttf", "\\\\pc\\font.ttf", "C:font.ttf", "data.pak", "" })
+        check(clean({ { "font", { { "kind", "game" }, { "name", path } } } })["font"]["kind"] == "system", std::string("a font outside the game was kept: ") + path);
+    check(self::clean_icon("sword") == "sword" && self::clean_icon("file:a.png") == "file:a.png" && self::clean_icon("file:../a.png").empty() &&
+          self::clean_icon("<b>").empty(), "page icons are not checked");
+}
+
+// Who draws the menu: Seer's own overlay in every game, and the engine's only when it cannot.
+void renderer_choice()
+{
+    auto pick = [](self::DrawerFacts f) { const auto d = self::choose_renderer(f); return d.renderer + "|" + d.why; };
+    for (bool godot : { false, true }) {
+        const std::string engine = godot ? "godot" : "unity";
+        self::DrawerFacts f{ .want = "auto", .api = "dx11", .godot = godot, .mono = !godot };
+        check(pick(f) == "imgui|", "auto does not pick Seer's own menu in a " + engine + " game: " + pick(f));
+        f.overlay_failed = "ImGui failed";
+        check(pick(f) == engine + "|ImGui failed", "a failed overlay does not fall back to the " + engine + " menu: " + pick(f));
+        f.want = "imgui";
+        check(pick(f) == engine + "|ImGui failed", "an explicit imgui loses the " + engine + " fallback: " + pick(f));
+        f.managed_failed = "engine menu failed";
+        check(pick(f) == "desktop|ImGui failed", "two failed menus do not give the window: " + pick(f));
+        f = { .want = "auto", .api = "vulkan", .godot = godot, .mono = !godot, .exclusive = true };
+        check(pick(f) == engine + "|Exclusive Vulkan fullscreen requires the in-game renderer", "exclusive Vulkan " + engine + ": " + pick(f));
+        f = { .want = "auto", .godot = godot, .mono = !godot, .overlay = false };
+        check(pick(f) == engine + "|", "a build without an overlay loses the " + engine + " menu: " + pick(f));
+        f.overlay = true;
+        f.want = "desktop";
+        check(pick(f) == "desktop|", "desktop was not kept: " + pick(f));
+    }
+    check(pick({ .want = "unity", .mono = true }) == "unity|", "an explicit Unity menu is not kept");
+    check(pick({ .want = "unity", .godot = true }) == "none|Unity IMGUI needs a Unity Mono game", "Unity IMGUI outside Unity Mono");
+    check(pick({ .want = "auto" }) == "imgui|" && pick({ .want = "auto", .overlay_failed = "x" }) == "desktop|x", "other games changed");
+    check(pick({ .want = "off", .mono = true }) == "none|turned off in the Menu Builder", "off");
+    check(pick({ .want = "auto", .claimed = "My menu", .mono = true }) == "in-tab|drawn inside My menu", "a claimed menu");
+    check(pick({ .want = "auto", .overlay = false }) == "none|this build has no in-game overlay (NO_OVERLAY)", "no overlay");
+}
+
+void files_and_place()
+{
+    auto fails = [](auto&& f) { try { f(); } catch (const std::runtime_error&) { return true; } return false; };
+    const std::string png = std::string("\x89PNG\r\n\x1a\n", 8) + std::string(40, '\0') + "end";
+    for (auto& t : { std::string("a"), std::string("ab"), std::string("abc"), png })
+        check(self::base64_decode(loathe::server::base64(t)) == t, "base64 does not round trip");
+    check(self::base64_decode("a===").empty() && self::base64_decode("ab=c").empty() && self::base64_decode("abc").empty(), "bad base64 was read");
+
+    check(!self::file_add("logo.png", loathe::server::base64(png.substr(0, 20)), 0, 2), "half an upload counted as done");
+    check(self::file_bytes("logo.png").empty(), "half an upload was saved");
+    check(self::file_add("logo.png", loathe::server::base64(png.substr(20)), 1, 2) && self::file_bytes("logo.png") == png, "an upload in parts was not saved whole");
+    check(fails([&] { self::file_add("logo.png", loathe::server::base64(png), 1, 2); }), "an upload can start in the middle");
+    check(fails([&] { self::file_add("../x.png", loathe::server::base64(png), 0, 1); }), "a file can leave the folder");
+    check(fails([&] { self::file_add("x.exe", loathe::server::base64(png), 0, 1); }), "any file type is accepted");
+    check(fails([&] { self::file_add("font.ttf", loathe::server::base64(png), 0, 1); }), "a picture passes as a font");
+    check(self::files_list().size() == 1, "refused files were saved");
+    self::file_add("unused.png", loathe::server::base64(png), 0, 1);
+    const json packed = self::files_packed({ { "tabs", json::array({ { { "icon", "file:logo.png" } } }) } });
+    check(packed.size() == 1 && packed.contains("logo.png"), "an export does not hold just the files it uses");
+    self::file_remove("logo.png");
+    self::file_remove("unused.png");
+    check(self::files_list().empty(), "files are not removed");
+
+    check(self::place() == json({ { "x", -1 }, { "y", -1 }, { "scale", 1.0 } }), "a new menu does not start in its own place");
+    self::set_place({ { "x", 0.25 }, { "y", 7 } });
+    self::set_place({ { "scale", 1.2 } });
+    check(self::place() == json({ { "x", 0.25 }, { "y", 1.0 }, { "scale", 1.2 } }), "the menu's place is not kept");
+    self::set_place({ { "x", -1 }, { "y", -1 }, { "scale", 1 } });
+}
+
 int main(int argc, char** argv)
 {
     const bool exported = argc > 2 && std::string(argv[2]) == "player";
@@ -438,7 +529,7 @@ int main(int argc, char** argv)
     g_release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     paths::init(nullptr, "menu-test");
     std::error_code ec;
-    for (const char* name : { "mod_features.json", "mod_features.json.bak", "mod_menu.json", "mod_menu.json.bak", "seer_player.json" })
+    for (const char* name : { "mod_features.json", "mod_features.json.bak", "mod_menu.json", "mod_menu.json.bak", "seer_menu.json", "seer_player.json" })
         std::filesystem::remove(paths::file(name), ec);
     if (exported) {
         player();
@@ -449,6 +540,9 @@ int main(int argc, char** argv)
     features::start();
     Sleep(300);  // the first pass works out what is available
     layout_rules();
+    looks();
+    renderer_choice();
+    files_and_place();
     rows(argc > 1 ? argv[1] : "menu_rows.json");
     inputs();
     merging();

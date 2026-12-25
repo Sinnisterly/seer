@@ -180,8 +180,23 @@ export type MenuItemType = "feature" | "text" | "header" | "separator" | "all-fe
 export interface MenuItem { type: MenuItemType; id?: string; text?: string; style?: string; help?: string; folded?: boolean }
 export type MenuControl = "none" | "slider" | "stepper" | "number" | "dropdown";
 export interface MenuInput { name: string; kind: DiscoverParam["kind"]; value: Json; choices?: Choice[] }
-export interface MenuTab { name: string; items: MenuItem[] }
-export interface MenuLayout { version: number; title: string; hotkey: string; accent: string; width: number; renderer: "auto" | "desktop" | "imgui" | "unity" | "off"; enabled: boolean; tabs: MenuTab[] }
+/** How the menu looks. The runtime fills in and checks every key (clean_look in look.cpp). */
+export interface MenuLook {
+  preset: string; theme: string;
+  layout: { pages: "left" | "right" | "top" | "bottom"; columns: 1 | 2; details: boolean; split: boolean; height: number; spacing: number };
+  colors: { text: string; dim: string; row: string; field: string; line: string };
+  corners: number; border: number; row_opacity: number;
+  background: {
+    kind: "color" | "gradient" | "image"; color: string; color2: string; angle: number; opacity: number;
+    texture: "none" | "stripes" | "dots" | "grid"; strength: number; image: string; fit: "stretch" | "fill" | "tile";
+  };
+  font: { kind: "system" | "file" | "game"; name: string; size: number };
+  logo: string;
+}
+export interface MenuFile { name: string; size: number; kind: "image" | "font" }
+export interface MenuFiles { files: MenuFile[]; gameFonts: string[] }
+export interface MenuTab { name: string; icon?: string; items: MenuItem[] }
+export interface MenuLayout { version: number; title: string; hotkey: string; accent: string; width: number; renderer: "auto" | "desktop" | "imgui" | "unity" | "off"; enabled: boolean; look?: MenuLook; tabs: MenuTab[] }
 export interface MenuStatus {
   renderer: "desktop" | "godot" | "unity" | "imgui" | "in-tab" | "none"; rendererName: string; available: boolean; reason: string; graphics: string;
   overlayBuilt: boolean; enabled: boolean; visible: boolean; hotkey: string; claimed: string; alternative: string;
@@ -192,7 +207,7 @@ export interface ResolvedItem {
   hasValue?: boolean; value?: number | string; min?: number; max?: number; step?: number; hotkey?: string; isAction?: boolean; group?: string;
   key?: string; folded?: boolean; help?: string; button?: boolean; control?: MenuControl; choices?: Choice[]; inputs?: MenuInput[];
 }
-export interface ResolvedMenu { title: string; hotkey: string; accent: string; width: number; tabs: { name: string; items: ResolvedItem[] }[] }
+export interface ResolvedMenu { title: string; hotkey: string; accent: string; width: number; look?: MenuLook; place?: { x: number; y: number; scale: number }; tabs: { name: string; icon?: string; items: ResolvedItem[] }[] }
 
 export interface DumpStatus { busy: boolean; step?: string; folder: string; files?: string[]; notes?: string[]; errors?: string[]; changes?: DumpChanges[]; when?: string }
 

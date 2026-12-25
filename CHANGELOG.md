@@ -19,12 +19,17 @@ New:
 - IL2CPP dumps add `il2cpp.h`, full function signatures, all of the game's text, and the addresses of the text and classes the game has loaded.
 - After a game update, a new dump shows what was added, removed, moved or changed type since the last version, with anything your features use first.
 - Every engine writes `types.jsonl`, one type on each line in the same form, for your own scripts.
+- Menus have a new look that Seer draws itself, the same in every game. Menu Builder has a **Look** page with six layouts and five themes. You can change every color, the corners, the font, and the background: a color, a gradient or your own picture, with a texture and any opacity.
+- Pages can have icons, and the menu can have a logo. An exported menu carries your pictures and fonts.
+- Players can move and resize the menu, and it opens the same way next time.
 - The Dumper page asks what you want to do and says what to open each file with.
 
 Fixes:
 
 - A menu that fails to draw, at the start or later, now moves to the window over the game. Seer used to say it was showing when nothing was.
 - The menu in Unity games is as tall as its rows and has a solid background.
+- The menu draws inside Godot games on DirectX 12, such as Slay the Spire 2. It used to open in a window on top.
+- While the menu is open, the game lets go of the mouse and gets it back when you close it.
 - Dumps: enums are written as enums, with their values. Unity Mono and .NET dumps gain constants with values, events and constructors, and one unreadable member no longer hides the rest of its class. Unreal dumps include widget and animation Blueprints.
 - Unreal: when several objects share a class, Seer picks the local player's.
 - Unreal: in games without Unreal's usual player functions, calling functions no longer works on one launch and fails on the next.

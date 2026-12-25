@@ -110,6 +110,40 @@ namespace Loathe.Bridge
         }
     }
 
+    // The parts of a menu's look that Unity's and Godot's own controls can take on.
+    internal sealed class MenuLook
+    {
+        public float[] Back, Text, Dim, Accent;  // red, green, blue, alpha
+        public string AccentHex, DimHex;
+        public int Size;                         // 0 keeps the game's
+
+        public static MenuLook Of(Dictionary<string, object> menu)
+        {
+            var look = J.Sub(menu, "look");
+            var colors = J.Sub(look, "colors");
+            var back = J.Sub(look, "background");
+            var made = new MenuLook
+            {
+                Back = Rgba(J.Str(back, "color"), J.Num(back, "opacity", 100) / 100f),
+                Text = Rgba(J.Str(colors, "text"), 1f),
+                Dim = Rgba(J.Str(colors, "dim"), 1f),
+                Accent = Rgba(J.Str(menu, "accent"), 1f),
+                Size = (int)J.Num(J.Sub(look, "font"), "size"),
+            };
+            if (made.Accent != null) made.AccentHex = J.Str(menu, "accent");
+            if (made.Dim != null) made.DimHex = J.Str(colors, "dim");
+            return made;
+        }
+
+        // "#RRGGBB", or null for anything else.
+        static float[] Rgba(string s, float alpha)
+        {
+            int v;
+            if (s == null || s.Length != 7 || s[0] != '#' || !int.TryParse(s.Substring(1), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out v)) return null;
+            return new[] { ((v >> 16) & 255) / 255f, ((v >> 8) & 255) / 255f, (v & 255) / 255f, alpha };
+        }
+    }
+
     internal static class MenuRows
     {
         public const int TextLimit = 256;

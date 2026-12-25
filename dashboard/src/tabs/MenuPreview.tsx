@@ -1,7 +1,9 @@
-// A look-alike of the menu the game draws, also used as the pop-out browser menu.
+// The menu the game draws, drawn by the same rules, also used as the pop-out browser menu.
 // Controls here change the real game through menu.act, like the in-game menu.
-import { useEffect, useState } from "react";
-import type { Json, MenuInput, ResolvedItem } from "../protocol";
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { Json, MenuInput, MenuLook, ResolvedItem } from "../protocol";
+import { MENU_ICONS, svgPath } from "../lib/menuIcons";
+import { contrast, fillLook, rgba } from "../lib/menuLooks";
 import { showValue, stepped, typedValue, wireNumber } from "../lib/num";
 
 type Act = (a: Record<string, unknown>) => void;
@@ -19,7 +21,7 @@ function TextEntry({ value, numeric, label, disabled, onSend }: {
     if (next !== undefined) onSend(next);
   };
   return (
-    <input className={`ig-input${numeric ? " ig-num" : ""}`} aria-label={label} disabled={disabled} maxLength={numeric ? 32 : 256} inputMode={numeric ? "decimal" : undefined}
+    <input className={`gm-input${numeric ? " gm-num" : ""}`} aria-label={label} disabled={disabled} maxLength={numeric ? 32 : 256} inputMode={numeric ? "decimal" : undefined}
       value={draft ?? shown} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
       onKeyDown={(e) => { if (e.key === "Enter") commit(); }} />
   );
@@ -34,7 +36,7 @@ function ValueControl({ it, off, onAct }: { it: ResolvedItem; off: boolean; onAc
   if (it.control === "dropdown") {
     const choices = it.choices ?? [];
     return (
-      <select className="ig-input" aria-label={label} disabled={off} value={String(value)}
+      <select className="gm-input" aria-label={label} disabled={off} value={String(value)}
         onChange={(e) => { const c = choices.find((x) => String(x.value) === e.target.value); if (c) send(wireNumber(c.value)); }}>
         {!choices.some((c) => String(c.value) === String(value)) && <option value={String(value)} disabled>{showValue(value)}</option>}
         {choices.map((c, i) => <option key={i} value={String(c.value)}>{c.name}</option>)}
@@ -45,35 +47,36 @@ function ValueControl({ it, off, onAct }: { it: ResolvedItem; off: boolean; onAc
     // Numbers too large for a double are not held to the range, which is stored as doubles.
     const big = typeof value === "string";
     return (
-      <span className="ig-stepper">
-        <button className="ig-btn" aria-label={`Lower ${it.text}`} disabled={off || (!big && value <= min)} onClick={() => send(stepped(value, -1, step, min, max))}>-</button>
-        <span className="ig-val" aria-live="polite">{showValue(value)}</span>
-        <button className="ig-btn" aria-label={`Raise ${it.text}`} disabled={off || (!big && value >= max)} onClick={() => send(stepped(value, 1, step, min, max))}>+</button>
+      <span className="gm-stepper">
+        <button className="gm-btn" aria-label={`Lower ${it.text}`} disabled={off || (!big && value <= min)} onClick={() => send(stepped(value, -1, step, min, max))}>-</button>
+        <span className="gm-val" aria-live="polite">{showValue(value)}</span>
+        <button className="gm-btn" aria-label={`Raise ${it.text}`} disabled={off || (!big && value >= max)} onClick={() => send(stepped(value, 1, step, min, max))}>+</button>
       </span>
     );
   }
   const release = () => { if (drag === null) return; send(drag); setDrag(null); };
   return (
     <>
-      <input type="range" className="ig-slider" min={min} max={max} step={it.step || "any"} value={drag ?? Number(value)} aria-label={label} disabled={off}
+      <input type="range" className="gm-slider" min={min} max={max} step={it.step || "any"} value={drag ?? Number(value)} aria-label={label} disabled={off}
+        style={{ ["--fill" as string]: `${max > min ? Math.min(100, Math.max(0, ((Number(drag ?? value) - min) / (max - min)) * 100)) : 0}%` }}
         onChange={(e) => setDrag(Number(e.target.value))} onPointerUp={release} onKeyUp={release} />
-      <span className="ig-val">{showValue(drag ?? value)}</span>
+      <span className="gm-val">{showValue(drag ?? value)}</span>
     </>
   );
 }
 
 function InputField({ input, off, send }: { input: MenuInput; off: boolean; send: (v: Json) => void }) {
   if (input.kind === "bool") return (
-    <label className="ig-check">
-      <input type="checkbox" checked={input.value === true} disabled={off} onChange={(e) => send(e.target.checked)} />
+    <label className="gm-check">
       <span>{input.name}</span>
+      <input type="checkbox" role="switch" className="gm-switch" checked={input.value === true} disabled={off} onChange={(e) => send(e.target.checked)} />
     </label>
   );
   return (
-    <label className="ig-field">
+    <label className="gm-field">
       <span>{input.name}</span>
       {input.kind === "enum" ? (
-        <select className="ig-input" disabled={off} value={String(input.value)}
+        <select className="gm-input" disabled={off} value={String(input.value)}
           onChange={(e) => { const c = input.choices?.find((x) => String(x.value) === e.target.value); if (c) send(wireNumber(c.value)); }}>
           {!input.choices?.some((c) => String(c.value) === String(input.value)) && <option value={String(input.value)} disabled>{String(input.value)}</option>}
           {input.choices?.map((c, i) => <option key={i} value={String(c.value)}>{c.name}</option>)}
@@ -83,28 +86,32 @@ function InputField({ input, off, send }: { input: MenuInput; off: boolean; send
   );
 }
 
-function FeatureRow({ it, onAct }: { it: ResolvedItem; onAct: Act }) {
+function FeatureRow({ it, details, onAct }: { it: ResolvedItem; details: boolean; onAct: Act }) {
   const off = it.available === false;
   const hasControl = it.control && it.control !== "none";
+  const switchId = useId();
+  const key = it.hotkey ? <kbd className="gm-key">{it.hotkey}</kbd> : null;
   return (
-    <div className="ig-item">
-      <div className={`ig-row${off ? " off" : ""}`} title={it.tip || undefined}>
-        {it.button ? <button className="ig-btn" disabled={off} onClick={() => onAct({ op: "trigger", id: it.id })}>{it.text}</button> : (
-          <label className="ig-check">
-            <input type="checkbox" checked={!!it.enabled} disabled={off} onChange={(e) => onAct({ op: "enabled", id: it.id, on: e.target.checked })} />
-            <span>{it.text}</span>
-          </label>
+    <div className="gm-item">
+      <div className={`gm-line${off ? " off" : ""}`} title={details ? undefined : it.tip || undefined}>
+        {it.button ? (
+          <><button className="gm-btn" disabled={off} onClick={() => onAct({ op: "trigger", id: it.id })}>{it.text}</button><span className="grow" />{key}{hasControl && <ValueControl it={it} off={off} onAct={onAct} />}</>
+        ) : (
+          <>
+            <label className="gm-label" htmlFor={switchId}>{it.text}</label>
+            {key}
+            {hasControl && <div className="gm-control"><ValueControl it={it} off={off} onAct={onAct} /></div>}
+            <input id={switchId} type="checkbox" role="switch" className="gm-switch" checked={!!it.enabled} disabled={off} onChange={(e) => onAct({ op: "enabled", id: it.id, on: e.target.checked })} />
+          </>
         )}
-        {hasControl && <ValueControl it={it} off={off} onAct={onAct} />}
-        {it.hotkey ? <span className="ig-hk">{it.hotkey}</span> : null}
       </div>
       {!!it.inputs?.length && (
-        <div className={`ig-inputs${off ? " off" : ""}`} role="group" aria-label={`${it.text} inputs`}>
+        <div className={`gm-inputs${off ? " off" : ""}`} role="group" aria-label={`${it.text} inputs`}>
           {it.inputs.map((input, index) => <InputField key={index} input={input} off={off} send={(value) => onAct({ op: "input", id: it.id, index, value })} />)}
         </div>
       )}
-      {it.help && <div className="ig-help">{it.help}</div>}
-      {off && <div className="ig-reason">{it.reason}</div>}
+      {it.help && !details && <div className="gm-help">{it.help}</div>}
+      {off && <div className="gm-reason">{it.reason}</div>}
     </div>
   );
 }
@@ -118,22 +125,68 @@ function ResetRow({ text, onAct }: { text: string; onAct: Act }) {
     return () => clearTimeout(id);
   }, [armed]);
   return (
-    <div className="ig-row">
-      <button className="ig-btn" onClick={() => { if (armed) onAct({ op: "reset" }); setArmed(!armed); }}>{armed ? "Click again to reset" : text}</button>
+    <div className="gm-item">
+      <button className="gm-btn" onClick={() => { if (armed) onAct({ op: "reset" }); setArmed(!armed); }}>{armed ? "Click again to reset" : text}</button>
       <span role="status" className="sr-only">{armed ? "Press again within 3 seconds to reset the values." : ""}</span>
     </div>
   );
 }
 
-export function MenuPreview({ title, hotkey, accent, width, tabs, onAct, onClose }: {
-  title: string; hotkey: string; accent: string; width: number; tabs: { name: string; items: ResolvedItem[] }[];
-  onAct: Act; onClose?: () => void;
+const PLAIN_NAME = /^[A-Za-z0-9_-][A-Za-z0-9 _.-]*$/;
+
+function PageIcon({ icon, files }: { icon?: string; files: Record<string, string> }) {
+  if (icon?.startsWith("file:")) return files[icon.slice(5)] ? <img className="gm-icon" src={files[icon.slice(5)]} alt="" /> : null;
+  return icon && MENU_ICONS[icon] ? (
+    <svg className="gm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={svgPath(MENU_ICONS[icon])} /></svg>
+  ) : null;
+}
+
+// Each panel's own background: only this layer fades with the opacity.
+function Backdrop({ look, files }: { look: MenuLook; files: Record<string, string> }) {
+  const b = look.background;
+  const base: CSSProperties = { opacity: b.opacity / 100, backgroundColor: b.color };
+  if (b.kind === "gradient") base.backgroundImage = `linear-gradient(${b.angle}deg, ${b.color}, ${b.color2})`;
+  if (b.kind === "image" && files[b.image]) {
+    base.backgroundImage = `url("${files[b.image]}")`;
+    base.backgroundSize = b.fit === "stretch" ? "100% 100%" : b.fit === "fill" ? "cover" : "auto";
+    base.backgroundRepeat = b.fit === "tile" ? "repeat" : "no-repeat";
+  }
+  const ink = look.colors.text;
+  const texture: CSSProperties | null =
+    b.texture === "stripes" ? { backgroundImage: `repeating-linear-gradient(120deg, ${ink} 0 8px, transparent 8px 20px)` }
+    : b.texture === "dots" ? { backgroundImage: `radial-gradient(circle, ${ink} 2px, transparent 2.5px)`, backgroundSize: "16px 16px" }
+    : b.texture === "grid" ? { backgroundImage: `linear-gradient(${ink} 1px, transparent 1px), linear-gradient(90deg, ${ink} 1px, transparent 1px)`, backgroundSize: "22px 22px" }
+    : null;
+  return (
+    <>
+      <div className="gm-bg" style={base} />
+      {texture && <div className="gm-bg" style={{ ...texture, opacity: (b.strength / 100) * 0.4 }} />}
+    </>
+  );
+}
+
+export function MenuPreview({ title, hotkey, accent, width, look: given, tabs, files = {}, onAct, onClose }: {
+  title: string; hotkey: string; accent: string; width: number; look?: MenuLook; tabs: { name: string; icon?: string; items: ResolvedItem[] }[];
+  files?: Record<string, string>; onAct: Act; onClose?: () => void;
 }) {
+  const look = fillLook(given), { layout, colors, font } = look;
   const [tab, setTab] = useState(0);
   const at = Math.max(0, Math.min(tab, tabs.length - 1));
   const items = tabs[at]?.items ?? [];
   const [page, setPage] = useState<Record<number, string>>({});
   const [flipped, setFlipped] = useState<Record<string, boolean>>({});
+  const [hover, setHover] = useState<string>();
+
+  // A menu wider than the room for it is scaled down whole, as the game does.
+  const room = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(1);
+  useEffect(() => {
+    const el = room.current;
+    if (!el) return;
+    const watch = new ResizeObserver(([e]) => setZoom(Math.min(1, e.contentRect.width / width)));
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [width]);
 
   // Rows above the first subtab show on every page.
   const pages = items.filter((it) => it.type === "subtab");
@@ -144,8 +197,8 @@ export function MenuPreview({ title, hotkey, accent, width, tabs, onAct, onClose
       onPage = it === current;
       inside = folded = false;
       return it !== pages[0] ? null : (
-        <div key={i} className="ig-tabs ig-subtabs" role="tablist" aria-label="Pages">
-          {pages.map((p) => <button key={p.key} role="tab" aria-selected={p === current} className={`ig-tab${p === current ? " on" : ""}`} onClick={() => setPage((s) => ({ ...s, [at]: p.key! }))}>{p.text}</button>)}
+        <div key={i} className="gm-subtabs gm-span" role="tablist" aria-label="Pages">
+          {pages.map((p) => <button key={p.key} role="tab" aria-selected={p === current} className="gm-tab" onClick={() => setPage((s) => ({ ...s, [at]: p.key! }))}>{p.text}</button>)}
         </div>
       );
     }
@@ -157,35 +210,86 @@ export function MenuPreview({ title, hotkey, accent, width, tabs, onAct, onClose
       inside = true;
       folded = closed;
       return (
-        <button key={i} type="button" className="ig-section" aria-expanded={!closed} onClick={() => setFlipped((s) => ({ ...s, [id]: !s[id] }))}>
+        <button key={i} type="button" className="gm-section gm-span" aria-expanded={!closed} onClick={() => setFlipped((s) => ({ ...s, [id]: !s[id] }))}>
           <span aria-hidden="true">{closed ? "\u25B8" : "\u25BE"}</span> {it.text}
         </button>
       );
     }
     if (folded) return null;
-    const row = it.type === "separator" ? <hr className="ig-sep" />
-      : it.type === "header" ? <div className="ig-head">{it.text}</div>
-      : it.type === "text" ? <div className="ig-text">{it.text}</div>
+    const key = `${at}/${i}-${it.id ?? it.type}`;
+    const boxed = it.type === "feature" || it.type === "reset";
+    const row = it.type === "separator" ? <hr className="gm-sep" />
+      : it.type === "header" ? <div className="gm-head">{it.text}</div>
+      : it.type === "text" ? <div className="gm-text">{it.text}</div>
       : it.type === "reset" ? <ResetRow text={it.text || "Reset to defaults"} onAct={onAct} />
-      : <FeatureRow it={it} onAct={onAct} />;
-    return <div key={`${i}-${it.id ?? it.type}`} className={inside ? "ig-inside" : undefined}>{row}</div>;
+      : <FeatureRow it={it} details={layout.details} onAct={onAct} />;
+    const point = it.type === "feature" ? () => setHover(key) : undefined;
+    return (
+      <div key={key} className={[boxed && "gm-row", inside && !boxed && "gm-inside", (it.type === "separator" || it.type === "header") && "gm-span"].filter(Boolean).join(" ") || undefined}
+        onPointerEnter={point} onFocus={point}>{row}</div>
+    );
   });
 
+  const pointed = hover?.startsWith(`${at}/`) ? items.find((it, i) => `${at}/${i}-${it.id ?? it.type}` === hover) : undefined;
+  const family = font.kind === "file" && files[font.name] && PLAIN_NAME.test(font.name) ? `gm-${font.name}` : font.kind === "system" && PLAIN_NAME.test(font.name) ? font.name : "Segoe UI";
+  const ac = accent || "#4C9DFF";
+  const vars = {
+    width, zoom, height: layout.height || undefined, colorScheme: contrast(colors.text, "#000000") > 4 ? "dark" : "light",
+    fontFamily: `"${family}", "Segoe UI", sans-serif`, fontSize: font.size,
+    "--gm-text": colors.text, "--gm-dim": colors.dim, "--gm-row": rgba(colors.row, look.row_opacity / 100), "--gm-field": colors.field, "--gm-line": colors.line,
+    "--gm-accent": ac, "--gm-picked": `color-mix(in srgb, ${ac} 20%, transparent)`, "--gm-on": contrast(ac, "#000000") > 7 ? "#111111" : "#FFFFFF",
+    "--gm-corners": `${look.corners}px`, "--gm-small": `${Math.min(look.corners, 10) * 0.8}px`, "--gm-gap": `${layout.spacing}px`, "--gm-border": `${look.border}px`,
+  } as CSSProperties;
+
+  const panel = (name: string, children: ReactNode) => (
+    <div className={`${name}${layout.split ? " gm-panel" : ""}`}>{layout.split && <Backdrop look={look} files={files} />}{children}</div>
+  );
+  const side = layout.pages === "left" || layout.pages === "right";
+  const list = tabs.length > 1 && panel(`gm-pages ${side ? "gm-side" : "gm-bar"}`, (
+    <div role="tablist" aria-label="Menu tabs" aria-orientation={side ? "vertical" : "horizontal"}>
+      {tabs.map((t, i) => (
+        <button key={i} role="tab" aria-selected={i === at} className="gm-tab" onClick={() => setTab(i)}>
+          <PageIcon icon={t.icon} files={files} /><span>{t.name || "Tab"}</span>
+        </button>
+      ))}
+    </div>
+  ));
+  const main = panel("gm-main", (
+    <div className={`gm-rows${layout.columns === 2 ? " two" : ""}`}>{items.length === 0 ? <div className="gm-text gm-span">This tab is empty.</div> : rows}</div>
+  ));
+  const details = layout.details && panel("gm-details", pointed ? (
+    <div>
+      <strong>{pointed.text}</strong>
+      {pointed.help && <p>{pointed.help}</p>}
+      {pointed.tip && <p className="gm-help">{pointed.tip}</p>}
+      {pointed.hotkey && <p>Hotkey <kbd className="gm-key">{pointed.hotkey}</kbd></p>}
+      {pointed.hasValue && <p>Value <b>{showValue(pointed.value ?? 0)}</b></p>}
+    </div>
+  ) : <div className="gm-help">Point at a row to read about it.</div>);
+
   return (
-    <div className="imgui" style={{ ["--ig-accent" as string]: accent || "var(--accent)", width: Math.max(260, Math.min(width, 640)) }}>
-      <div className="ig-title">
-        <span className="grow">{title || "Mod menu"}</span>
-        <span className="ig-hk">{hotkey}</span>
-        {onClose && <button className="ig-x" aria-label="Hide the menu" onClick={onClose}>x</button>}
-      </div>
-      {tabs.length > 1 && (
-        <div className="ig-tabs" role="tablist" aria-label="Menu tabs">
-          {tabs.map((t, i) => (
-            <button key={i} role="tab" aria-selected={i === at} className={`ig-tab${i === at ? " on" : ""}`} onClick={() => setTab(i)}>{t.name || "Tab"}</button>
-          ))}
+    <div className="gm-room" ref={room}>
+      {font.kind === "file" && family === `gm-${font.name}` && <style>{`@font-face { font-family: "${family}"; src: url("${files[font.name]}"); }`}</style>}
+      <div className={`gm gm-pages-${layout.pages}${layout.split ? " split" : " gm-panel"}`} style={vars}>
+        {!layout.split && <Backdrop look={look} files={files} />}
+        {panel("gm-title", (
+          <div>
+            {files[look.logo] && <img className="gm-logo" src={files[look.logo]} alt="" />}
+            <span className="gm-name">{title || "Mod menu"}</span>
+            <kbd className="gm-key">{hotkey}</kbd>
+            {onClose ? <button type="button" className="gm-close" aria-label="Hide the menu" onClick={onClose}>Close</button> : <span className="gm-close">Close</span>}
+          </div>
+        ))}
+        {layout.pages === "top" && list}
+        <div className="gm-body">
+          {layout.pages === "left" && list}
+          {layout.pages === "right" && details}
+          {main}
+          {layout.pages !== "right" && details}
+          {layout.pages === "right" && list}
         </div>
-      )}
-      <div className="ig-body">{items.length === 0 ? <div className="ig-text faint">This tab is empty.</div> : rows}</div>
+        {layout.pages === "bottom" && list}
+      </div>
     </div>
   );
 }

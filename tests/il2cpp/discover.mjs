@@ -110,6 +110,22 @@ const needs = type => `Needs a value Seer cannot supply: ${type}.`;
 const unity = extra => ({engine: "unity", ns: "Game", ...extra});
 
 await session(assembly, async ({request, refused, classPage, dump}) => {
+  // A menu over a game that locks its cursor: freed while it is open, then as the game had it.
+  const cursor = (await request("explorer.classes", {engine: "unity", filter: "Cursor"})).classes.find(c => c.name === "Cursor");
+  const read = async member => JSON.stringify((await request("explorer.invoke", {engine: "unity", id: cursor.id, member, args: []})).result);
+  const becomes = async (lock, shown) => {
+    let now;
+    for (let i = 0; i < 40; i++, await sleep(100)) {
+      now = [await read("get_lockState"), await read("get_visible")].join();
+      if (now === `${lock},${shown}`) return;
+    }
+    assert.fail(`the cursor is ${now}, not ${lock},${shown}`);
+  };
+  await request("menu.set", {layout: {enabled: true, renderer: "desktop", tabs: []}, send: true});
+  await becomes(0, true);
+  await request("menu.visible", {visible: false});
+  await becomes(1, false);
+
   const fields = Object.fromEntries((await classPage("DebugTuning")).fields.map(f => [f.name, f]));
   const flags = f => [f.const, f.readonly, f.writable];
   assert.deepEqual(flags(fields.MaxHealth), [true, false, false]);

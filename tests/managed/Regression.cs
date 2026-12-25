@@ -28,6 +28,18 @@ namespace UnityEngine
 // Just enough of Godot's controls for GodotMenu to draw the menu.
 namespace Godot
 {
+    public class StyleBoxFlat { public Color BgColor { get; set; } }
+    public class Theme
+    {
+        public readonly System.Collections.Generic.Dictionary<string, Color> Colors = new();
+        public int DefaultFontSize { get; set; }
+        public void SetColor(StringName name, StringName type, Color color) => Colors[type + "." + name] = color;
+    }
+    public static class Input
+    {
+        public enum MouseModeEnum { Visible, Hidden, Captured }
+        public static MouseModeEnum MouseMode { get; set; }
+    }
     public class Node
     {
         public readonly System.Collections.Generic.List<object> Children = new();
@@ -45,9 +57,13 @@ namespace Godot
         public Vector2 CustomMinimumSize { get; set; }
         public bool HasFocus(bool ignoreHidden = false) => Focused;
         public void GrabFocus(bool hide = false) => Focused = true;
+        public Theme Theme { get; set; }
+        public StyleBoxFlat Panel;
+        public void AddThemeStyleboxOverride(StringName name, StyleBoxFlat box) => Panel = box;
     }
     public struct Vector2 { public float X, Y; public Vector2(float x, float y) { X = x; Y = y; } }
-    public struct Color { public float R; public Color(float r, float g, float b, float a) { R = r; } }
+    public struct Color { public float R, G, A; public Color(float r, float g, float b, float a) { R = r; G = g; A = a; } }
+    public class StringName { readonly string s; public StringName(string s) { this.s = s; } public override string ToString() => s; }
     public class VBoxContainer : Node { }
     public class HBoxContainer : Node { }
     public class HSeparator : Node { }
@@ -121,11 +137,14 @@ namespace UnityEngine
         public delegate void WindowFunction(int id);
         public static bool enabled { get; set; } = true;
         public static string Next, Focus = "";
+        public static Color contentColor { get; set; } = new Color(1, 1, 1, 1);
         public static void SetNextControlName(string name) => Next = name;
         public static string GetNameOfFocusedControl() => Focus;
         public static void DragWindow() { }
     }
     public static class GUIUtility { public static int keyboardControl { get; set; } }
+    public enum CursorLockMode { None, Locked, Confined }
+    public static class Cursor { public static CursorLockMode lockState { get; set; } public static bool visible { get; set; } }
     public static class GUILayoutUtility { public static Rect GetLastRect() => new Rect(0, 120, 10, 10); }
     public static class GUILayout
     {
@@ -135,9 +154,10 @@ namespace UnityEngine
         static void Add(string kind, string text) => Shown.Add((GUI.enabled ? "" : "off ") + kind + " " + text);
         static bool Press(string text) { if (Click != text || Event.current.type != "MouseUp") return false; Click = null; return true; }
         public static Rect Window(int id, Rect r, GUI.WindowFunction f, string title, GUILayoutOption[] o) { Add("window", title); f(id); return r; }
-        public static void Label(string s, GUILayoutOption[] o) => Add("label", s);
+        public static Color LabelColor, TitleColor;
+        public static void Label(string s, GUILayoutOption[] o) { LabelColor = GUI.contentColor; Add("label", s); }
         public static bool Toggle(bool on, string s, GUILayoutOption[] o) { Add(on ? "toggle+" : "toggle", s); return Press(s) ? !on : on; }
-        public static bool Button(string s, GUILayoutOption[] o) { Add("button", s); return Press(s); }
+        public static bool Button(string s, GUILayoutOption[] o) { if (s.StartsWith("\u25BA") || s.StartsWith("\u25BC ")) TitleColor = GUI.contentColor; Add("button", s); return Press(s); }
         public static float HorizontalSlider(float v, float min, float max, GUILayoutOption[] o) { Add("slider", v.ToString(System.Globalization.CultureInfo.InvariantCulture)); return Math.Max(min, Math.Min(max, v)); }
         public static int Toolbar(int at, string[] names, GUILayoutOption[] o) { Add("toolbar", string.Join("|", names)); for (int i = 0; i < names.Length; i++) if (Press(names[i])) return i; return at; }
         public static string TextField(string s, int max, GUILayoutOption[] o)
@@ -231,6 +251,32 @@ class Regression
     static Godot.Button ByText(Godot.Node root, string text) => Find<Godot.Button>(root, b => b.Text == text);
 
     static string Texts(Godot.Node root) => string.Join("\n", All(root).ConvertAll(n => n is Godot.Label l ? l.Text : ""));
+
+    // The game's cursor is free while a menu is open, and afterwards as the game last wanted it.
+    static void CursorSteps()
+    {
+        var set = typeof(Entry).Assembly.GetType("Loathe.Bridge.GameCursor").GetMethod("Set");
+        Action<bool> free = on => set.Invoke(null, new object[] { on });
+        Func<string> now = () => UnityEngine.Cursor.lockState + " " + UnityEngine.Cursor.visible + " " + Godot.Input.MouseMode;
+        UnityEngine.Cursor.lockState = UnityEngine.CursorLockMode.Locked;
+        UnityEngine.Cursor.visible = false;
+        Godot.Input.MouseMode = Godot.Input.MouseModeEnum.Captured;
+        free(false);
+        Expect(now() == "Locked False Captured", "closing a menu that never opened changed the cursor: " + now());
+        free(true);
+        Expect(now() == "None True Visible", "the cursor was not freed: " + now());
+        UnityEngine.Cursor.lockState = UnityEngine.CursorLockMode.Locked;  // the game locks it each frame
+        free(true);
+        free(false);
+        Expect(now() == "Locked False Captured", "the game's cursor did not come back: " + now());
+        free(true);
+        UnityEngine.Cursor.lockState = UnityEngine.CursorLockMode.Confined;  // a newer wish, not yet overridden
+        free(false);
+        Expect(now() == "Confined False Captured", "the game's newest wish lost: " + now());
+    }
+
+    static System.Collections.Generic.Dictionary<string, object> Look() => (System.Collections.Generic.Dictionary<string, object>)Json.Parse(
+        "{\"colors\":{\"text\":\"#00FF00\"},\"background\":{\"color\":\"#FF0000\",\"opacity\":50},\"font\":{\"size\":20}}");
 
     static void GodotMenuSteps()
     {
@@ -367,6 +413,15 @@ class Regression
         click("Easy");
         actions = sent();
         Expect(actions == "{\"actions\":[{\"op\":\"value\",\"id\":\"mode\",\"value\":1}]}", "dropdown: " + actions);
+
+        // The fallback menus take the look's text color, and give the game's own color back.
+        menu["look"] = Look();
+        menu["accent"] = "#FF8800";
+        Overlay.Update(J.Obj("menu", menu, "hint", J.Obj()));
+        var drawn = frame("Repaint");
+        Expect(UnityEngine.GUILayout.LabelColor.r == 0f && UnityEngine.GUILayout.LabelColor.g == 1f, "the look's text color was not used");
+        Expect(UnityEngine.GUI.contentColor.r == 1f, "the game's GUI color was not restored");
+        Expect(UnityEngine.GUILayout.TitleColor.r == 1f && UnityEngine.GUILayout.TitleColor.b == 0f, "section titles lack the accent");
 
         // A menu that breaks after a good update says so in the next poll: no update goes out while nothing changes.
         var broke = typeof(Overlay).GetField("error", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
@@ -795,6 +850,12 @@ class Regression
         Overloads();
         MenuRowRules();
         GodotMenuSteps();
+        CursorSteps();
+        var panel = new Godot.VBoxContainer();
+        typeof(Entry).Assembly.GetType("Loathe.Bridge.GodotMenu").GetMethod("Dress", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            .Invoke(null, new object[] { panel, J.Obj("look", Look(), "accent", "#FF8800") });
+        Expect(panel.Panel.BgColor.R == 1f && panel.Panel.BgColor.A == 0.5f, "Godot: background color and opacity");
+        Expect(panel.Theme.DefaultFontSize == 20 && panel.Theme.Colors["Label.font_color"].G == 1f && panel.Theme.Colors["TabBar.font_selected_color"].R == 1f, "Godot: text, accent, size");
         UnityMenuSteps();
         DiscoverRows();
         DumpTypes();

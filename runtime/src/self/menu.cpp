@@ -1,9 +1,12 @@
 // The in-game menu (mod_menu.json) and the status hint in the game's top left.
 // Picks who draws them and keeps that renderer fed:
-//   unity  - Unity IMGUI through the C# bridge (Unity Mono games)
-//   imgui  - the runtime's own ImGui overlay (DirectX 11 and OpenGL games)
+//   imgui  - the runtime's own ImGui overlay, the first choice in every game
+//   unity  - Unity IMGUI through the C# bridge, when the overlay cannot draw (Unity Mono)
+//   godot  - Godot's own controls, the same way (Godot C#)
+//   desktop - a window over the game, when nothing can draw inside it
 //   in-tab - the mod's own menu, after menu::claim()
 //   none   - nothing can draw in this game (for example, a build without an overlay)
+#include "self/look.hpp"
 #include "self/self.hpp"
 #include "core/internal.hpp"
 #include <stdexcept>
@@ -53,7 +56,7 @@ const char* kFile = "mod_menu.json";
 json default_layout()
 {
     return { { "version", 1 }, { "title", "Mod menu" }, { "hotkey", "Insert" }, { "accent", "" }, { "width", 380 },
-             { "renderer", "auto" }, { "enabled", false },
+             { "renderer", "auto" }, { "enabled", false }, { "look", clean_look(nullptr, [](std::string) {}) },
              { "tabs", json::array({ { { "name", "Self-found" }, { "items", json::array({ { { "type", "all-features" } } }) } } }) } };
 }
 
@@ -86,7 +89,7 @@ json clean(const json& in, std::vector<std::string>* problems)
     }
     if (in.contains("width")) {
         // Clamped as a double: a huge number does not fit in an int.
-        if (in["width"].is_number()) d["width"] = (int)std::clamp(in["width"].get<double>(), 240.0, 900.0);
+        if (in["width"].is_number()) d["width"] = (int)std::clamp(in["width"].get<double>(), 240.0, 1600.0);
         else bad("width is not a number");
     }
     if (in.contains("enabled")) {
@@ -97,6 +100,7 @@ json clean(const json& in, std::vector<std::string>* problems)
         if (*r == "desktop" || *r == "auto" || *r == "imgui" || *r == "unity" || *r == "off") d["renderer"] = *r;
         else bad("renderer " + *r + " is not known, using auto");
     }
+    if (in.contains("look")) d["look"] = clean_look(in["look"], bad);
     if (!in.contains("tabs")) return d;
     if (!in["tabs"].is_array()) {
         bad("tabs is not a list");
@@ -108,7 +112,7 @@ json clean(const json& in, std::vector<std::string>* problems)
         const std::string where = std::format("tab {}: ", ++n);
         if (!t.is_object()) { bad(where + "skipped, not an object"); continue; }
         if (tabs.size() >= 12) { bad(where + "skipped, a menu holds 12 tabs"); continue; }
-        json tab = { { "name", util::cut(str(t, "name", where).value_or("Tab"), 40) }, { "items", json::array() } };
+        json tab = { { "name", util::cut(str(t, "name", where).value_or("Tab"), 40) }, { "icon", clean_icon(str(t, "icon", where).value_or("")) }, { "items", json::array() } };
         if (t.contains("items") && !t["items"].is_array()) bad(where + "items is not a list");
         else if (t.contains("items")) {
             int i = 0;
@@ -189,12 +193,12 @@ json resolve(const json& layout)
 {
     auto list = features::snapshot();
     json out = { { "title", layout.value("title", "Mod menu") }, { "hotkey", layout.value("hotkey", "Insert") },
-                 { "accent", layout.value("accent", "") }, { "width", layout.value("width", 380) }, { "tabs", json::array() } };
+                 { "accent", layout.value("accent", "") }, { "width", layout.value("width", 380) }, { "look", layout.value("look", json::object()) }, { "place", place() }, { "tabs", json::array() } };
     if (auto c = detail::credit(); !c.empty()) out["credit"] = c;
     if (out["accent"].get<std::string>().empty()) out["accent"] = settings::get().accent;
     for (size_t t_at = 0; t_at < layout["tabs"].size(); t_at++) {
         const json& t = layout["tabs"][t_at];
-        json tab = { { "name", t["name"] }, { "items", json::array() } };
+        json tab = { { "name", t["name"] }, { "icon", t.value("icon", "") }, { "items", json::array() } };
         for (size_t at = 0; at < t["items"].size(); at++) {
             const json& it = t["items"][at];
             std::string type = it["type"];
@@ -275,36 +279,20 @@ void publish()
 void pick_renderer()
 {
     json l = menu::layout();
-    std::string want = l.value("renderer", "auto");
-    std::string api = graphics();
-    std::string r = "none", why;
-    bool godot = godot_ui(), mono = is_unity_mono();
+    DrawerFacts f;
+    f.want = l.value("renderer", "auto");
+    f.api = graphics();
+    f.godot = godot_ui();
+    f.mono = is_unity_mono();
+    f.overlay = g_overlay != nullptr;
     bool hint_on = settings::get().hint;
     std::unique_lock lock(g_mutex);
-    bool managed = g_managed_failed.empty(), exclusive = g_exclusive;
-    if (!g_claimed.empty()) {
-        r = "in-tab";
-        why = "drawn inside " + g_claimed;
-    } else if (want == "off") {
-        why = "turned off in the Menu Builder";
-    } else if (managed && exclusive && api == "vulkan" && (godot || mono)) {
-        r = godot ? "godot" : "unity";
-        why = "Exclusive Vulkan fullscreen requires the in-game renderer";
-    } else if (managed && (want == "auto" || want == "unity") && mono) {
-        r = "unity";
-    } else if (want == "unity" && !mono) {
-        why = "Unity IMGUI needs a Unity Mono game";
-    } else if (managed && want == "auto" && godot) {
-        r = "godot";
-    } else if (!g_overlay) {
-        why = managed ? "this build has no in-game overlay (NO_OVERLAY)" : g_managed_failed;
-    } else if (want == "desktop") {
-        r = "desktop";
-    } else {
-        r = "imgui";
-    }
+    f.claimed = g_claimed;
+    f.managed_failed = g_managed_failed;
+    f.exclusive = g_exclusive;
+    Drawer d = choose_renderer(f);
     // The overlay hooks the game's drawing, so only install it when something will be shown.
-    bool need = r == "imgui" && (l.value("enabled", false) || hint_on);
+    bool need = d.renderer == "imgui" && (l.value("enabled", false) || hint_on);
     // None of this runs under the lock: the hooks install() adds run on the game's render
     // thread and read the menu state, and making a probe device can wait on that thread.
     lock.unlock();
@@ -314,16 +302,19 @@ void pick_renderer()
         bool ok = g_overlay->install(&err);
         if (ok) g_overlay_installed = true;
         if (g_overlay->state(&failed) == OverlayState::failed) {
-            r = "desktop";
-            why = failed;
+            f.overlay_failed = failed;
+            d = choose_renderer(f);
         } else if (!ok && !g_overlay_installed) {
-            r = "none";
-            why = err.empty() ? "the overlay could not hook this game's drawing" : err;
+            f.overlay_failed = err.empty() ? "the overlay could not hook this game's drawing" : err;
+            d = choose_renderer(f);
+            // Nothing is hooked, so there is no game window to put a menu over yet.
+            if (d.renderer == "desktop") d.renderer = "none";
         }
     }
+    std::string r = d.renderer, why = d.why;
     if (r == "desktop") {
         const char* blocked = g_overlay->window_blocked();
-        if (!blocked && exclusive) blocked = kNeedsWindowed;
+        if (!blocked && f.exclusive) blocked = kNeedsWindowed;
         if (blocked) {
             r = "none";
             why = blocked;
@@ -333,7 +324,7 @@ void pick_renderer()
     if (r != g_renderer || why != g_reason) {
         if (r == "none" && !why.empty()) log::info("Menu", "No in-game menu: {}{}{}", why, why.ends_with('.') ? "" : ".", detail::player() ? " Feature hotkeys still work." : " The browser pop-out still works.");
         else if (r != "none") log::info("Menu", "In-game menu and status text drawn by {}{}", r == "desktop" ? "Windows desktop overlay" : r == "godot" ? "Godot UI" : r == "unity" ? "Unity IMGUI" : r == "imgui" ? "the ImGui overlay" : g_claimed,
-                                        r == "desktop" && !why.empty() ? " (" + why + ")" : "");
+                                        r != "in-tab" && !why.empty() ? " (" + why + ")" : "");
         g_renderer = r;
         g_reason = why;
         g_rev++;
@@ -391,6 +382,7 @@ void loop()
     unsigned tick = 0;
     bool driver_checked = false;
     bool display_ready = false;
+    bool cursor_held = false;
     while (g_run && !detail::shutting_down()) {
         try {
             // Keys are read every 50 ms like the other hotkeys: a quick tap is shorter than 250 ms.
@@ -440,17 +432,17 @@ void loop()
             // The bridge is fed every 250 ms, or every 50 ms while the menu is open or right after a key.
             // Owned windows must not join the game window during its initial mode switch.
             if (g_overlay) g_overlay->window(menu::renderer() == "desktop" && (display_ready || (!godot_ui() && !is_unity_mono())));
-            bool feed = changed || g_visible || current % 5 == 0;
-            if (!feed) {
-                Sleep(50);
-                continue;
-            }
-
             std::string r;
             {
                 std::lock_guard lock(g_mutex);
                 r = g_renderer;
             }
+            bool feed = changed || g_visible || cursor_held || current % 5 == 0;
+            if (!feed) {
+                Sleep(50);
+                continue;
+            }
+
             bool managed = r == "unity" || r == "godot";
             Engine* bridge = engines::get(godot_ui() ? "dotnet" : "unity");
             if (!managed && (!last_sent.empty() || (godot_ui() && !driver_checked)) && bridge && bridge->ready()) {
@@ -465,13 +457,22 @@ void loop()
                 last_sent.clear();
             }
             if (managed && bridge && bridge->ready()) feed_managed(*bridge, r, l.value("enabled", false), current % 20 == 0, last_sent);
+            // Games lock the cursor to the middle of the screen, so it is let go while a menu is open.
+            // After the update above: a Unity menu that has not heard it closed would take it again.
+            const bool open = g_visible && l.value("enabled", false);
+            const bool own = r == "imgui" || r == "desktop";
+            if (g_overlay && g_overlay->cursor) g_overlay->cursor(open && own);
+            if (bridge && bridge->ready()) game_cursor(*bridge, open && (own || managed), cursor_held);
         } catch (const std::exception& e) {
             log::debug("Menu", "{}", e.what());
         } catch (...) {
         }
         Sleep(50);
     }
-    if (g_overlay && !detail::shutting_down()) g_overlay->window(false);
+    if (g_overlay && !detail::shutting_down()) {
+        g_overlay->window(false);
+        if (g_overlay->cursor) g_overlay->cursor(false);
+    }
 }
 }
 
@@ -509,6 +510,39 @@ void feed_managed(Engine& bridge, const std::string& r, bool enabled, bool poll_
         log::warn("Menu", "{}", g_managed_failed);
     }
     pick_renderer();
+}
+
+// Seer's own menu comes first. The engine's menu covers a game the overlay cannot draw in,
+// and the window over the game covers the rest.
+Drawer choose_renderer(const DrawerFacts& f)
+{
+    if (!f.claimed.empty()) return { "in-tab", "drawn inside " + f.claimed };
+    if (f.want == "off") return { "none", "turned off in the Menu Builder" };
+    const std::string engine = f.godot ? "godot" : f.mono ? "unity" : "";
+    const bool managed = f.managed_failed.empty(), fallback = managed && !engine.empty();
+    if (fallback && f.exclusive && f.api == "vulkan") return { engine, "Exclusive Vulkan fullscreen requires the in-game renderer" };
+    if (f.want == "unity") {
+        if (!f.mono) return { "none", "Unity IMGUI needs a Unity Mono game" };
+        if (managed) return { "unity", "" };
+    }
+    if (!f.overlay) {
+        if (fallback) return { engine, "" };
+        return { "none", managed ? "this build has no in-game overlay (NO_OVERLAY)" : f.managed_failed };
+    }
+    if (f.want == "desktop") return { "desktop", "" };
+    if (!f.overlay_failed.empty()) return { fallback ? engine : "desktop", f.overlay_failed };
+    return { "imgui", "" };
+}
+
+void game_cursor(Engine& engine, bool free, bool& held)
+{
+    if (!free && !held) return;
+    try {
+        const json res = engine.menu({ { "op", "cursor" }, { "free", free } });
+        held = free || (res.is_object() && res.contains("error"));  // a failed give back is tried again
+    } catch (const std::exception& e) {
+        log::debug("Menu", "Cursor: {}", e.what());
+    }
 }
 
 void register_overlay(const OverlayApi* api) { g_overlay = api; }
@@ -598,6 +632,10 @@ void do_act(const json& a)
     }
     else if (op == "hotkey") features::set_hotkey(id, a.value("hotkey", ""));
     else if (op == "close") set_visible(false);
+    else if (op == "place") {
+        self::set_place(a);
+        self::g_rev++;
+    }
 }
 }
 
@@ -650,8 +688,8 @@ json status()
     std::string active = self::g_overlay && self::g_overlay_installed ? self::g_overlay->active_api() : "";
     bool can = self::g_renderer != "none";
     return { { "renderer", self::g_renderer }, { "displayMode", self::g_display_mode }, { "exclusive", self::g_exclusive },
-             { "rendererName", self::g_renderer == "desktop" ? "Windows overlay (windowed or borderless)" : self::g_renderer == "godot" ? "Godot UI" : self::g_renderer == "unity" ? "Unity IMGUI (drawn by the game)" :
-                               self::g_renderer == "imgui" ? std::string("ImGui overlay") + (active.empty() ? "" : " on " + active) :
+             { "rendererName", self::g_renderer == "desktop" ? "Windows overlay (windowed or borderless)" : self::g_renderer == "godot" ? "Godot UI (simpler look)" : self::g_renderer == "unity" ? "Unity IMGUI (simpler look)" :
+                               self::g_renderer == "imgui" ? std::string("Seer's own look") + (active.empty() ? "" : " on " + active) :
                                self::g_renderer == "in-tab" ? "Inside " + self::g_claimed : "None" },
              { "available", can }, { "reason", self::g_reason }, { "graphics", api }, { "overlayBuilt", self::g_overlay != nullptr },
              { "enabled", l.value("enabled", false) }, { "visible", self::g_visible.load() }, { "hotkey", l.value("hotkey", "Insert") },

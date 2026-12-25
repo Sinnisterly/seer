@@ -16,7 +16,9 @@
 #include "loathe/symbols.hpp"
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
+#include "self/look.hpp"
 #include "self/self.hpp"
+#include "server/sha1.hpp"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -442,6 +444,20 @@ std::map<std::string, Handler>& table()
         h["menu.act"] = [](const json& a) {
             menu::act(a);
             return json{ { "ok", true } };
+        };
+        h["menu.files"] = [](const json&) { return json{ { "files", self::files_list() }, { "gameFonts", self::game_fonts() } }; };
+        h["menu.file.get"] = [](const json& a) {
+            const std::string bytes = self::file_bytes(a.value("name", ""));
+            if (bytes.empty()) throw Fail("that file is not there anymore");
+            return json{ { "data", server::base64(bytes) } };
+        };
+        h["menu.file.add"] = [](const json& a) {
+            const bool done = self::file_add(a.value("name", ""), a.value("data", ""), a.value("part", 0), a.value("parts", 1));
+            return json{ { "done", done }, { "files", self::files_list() } };
+        };
+        h["menu.file.remove"] = [](const json& a) {
+            self::file_remove(a.value("name", ""));
+            return json{ { "files", self::files_list() } };
         };
         h["menu.visible"] = [](const json& a) {
             menu::set_visible(a.value("visible", true));

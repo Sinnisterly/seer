@@ -79,6 +79,7 @@ namespace Loathe.Bridge
                         }
                     return outp;
                 }
+                case "cursor": return GameCursor.Set(J.Bool(a, "free"));
                 case "info": return GameInfo.Read();
                 case "display": return GameInfo.Display();
                 case "ref.skip": return J.Obj("ok", Skips.Set(J.Sub(a, "ref"), J.Bool(a, "on")));

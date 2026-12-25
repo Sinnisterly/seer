@@ -210,6 +210,43 @@ public:
     bool ready() const override { return m_ok && m_domain != nullptr; }
     json info() const override { return { { "runtime", "il2cpp" }, { "assemblies", (int)m_images.size() } }; }
 
+    // The game's cursor lock, let go while a menu is open and then given back.
+    json menu(const json& a) override
+    {
+        if (a.value("op", "") != "cursor") return nullptr;
+        const bool free = a.value("free", false);
+        Operation lock(*this);
+        if (!attach()) return nullptr;
+        load_images();
+        return on_main([&]() -> json {
+            void* k = unity_class("Cursor");
+            for (auto& c : m_cursor) {
+                if (!free && !c.held) continue;
+                void* get = k ? find_method(k, c.get, 0) : nullptr;
+                void* set = k ? find_method(k, c.set, 1) : nullptr;
+                if (!get || !set) continue;  // stripped from this game
+                void* boxed = invoke(get, nullptr, nullptr);
+                void* at = boxed ? m_api.object_unbox(boxed) : nullptr;
+                if (!at) continue;
+                const int32_t now = c.boolean ? *static_cast<uint8_t*>(at) : *static_cast<int32_t*>(at);
+                auto write = [&](int32_t value) {
+                    uint8_t flag = value != 0;
+                    void* args[] = { c.boolean ? static_cast<void*>(&flag) : static_cast<void*>(&value) };
+                    invoke(set, nullptr, args);
+                };
+                if (free) {
+                    // Anything else than what Seer set is the game's newest wish.
+                    if (!c.held || now != c.free) c.wanted = now;
+                    write(c.free);
+                } else if (now == c.free) {
+                    write(c.wanted);
+                }
+                c.held = free;
+            }
+            return json{ { "ok", true } };
+        }, 200);
+    }
+
     // What the game says about itself: Application.version and friends.
     json info() override
     {
@@ -1199,6 +1236,14 @@ private:
 
     // Runs f on the game's main thread and returns what it returned. Runs it here when
     // already there. Fail closed if the window thread is unavailable.
+    struct CursorSetting
+    {
+        const char *get, *set;
+        int32_t free, wanted;
+        bool boolean, held;
+    } m_cursor[2] = { { "get_lockState", "set_lockState", 0, 0, false, false },  // CursorLockMode.None
+                      { "get_visible", "set_visible", 1, 0, true, false } };
+
     template <class F> json on_main(F&& f, int timeout_ms = 4000)
     {
         if (main_thread::here()) return f();

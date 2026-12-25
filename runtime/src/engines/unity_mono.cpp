@@ -94,6 +94,7 @@ public:
         if (ready() && a.value("op", "") == "display") return call("display", a);
         if (!ready()) return json{ { "installed", false }, { "error", "the Unity bridge is still starting" } };
         std::string op = a.value("op", "update");
+        if (op == "cursor") return call("cursor", a);
         return call(op == "poll" ? "menu.poll" : "menu.update", a);
     }
     bool types(const types::Sink& sink) override

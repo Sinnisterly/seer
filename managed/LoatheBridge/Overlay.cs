@@ -1,5 +1,5 @@
-// In-game menu drawn with Unity's own IMGUI (OnGUI). Used when the native ImGui
-// overlay cannot draw (Vulkan, DX12) in a Unity Mono game. The native side sends
+// In-game menu drawn with Unity's own IMGUI (OnGUI). Used when Seer's own overlay
+// cannot draw in a Unity Mono game. The native side sends
 // the menu with menu.update and collects clicks with menu.poll, so this file
 // never calls back into native code.
 using System;
@@ -33,6 +33,7 @@ namespace Loathe.Bridge
         static float contentHeight;
         static int depth;
         static bool fieldFocused;
+        static MenuLook look = new MenuLook();
 
         // ---- native side ----------------------------------------------------
 
@@ -91,8 +92,7 @@ namespace Loathe.Bridge
             public static object White;
             public static PropertyInfo Color;
             public static Type ColorType;
-            public static PropertyInfo Enabled, LockState, CursorVisible;
-            public static Type LockMode;
+            public static PropertyInfo Enabled, ContentColor;
             public static Delegate WindowFn;
             public static MethodInfo BeginV, EndV, BeginScroll, EndScroll, TextField, Height, Width, LastRect, SetName, FocusedName, Contains;
             public static PropertyInfo Current, EventType, KeyCode, Mouse, KeyboardControl, ScreenHeight, Skin;
@@ -130,10 +130,7 @@ namespace Loathe.Bridge
                 Color = gui.GetProperty("color");
                 ColorType = Unity.T("UnityEngine.Color");
                 Enabled = gui.GetProperty("enabled");
-                var cursor = Unity.T("UnityEngine.Cursor");
-                LockMode = Unity.T("UnityEngine.CursorLockMode");
-                LockState = cursor != null ? cursor.GetProperty("lockState") : null;
-                CursorVisible = cursor != null ? cursor.GetProperty("visible") : null;
+                ContentColor = gui.GetProperty("contentColor");
                 WindowFn = Delegate.CreateDelegate(WinFn, typeof(Overlay).GetMethod("DrawWindow", BindingFlags.Static | BindingFlags.Public));
                 if (Window == null || Label == null || Toggle == null || Button == null || Slider == null) throw new InvalidOperationException("Unity IMGUI is missing expected calls");
                 BeginV = gl.GetMethod("BeginVertical", new[] { OptArr });
@@ -193,9 +190,9 @@ namespace Loathe.Bridge
                     StopTyping();
                     return;
                 }
-                // Free the mouse while the menu is open. The game may lock it again next frame.
-                if (G.LockState != null && G.LockMode != null) G.LockState.SetValue(null, Enum.ToObject(G.LockMode, 0), null);
-                if (G.CursorVisible != null) G.CursorVisible.SetValue(null, true, null);
+                // The game may lock the mouse again every frame. The runtime gives it back on close,
+                // so this follows the newest menu, not the one still being drawn.
+                if (m != null && J.Bool(m, "visible")) GameCursor.Set(true);
                 float width = (float)Math.Max(260, Math.Min(640, J.Num(drawing, "width", 380)));
                 if (rect == null) rect = Activator.CreateInstance(G.Rect, 40f, 40f, width, 10f);
                 else
@@ -274,7 +271,7 @@ namespace Loathe.Bridge
             if (EventName() != "Repaint" || G.Texture == null || G.White == null || G.Color == null || G.ColorType == null) return;
             float width = (float)G.Rect.GetProperty("width").GetValue(rect, null), height = (float)G.Rect.GetProperty("height").GetValue(rect, null);
             object old = G.Color.GetValue(null, null);
-            G.Color.SetValue(null, Activator.CreateInstance(G.ColorType, 0.08f, 0.09f, 0.11f, 0.94f), null);
+            G.Color.SetValue(null, Color(look.Back ?? new[] { 0.08f, 0.09f, 0.11f, 0.94f }), null);
             Call(G.Texture, Activator.CreateInstance(G.Rect, 2f, 18f, width - 4f, height - 20f), G.White);
             G.Color.SetValue(null, old, null);
         }
@@ -289,17 +286,49 @@ namespace Loathe.Bridge
             catch { return new[] { 0.25f, 0.73f, 0.31f }; }
         }
 
+        static object Color(float[] c) { return Activator.CreateInstance(G.ColorType, c[0], c[1], c[2], c[3]); }
+
+        // Text color and size, on the game's own skin. The result puts back what was there.
+        static Action Dress()
+        {
+            var back = new List<Action>();
+            try
+            {
+                if (look.Text != null && G.ContentColor != null && G.ColorType != null)
+                {
+                    var was = G.ContentColor.GetValue(null, null);
+                    G.ContentColor.SetValue(null, Color(look.Text), null);
+                    back.Add(() => G.ContentColor.SetValue(null, was, null));
+                }
+                var skin = look.Size > 0 && G.Skin != null ? G.Skin.GetValue(null, null) : null;
+                foreach (var name in new[] { "label", "button", "toggle", "textField" })
+                {
+                    var style = Unity.Get(skin, name);
+                    var size = style != null ? style.GetType().GetProperty("fontSize") : null;
+                    if (size == null) continue;
+                    var had = size.GetValue(style, null);
+                    size.SetValue(style, look.Size, null);
+                    back.Add(() => size.SetValue(style, had, null));
+                }
+            }
+            catch { }
+            return () => { foreach (var undo in back) undo(); };
+        }
+
         static void Call(MethodInfo mi, params object[] args) { mi.Invoke(null, args); }
         static T Call<T>(MethodInfo mi, params object[] args) { return (T)mi.Invoke(null, args); }
 
         public static void DrawWindow(int id)
         {
+            look = MenuLook.Of(drawing);
+            var undress = Dress();
             try { Window(); }
             catch (Exception e)
             {
                 if (IsExit(e)) throw;
                 Fail(e);
             }
+            finally { undress(); }
         }
 
         static void Window()
@@ -388,7 +417,16 @@ namespace Loathe.Bridge
         }
 
         static void Label(string text) { Call(G.Label, text, G.NoOpts); }
-        static void Small(string text) { Label("<size=11><color=#d0d7de>" + Safe(text) + "</color></size>"); }
+        // Section titles take the accent color.
+        static bool Accented(Func<bool> draw)
+        {
+            if (look.Accent == null || G.ContentColor == null || G.ColorType == null) return draw();
+            var was = G.ContentColor.GetValue(null, null);
+            G.ContentColor.SetValue(null, Color(look.Accent), null);
+            try { return draw(); }
+            finally { G.ContentColor.SetValue(null, was, null); }
+        }
+        static void Small(string text) { Label("<size=" + (look.Size > 0 ? (int)(look.Size * 0.85f + 0.5f) : 11) + "><color=" + (look.DimHex ?? "#d0d7de") + ">" + Safe(text) + "</color></size>"); }
         static bool Button(string text) { return Call<bool>(G.Button, text, G.NoOpts); }
         static void Gap(float size) { if (G.Space != null) Call(G.Space, size); }
 
@@ -441,13 +479,13 @@ namespace Loathe.Bridge
             string type = J.Str(it, "type"), text = Safe(J.Str(it, "text")), key = row.Key;
             switch (type)
             {
-                case "header": Gap(4f); Label("<b>" + text + "</b>"); return;
+                case "header": Gap(4f); Accented(() => { Label("<b>" + text + "</b>"); return false; }); return;
                 case "text": Label(text); return;
                 case "separator": Gap(8f); return;
                 case "section":
                     bool folded = State.Folded(it);
                     Gap(4f);
-                    if (Button((folded ? "\u25BA " : "\u25BC ") + text))
+                    if (Accented(() => Button((folded ? "\u25BA " : "\u25BC ") + text)))
                         Later.Add(() => State.Folds[J.Str(it, "key")] = !folded);
                     return;
                 case "reset":

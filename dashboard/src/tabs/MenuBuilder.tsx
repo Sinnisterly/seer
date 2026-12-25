@@ -1,12 +1,15 @@
-// Menu Builder: lay out an in-game menu from your features, see it in a preview
-// that looks like the game's ImGui window, then send it to the game.
+// Menu Builder: lay out an in-game menu from your features, choose how it looks, see it
+// in a preview drawn like the game's, then send it to the game.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { FeatureDef, FeatureView, Hint, MenuItem, MenuItemType, MenuLayout, MenuStatus, ResolvedItem } from "../protocol";
+import type { FeatureDef, FeatureView, Hint, MenuItem, MenuItemType, MenuLayout, MenuStatus, ResolvedMenu } from "../protocol";
 import { indented, moveItem, resolve, stylesFor } from "../lib/menu";
 import { MenuPreview } from "./MenuPreview";
+import { MenuLookEditor, Upload, useSavedFiles, type SavedFiles } from "./MenuLookEditor";
+import { usedFiles, useMenuFiles } from "../lib/menuFiles";
+import { MENU_ICONS, svgPath } from "../lib/menuIcons";
 import { useEvent, useLoad, useStore } from "../lib/store";
 import { Icon } from "../ui/Icon";
-import { Empty, HotkeyInput, IconBtn, Kbd, Slider } from "../ui/controls";
+import { Empty, HotkeyInput, IconBtn, Kbd, Seg } from "../ui/controls";
 import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
 import { ExportDialog } from "./ExportDialog";
@@ -20,10 +23,10 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // Items and tabs get a key that lives only in this page, so reordering moves
 // the existing rows instead of rebuilding them.
 interface EItem extends MenuItem { k: number }
-interface ETab { k: number; name: string; items: EItem[] }
+interface ETab { k: number; name: string; icon?: string; items: EItem[] }
 let seq = 1;
-const withKeys = (l: MenuLayout): ETab[] => l.tabs.map((t) => ({ k: seq++, name: t.name, items: t.items.map((i) => ({ ...i, k: seq++ })) }));
-const strip = (tabs: ETab[]) => tabs.map((t) => ({ name: t.name, items: t.items.map(({ k: _k, ...i }) => i) }));
+const withKeys = (l: MenuLayout): ETab[] => l.tabs.map((t) => ({ k: seq++, name: t.name, icon: t.icon, items: t.items.map((i) => ({ ...i, k: seq++ })) }));
+const strip = (tabs: ETab[]) => tabs.map((t) => ({ name: t.name, icon: t.icon, items: t.items.map(({ k: _k, ...i }) => i) }));
 
 const itemKinds: { type: MenuItemType; label: string; tip: string }[] = [
   { type: "feature", label: "Feature", tip: "One of your features: a checkbox, a slider or a button" },
@@ -48,8 +51,36 @@ export function newTabName(names: string[]) {
 const warnUnsaved = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
 const drafts = new WeakMap<object, { layout: MenuLayout; tabs: ETab[]; tab: number }>();
 
+// A page's icon: none, a built-in one, or the user's own picture.
+function IconPicker({ value, saved, onChange }: { value: string; saved: SavedFiles; onChange: (icon: string) => void }) {
+  const images = saved.files.filter((f) => f.kind === "image");
+  const choice = (icon: string, label: string, body: React.ReactNode) => (
+    <button key={icon} type="button" className="icon-choice" aria-pressed={value === icon} aria-label={label} title={label} onClick={() => onChange(icon)}>{body}</button>
+  );
+  return (
+    <details className="icon-picker">
+      <summary>Page icon: {value.startsWith("file:") ? value.slice(5) : value || "none"}</summary>
+      <div className="icon-grid" role="group" aria-label="Page icon">
+        {choice("", "No icon", "None")}
+        {Object.entries(MENU_ICONS).map(([name, d]) => choice(name, name, (
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={svgPath(d)} /></svg>
+        )))}
+      </div>
+      <div className="row wrap">
+        {images.length > 0 && (
+          <select className="select sm" aria-label="Saved picture for the icon" value={value.startsWith("file:") ? value : ""} onChange={(e) => onChange(e.target.value)}>
+            <option value="">A saved picture...</option>
+            {images.map((f) => <option key={f.name} value={`file:${f.name}`}>{f.name}</option>)}
+          </select>
+        )}
+        <Upload label="Upload your own" accept="image/*" onFile={(f) => saved.add(f, "icon", (name) => onChange(`file:${name}`))} />
+      </div>
+    </details>
+  );
+}
+
 export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
-  const { t } = useStore();
+  const { t, settings } = useStore();
   const toast = useToast();
   const [draft] = useState(() => drafts.get(t));
   const [layout, setLayout] = useState<MenuLayout | null>(draft?.layout ?? null);
@@ -62,6 +93,11 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
   const [dirty, setDirty] = useState(!!draft);
   const [exporting, setExporting] = useState(false);
   const [announce, setAnnounce] = useState("");
+  const [view, setView] = useState<"rows" | "look">("rows");
+  const [behind, setBehind] = useState<"checker" | "light" | "dark">("checker");
+  const [fileVersion, setFileVersion] = useState(0);
+  const saved = useSavedFiles(() => setFileVersion((v) => v + 1));
+  const files = useMenuFiles(usedFiles(layout?.look, tabs), fileVersion);
   const refocus = useRef<string | null>(null);
   const listRef = useRef<HTMLOListElement>(null);
 
@@ -111,7 +147,7 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
     setAnnounce(`Moved ${rows ? `with its ${rows} ${rows === 1 ? "row" : "rows"} ` : ""}to position ${moved.to + 1} of ${current.items.length}`);
   };
 
-  const preview = useMemo(() => tabs.map((x) => ({ name: x.name, items: resolve(x.items, feats, defs) })), [tabs, feats, defs]);
+  const preview = useMemo(() => tabs.map((x) => ({ name: x.name, icon: x.icon, items: resolve(x.items, feats, defs) })), [tabs, feats, defs]);
   const act = async (a: Record<string, unknown>) => {
     try {
       await t.request("menu.act", a);
@@ -157,7 +193,7 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
     const u = new URL(location.href);
     u.searchParams.set("view", "menu");
     u.hash = "";
-    window.open(u.toString(), "seer-menu", `popup,width=${(layout?.width ?? 380) + 40},height=560`);
+    window.open(u.toString(), "seer-menu", `popup,width=${(layout?.width ?? 380) + 40},height=${(layout?.look?.layout.height || 560) + 100}`);
   };
 
   if (!layout) return <div className="page"><Empty icon="layers" title="Loading the menu" /></div>;
@@ -167,7 +203,7 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
       <div className="page-head">
         <div className="grow">
           <h1>Menu Builder</h1>
-          <p>Put your features into an in-game menu. The preview on the right works for real: it changes the game.</p>
+          <p>Put your features into an in-game menu. The preview works for real: it changes the game.</p>
         </div>
         <Tip content="Save to mod_menu.json without showing it in game"><button className="btn" onClick={() => save(false)} disabled={!dirty}><Icon name="save" size={14} /> Save</button></Tip>
         <Tip content="Save this menu and its features as a standalone DLL for players"><button className="btn" onClick={() => setExporting(true)}><Icon name="download" size={14} /> Export</button></Tip>
@@ -178,25 +214,22 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
       <ExportDialog open={exporting} dirty={dirty} onSave={() => save(false)} onClose={() => setExporting(false)} />
       {status && <StatusCard status={status} hint={hint} onPop={popOut} onVisible={async (v) => { try { setStatus(await t.request<MenuStatus>("menu.visible", { visible: v })); } catch (e) { toast("error", "Could not show or hide the menu", errText(e)); } }} />}
 
+      <div className="builder-views">
+        <Seg label="What to edit" value={view} onChange={setView} options={[{ value: "rows", label: "Pages and rows" }, { value: "look", label: "Look" }]} />
+      </div>
       <div className="builder">
+        {view === "look" ? <MenuLookEditor menu={layout} accent={layout.accent || settings?.accent || "#4C9DFF"} saved={saved} edit={edit} /> : (
         <section className="card">
           <div className="card-head"><h3>Menu</h3></div>
           <div className="card-body builder-form">
             <label className="field"><span>Title</span><input className="input" value={layout.title} maxLength={64} onChange={(e) => edit((l) => ({ ...l, title: e.target.value }))} /></label>
             <div className="field"><span>Show or hide key</span><HotkeyInput value={layout.hotkey} onChange={(v) => edit((l) => ({ ...l, hotkey: v }))} size="md" /></div>
-            <label className="field"><span>Accent</span>
-              <div className="row">
-                <input type="color" value={/^#[0-9a-f]{6}$/i.test(layout.accent) ? layout.accent : "#FE0F24"} aria-label="Menu accent picker" onChange={(e) => edit((l) => ({ ...l, accent: e.target.value.toUpperCase() }))} style={{ width: 36, height: 32, padding: 2, border: "1px solid var(--line-2)", borderRadius: 8, background: "var(--panel-2)" }} />
-                <input className="input mono grow" value={layout.accent} aria-label="Menu accent hex code" placeholder="Same as the dashboard" maxLength={7} onChange={(e) => edit((l) => ({ ...l, accent: e.target.value }))} />
-              </div>
-            </label>
-            <label className="field"><span>Width</span><Slider min={260} max={640} step={10} value={layout.width} label="Menu width" valueText={`${layout.width} px`} onChange={(v) => edit((l) => ({ ...l, width: v }))} /><small>{layout.width} px</small></label>
             <label className="field"><span>Draw with</span>
               <select className="select" value={layout.renderer} onChange={(e) => edit((l) => ({ ...l, renderer: e.target.value as MenuLayout["renderer"] }))}>
                 <option value="auto">Pick for me</option>
-                <option value="imgui">ImGui overlay (DirectX, OpenGL)</option>
+                <option value="imgui">Seer's own look, inside the game</option>
                 <option value="desktop">Windows overlay (windowed or borderless)</option>
-                <option value="unity">Unity IMGUI (Unity Mono games)</option>
+                <option value="unity">The game's own UI, simpler (Unity Mono)</option>
                 <option value="off">Off</option>
               </select>
             </label>
@@ -216,6 +249,7 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
                   <input className="input grow" aria-label="Tab name" value={current.name} maxLength={32} onChange={(e) => editTabs((ts) => ts.map((x, i) => (i === ct ? { ...x, name: e.target.value } : x)))} />
                   <IconBtn icon="trash" danger tip="Remove this tab" disabled={tabs.length <= 1} onClick={() => { editTabs((ts) => ts.filter((_, i) => i !== ct)); setTab(Math.max(0, ct - 1)); }} />
                 </div>
+                <IconPicker value={current.icon ?? ""} saved={saved} onChange={(icon) => editTabs((ts) => ts.map((x, i) => (i === ct ? { ...x, icon } : x)))} />
                 <ol className="item-list" ref={listRef} aria-label={`Items in ${current.name}`}>
                   {current.items.map((it, i) => {
                     const kind = itemKinds.find((x) => x.type === it.type)?.label;
@@ -282,11 +316,14 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
             <p role="status" className="sr-only">{announce}</p>
           </div>
         </section>
+        )}
 
         <section className="card preview-card" aria-label="Preview">
-          <div className="card-head"><h3 className="grow">Preview</h3>{dirty && <span className="badge pending">Not sent yet</span>}</div>
-          <div className="card-body preview-stage">
-            <MenuPreview title={layout.title} hotkey={layout.hotkey} accent={layout.accent} width={layout.width} tabs={preview} onAct={act} />
+          <div className="card-head"><h3 className="grow">Preview</h3>{dirty && <span className="badge pending">Not sent yet</span>}
+            <Seg label="Behind the menu" value={behind} onChange={setBehind} options={[{ value: "checker", label: "Checkered" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
+          </div>
+          <div className={`card-body preview-stage ${behind}`}>
+            <MenuPreview title={layout.title} hotkey={layout.hotkey} accent={layout.accent || settings?.accent || ""} width={layout.width} look={layout.look} files={files} tabs={preview} onAct={act} />
           </div>
         </section>
       </div>
@@ -319,8 +356,9 @@ function StatusCard({ status, hint, onPop, onVisible }: { status: MenuStatus; hi
 // The pop-out window (?view=menu): only the preview, live, with no editor.
 export function MenuWindow() {
   const { t, conn, settings } = useStore();
-  const [menu, setMenu] = useState<{ title: string; hotkey: string; accent: string; width: number; tabs: { name: string; items: ResolvedItem[] }[] } | null>(null);
-  const load = useCallback(() => t.request<{ menu: typeof menu }>("menu.resolved").then((r) => setMenu(r.menu)).catch(() => {}), [t]);
+  const [menu, setMenu] = useState<ResolvedMenu | null>(null);
+  const files = useMenuFiles(usedFiles(menu?.look, menu?.tabs ?? []));
+  const load = useCallback(() => t.request<{ menu: ResolvedMenu }>("menu.resolved").then((r) => setMenu(r.menu)).catch(() => {}), [t]);
   useEffect(() => { load(); const id = setInterval(load, 1500); return () => clearInterval(id); }, [load]);
   useEvent("features", load);
   useEvent("menu", load);
@@ -329,7 +367,7 @@ export function MenuWindow() {
   return (
     <div className="menu-window">
       {conn !== "open" && <p role="alert">Not connected to the game, so changes are not being sent. If the game is still running, press {settings?.keyDashboard ?? "Ctrl+F8"} in game to open the dashboard again.</p>}
-      <MenuPreview {...menu} width={Math.max(260, window.innerWidth - 24)} onAct={async (a) => { await t.request("menu.act", a).catch(() => {}); load(); }} />
+      <MenuPreview {...menu} files={files} onAct={async (a) => { await t.request("menu.act", a).catch(() => {}); load(); }} />
       <p className="faint" style={{ fontSize: 12 }}>Changes here go straight to the game. Feature hotkeys work in game while this window is open or closed.</p>
     </div>
   );

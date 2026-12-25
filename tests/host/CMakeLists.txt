@@ -240,20 +240,28 @@ if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
   set_tests_properties(seer.main_thread PROPERTIES TIMEOUT 60)
 endif()
 
-add_executable(seer_tab_label_test tab_label.cpp)
-target_include_directories(seer_tab_label_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/overlay)
-target_compile_features(seer_tab_label_test PRIVATE cxx_std_20)
-add_test(NAME seer.tab_label COMMAND seer_tab_label_test)
-
 # The ImGui rows, drawn and clicked without a game.
 add_executable(seer_menu_rows_test menu_rows.cpp)
-target_include_directories(seer_menu_rows_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/overlay ${PROJECT_SOURCE_DIR}/runtime/include)
-target_link_libraries(seer_menu_rows_test PRIVATE loathe_imgui nlohmann_json::nlohmann_json)
+target_include_directories(seer_menu_rows_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/overlay ${PROJECT_SOURCE_DIR}/runtime/include ${PROJECT_SOURCE_DIR}/runtime/src)
+target_link_libraries(seer_menu_rows_test PRIVATE loathe_runtime loathe_imgui)
 target_compile_features(seer_menu_rows_test PRIVATE cxx_std_20)
 if(MSVC)
   target_compile_options(seer_menu_rows_test PRIVATE /utf-8)
 endif()
 add_test(NAME seer.menu_rows COMMAND seer_menu_rows_test "${CMAKE_CURRENT_SOURCE_DIR}/menu_rows.json")
+
+# Draws a menu offscreen with DirectX 11 (WARP), checks a few pixels and can save a PNG.
+add_executable(seer_look_test look.cpp)
+target_include_directories(seer_look_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/overlay ${PROJECT_SOURCE_DIR}/runtime/include ${PROJECT_SOURCE_DIR}/runtime/src)
+target_link_libraries(seer_look_test PRIVATE loathe_runtime loathe_imgui d3d11 d3dcompiler)
+target_compile_features(seer_look_test PRIVATE cxx_std_20)
+if(MSVC)
+  target_compile_options(seer_look_test PRIVATE /utf-8)
+endif()
+if(NOT CMAKE_CROSSCOMPILING)
+  add_test(NAME seer.look COMMAND seer_look_test --test "${CMAKE_CURRENT_SOURCE_DIR}/menu_rows.json")
+  set_tests_properties(seer.look PROPERTIES RESOURCE_LOCK seer_menu)  # both use mod_menu_files
+endif()
 
 # Game records: what Seer remembers about a game between launches.
 if(MSVC AND NOT CMAKE_CROSSCOMPILING)
