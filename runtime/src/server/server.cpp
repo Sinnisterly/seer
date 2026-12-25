@@ -269,7 +269,7 @@ void ws_loop(std::shared_ptr<Client> c)
             len = 0;
             for (int i = 0; i < 8; i++) len = len << 8 | (uint8_t)b[i];
         }
-        if (len > (1u << 20) || !masked) break;  // 1 MB is far above any request. Browsers always mask.
+        if (len > (8u << 20) || !masked) break;  // A shared menu's definitions are the biggest request. Browsers always mask.
         char mask[4];
         if (!recv_exact(c->s, mask, 4)) break;
         std::string payload(len, '\0');

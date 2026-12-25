@@ -159,8 +159,12 @@ if(MSVC AND NOT CMAKE_CROSSCOMPILING)
   target_include_directories(seer_menu_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
   add_test(NAME seer.menu COMMAND seer_menu_test ${CMAKE_CURRENT_SOURCE_DIR}/menu_rows.json)
   add_test(NAME seer.menu_player COMMAND seer_menu_test - player)
-  # Both write next to the program.
-  set_tests_properties(seer.menu seer.menu_player PROPERTIES RESOURCE_LOCK seer_menu)
+  add_executable(seer_share_test share.cpp)
+  target_link_libraries(seer_share_test PRIVATE loathe_runtime)
+  target_include_directories(seer_share_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
+  add_test(NAME seer.share COMMAND seer_share_test)
+  # All three write next to the program.
+  set_tests_properties(seer.menu seer.menu_player seer.share PROPERTIES RESOURCE_LOCK seer_menu)
 endif()
 
 if(MSVC AND NOT CMAKE_CROSSCOMPILING)

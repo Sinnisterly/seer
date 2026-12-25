@@ -429,12 +429,17 @@ std::map<std::string, Handler>& table()
         };
 
         // ---- in-game menu ----
-        h["menu.get"] = [](const json&) { return json{ { "layout", menu::layout() }, { "status", menu::status() }, { "hint", menu::hint() } }; };
+        h["menu.get"] = [](const json&) { return json{ { "layout", menu::layout() }, { "status", menu::status() }, { "hint", menu::hint() }, { "undo", self::share_undo_info() } }; };
+        h["share.get"] = [](const json& a) { return self::share_get(a); };
+        h["menu.open.check"] = [](const json& a) { return self::share_check(a); };
+        h["menu.open"] = [](const json& a) { return self::share_open(a); };
+        h["menu.open.undo"] = [](const json&) { return self::share_undo(); };
         h["export.info"] = [](const json&) {
             const GameInfo* g = current_game();
-            json feats = features::list_json();
+            std::vector<std::string> left_out;
+            json feats = detail::portable_features(&left_out);
             json l = menu::layout();
-            return json{ { "file", detail::export_file_name() }, { "game", g ? g->display : "" }, { "exe", paths::exe_name() },
+            return json{ { "leftOut", left_out }, { "file", detail::export_file_name() }, { "game", g ? g->display : "" }, { "exe", paths::exe_name() },
                          { "features", feats.size() }, { "title", l.value("title", "Mod menu") }, { "hotkey", l.value("hotkey", "Insert") },
                          { "renderer", l.value("renderer", "auto") }, { "credit", "Made with Seer" } };
         };

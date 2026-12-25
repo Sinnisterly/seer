@@ -16,6 +16,8 @@ import { applyLayout, applyTheme, contrast, DEFAULT_LOOK, fillLook, LAYOUTS, rea
 import { ParamFields } from "../src/tabs/CallDialog";
 import { ChoicesEditor, choiceRows, featureParams } from "../src/tabs/dialogs";
 import type { Member } from "../src/protocol";
+import { fromBase64, kindWords, MAX_PACK, menuFileName, openedIds, packFileNames, plainBuild, planFiles, readPack, readyText, reviewState } from "../src/lib/menuShare";
+import type { MenuLayout, MenuPack, OpenCheck, OpenResult } from "../src/protocol";
 
 test("expired and closed requests cannot reach the socket", async () => {
   let expire!: () => void;
@@ -183,7 +185,7 @@ test("captured hotkeys are ones the game can parse", () => {
     assert.equal(press(key, code), null, key);
 });
 
-import { fetchExport } from "../src/tabs/ExportDialog";
+import { fetchExport } from "../src/tabs/ShareDialog";
 
 test("export refuses a response that is not a DLL", async () => {
   const previous = globalThis.fetch;
@@ -660,6 +662,113 @@ test("odd file names are made plain and big files are sent in parts the mock put
     assert.equal(set.layout.look.corners, 24);
     const resolved = await request<{ menu: { look: object; place: object; tabs: { icon: string }[] } }>("menu.resolved");
     assert.ok(resolved.menu.look && resolved.menu.place && resolved.menu.tabs.every((t) => t.icon === ""));
+  } finally {
+    backend.stop();
+  }
+});
+
+const packOf = (extra: object = {}) => ({ format: 1, kind: "menu", game: { id: "mock" }, menu: { title: "Theirs", tabs: [] }, features: [], ...extra });
+const dllOf = (json: string, length = BigInt(Buffer.byteLength(json))) => {
+  const size = Buffer.alloc(8);
+  size.writeBigUInt64LE(length);
+  return new Blob(["MZ", new Uint8Array(64), json, size, "SEERPAK1"]);
+};
+
+test("a menu is read from a menu file or the end of an exported DLL, and bad files are refused", async () => {
+  const json = JSON.stringify(packOf({ files: { "logo.png": "aGk=" } }));
+  for (const file of [new Blob([json]), new Blob(["\ufeff", json]), dllOf(json)]) {
+    const r = await readPack(file);
+    assert.deepEqual([r.pack.menu.title, r.files, "files" in r.pack], ["Theirs", { "logo.png": "aGk=" }, false]);
+  }
+  const refuse = (file: Blob, why: RegExp) => assert.rejects(readPack(file), why);
+  await refuse(new Blob(["hello"]), /not a menu file/);
+  await refuse(new Blob([""]), /not a menu file/);
+  await refuse(new Blob(['{"name":"x"}']), /not a menu file/);
+  await refuse(new Blob([JSON.stringify(packOf({ kind: "dump" }))]), /not a menu file/);
+  await refuse(new Blob([json.slice(0, -5)]), /damaged/);
+  await refuse(new Blob(["MZ", new Uint8Array(64)]), /no Seer menu inside/);
+  await refuse(new Blob(["MZ"]), /no Seer menu inside/);
+  await refuse(dllOf(json, 0n), /damaged/);
+  await refuse(dllOf(json, 100_000n), /damaged/);
+  await refuse(dllOf(json, 2n ** 63n), /too large/);
+  await refuse(dllOf("{nope"), /damaged/);
+  await refuse({ size: MAX_PACK + 1, slice: () => new Blob(["{"]) } as unknown as Blob, /too large/);
+  await refuse(new Blob([JSON.stringify(packOf({ format: 2 }))]), /newer Seer/);
+  for (const bad of [{ menu: "no" }, { menu: null }, { features: {} }, { files: [] }, { files: { "a.png": 5 } }, { format: 0 }])
+    await refuse(new Blob([JSON.stringify(packOf(bad))]), /damaged/);
+  // 64-bit values are not rounded on the way through a file.
+  const big = await readPack(new Blob(['{"format":1,"menu":{},"features":[{"value":18446744073709551615,"name":"12345678901234567"}]}']));
+  assert.equal(encodeWire(big.pack.features), '[{"value":18446744073709551615,"name":"12345678901234567"}]');
+  // Wrong types deeper down are dropped, not thrown.
+  assert.deepEqual(packFileNames(packOf({ menu: { tabs: [null, { icon: 5 }, "x"], look: { logo: 7, background: "y" } } }), true, true), []);
+});
+
+test("pictures with the same name are reused when equal and renamed when not", async () => {
+  const pack = packOf({ menu: { tabs: [{ icon: "file:icon.png" }, { icon: "star" }], look: { logo: "Logo.png", font: { kind: "file", name: "f.ttf" } } } });
+  assert.deepEqual(packFileNames(pack, true, true), ["Logo.png", "f.ttf", "icon.png"]);
+  assert.deepEqual(packFileNames(pack, false, true), ["icon.png"]);
+  assert.deepEqual(packFileNames(pack, true, false), ["Logo.png", "f.ttf"]);
+  const saved: Record<string, string> = { "logo.png": "bWluZQ==", "logo-2.png": "c2FtZQ==", "f.ttf": "Zm9udA==" };
+  const { map, upload } = await planFiles(["Logo.png", "f.ttf", "../x.png", "a.exe", "missing.png", "__proto__"],
+    { "Logo.png": "c2FtZQ==", "f.ttf": "Zm9udA==", "../x.png": "eA==", "a.exe": "eA==" }, Object.keys(saved), async (n) => saved[n]);
+  assert.deepEqual(map, { "Logo.png": "logo-2.png", "f.ttf": "f.ttf", "../x.png": "x.png" });
+  assert.deepEqual(upload, [{ name: "x.png", data: "eA==" }]);
+  assert.deepEqual((await planFiles(["logo.png"], { "logo.png": "bmV3" }, ["logo.png"], async () => "b2xk")).upload, [{ name: "logo-2.png", data: "bmV3" }]);
+  assert.throws(() => fromBase64("***"), /damaged/);
+});
+
+test("the review picks a safe choice and says it in plain words", () => {
+  const check = { sameGame: true, room: true, hasLook: true, features: [{ code: true, problem: "" }] } as unknown as OpenCheck;
+  const used = [{ items: [{ type: "header" as const }] }, { items: [] }];
+  assert.deepEqual(reviewState(check, used), { mode: "add", onlyLook: false, canOpen: true, addBlocked: "", code: true });
+  assert.equal(reviewState(check, [{ items: [{ type: "all-features" }] }]).mode, "replace");
+  assert.equal(reviewState(check, [{ items: [] }, { items: [] }]).mode, "replace");
+  const full = reviewState({ ...check, room: false }, used);
+  assert.deepEqual([full.mode, /12 pages/.test(full.addBlocked)], ["replace", true]);
+  const other = reviewState({ ...check, sameGame: false }, used);
+  assert.deepEqual([other.mode, other.onlyLook, other.canOpen, other.code], ["look", true, true, false]);
+  assert.equal(reviewState({ ...check, sameGame: false, hasLook: false }, used).canOpen, false);
+  assert.deepEqual(["freeze", "set", "call", "patch", "constructor"].map(kindWords),
+    ["holds a value", "changes a value", "runs a game function", "changes game code", "something this Seer does not know"]);
+  assert.match(readyText(1, 3), /^1 of 3 is ready.*loaded into the game/);
+  assert.equal(readyText(2, 2), "All 2 are ready right now.");
+  assert.equal(menuFileName('  ..My: "best"/menu?  '), "My best menu.seermenu");
+  assert.equal(menuFileName("..."), "menu.seermenu");
+  assert.equal(plainBuild("1.4.2.0 pe-6578A1F0 code-A2E76667"), "1.4.2.0");
+  assert.equal(plainBuild("pe-6578A1F0"), "");
+});
+
+test("the mock shares a menu, opens it on top of another, and undoes it", async () => {
+  const backend = new MockBackend(() => {});
+  let id = 0;
+  const call = <T,>(op: string, args: object = {}) => {
+    const reply = backend.handle({ id: ++id, op, args: args as never });
+    if (!reply.ok) throw new Error(reply.error);
+    return reply.result as T;
+  };
+  try {
+    const { pack } = call<{ pack: MenuPack }>("share.get", { by: "Ann", note: "hi" });
+    assert.ok(pack.features!.length && !("files" in pack));
+    const check = call<OpenCheck>("menu.open.check", { pack });
+    assert.ok(check.sameGame && check.by === "Ann" && check.features.every((f) => f.have));
+    const before = call<{ layout: MenuLayout }>("menu.get").layout;
+    const added = call<OpenResult>("menu.open", { pack, mode: "add", look: false, files: {}, added: [] });
+    assert.deepEqual([added.ids, added.reused, added.layout.tabs.length], [[], pack.features!.length, before.tabs.length * 2]);
+    assert.equal(added.layout.tabs[before.tabs.length].name, "Main 2");
+    assert.equal(openedIds(added, "add", before.tabs.length).length, pack.features!.length);
+    assert.equal(call<{ undo: { edited: boolean } }>("menu.get").undo.edited, false);
+    call("menu.set", { layout: { ...added.layout, title: "Changed" }, send: false });
+    assert.equal(call<{ undo: { edited: boolean } }>("menu.get").undo.edited, true);
+    call("menu.open.undo");
+    const after = call<{ layout: MenuLayout; undo: null }>("menu.get");
+    assert.deepEqual([after.layout.title, after.layout.tabs.length, after.undo], [before.title, before.tabs.length, null]);
+
+    const stranger = { ...pack, features: [{ id: "n", name: "New one", kind: "set", hotkey: "Insert", target: { type: "x" } }, { name: "Bad", kind: "zap" }] };
+    const opened = call<OpenResult>("menu.open", { pack: stranger, mode: "replace", look: false, files: {}, added: [] });
+    assert.deepEqual([opened.ids.length, opened.skipped.map((s) => s.name), opened.clearedHotkeys], [1, ["Bad"], [{ name: "New one", hotkey: "Insert" }]]);
+    call("menu.open.undo");
+    assert.ok(!call<{ defs: { name: string }[] }>("features.list").defs.some((d) => d.name === "New one"));
+    assert.throws(() => call("menu.open", { pack: { ...pack, game: { id: "other" } }, mode: "add" }), /another game/);
   } finally {
     backend.stop();
   }

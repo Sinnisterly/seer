@@ -40,6 +40,11 @@ const json& pack_section(const char* name);  // "menu", "features", "offsets", "
 std::string credit();                        // "Made with Seer" in player mode, else empty
 std::string export_file_name();              // "version.dll"
 std::string build_export(std::string& why);  // empty on failure
+// The features that can leave this PC. An address inside a module becomes module + RVA; any other
+// raw address means nothing in another run, so those are left out and named in left_out.
+json portable_features(std::vector<std::string>* left_out = nullptr);
+// What an exported menu and a .seermenu file both hold. The game must be known.
+json make_pack(json layout, const json& features, const json& offsets);
 
 // Resolves a native ref (address, module+rva or target, with a pointer chain). features.cpp.
 std::optional<uintptr_t> native_ref_address(const json& ref, std::string& why);
@@ -49,6 +54,19 @@ bool set_feature_value(const std::string& id, const json& value);
 // Feature changes are written a moment after they are made. This writes them now.
 void flush_feature_saves(bool at_exit);
 bool feature_save_failed();  // the last write did not work
+
+// For opening a shared menu (features.cpp). Every feature arrives off, and one file write covers them all.
+bool valid_feature(const json& def, std::string& why);
+std::vector<std::string> add_features(const std::vector<json>& defs);  // all or none; returns the new ids
+void turn_off_features(const std::vector<std::string>& ids);          // throws when one cannot be turned off
+void remove_features(const std::vector<std::string>& ids);            // turns them off first; all or none
+bool opened_feature(const std::string& id);  // still the one add_features last added
+
+// Offset entries in the shape of mod_offsets.json (targets.cpp). add_offsets saves them
+// into the file and resolves them; remove_offsets takes the same names out again.
+bool valid_offset_target(const json& entry, std::string& why);
+void add_offsets(const json& entries);
+void remove_offsets(const json& entries);
 
 // Runtime lifecycle (runtime.cpp).
 void attach(void* self);

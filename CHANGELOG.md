@@ -22,11 +22,13 @@ New:
 - Menus have a new look that Seer draws itself, the same in every game. Menu Builder has a **Look** page with six layouts and five themes. You can change every color, the corners, the font, and the background: a color, a gradient or your own picture, with a texture and any opacity.
 - Pages can have icons, and the menu can have a logo. An exported menu carries your pictures and fonts.
 - Players can move and resize the menu, and it opens the same way next time.
+- Menus can be shared with other menu makers. **Share** in Menu Builder, which used to be **Export**, makes the DLL for players or a `.seermenu` file. **Open a menu** shows what is inside a menu file or an exported DLL, then adds its pages to your menu, replaces your menu or takes only its look. Everything arrives turned off, and **Undo** puts your menu back.
 - The Dumper page asks what you want to do and says what to open each file with.
 
 Fixes:
 
 - A menu that fails to draw, at the start or later, now moves to the window over the game. Seer used to say it was showing when nothing was.
+- Exported menus leave out features that use a memory address from one run of the game. On another PC they could change something else in the game's memory. The Share window names them.
 - The menu in Unity games is as tall as its rows and has a solid background.
 - The menu draws inside Godot games on DirectX 12, such as Slay the Spire 2. It used to open in a window on top.
 - While the menu is open, the game lets go of the mouse and gets it back when you close it.

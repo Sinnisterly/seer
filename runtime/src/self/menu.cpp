@@ -101,6 +101,19 @@ json clean(const json& in, std::vector<std::string>* problems)
         else bad("renderer " + *r + " is not known, using auto");
     }
     if (in.contains("look")) d["look"] = clean_look(in["look"], bad);
+    // Who made it, a note, and the menus it was built from. Only kept when there.
+    if (auto v = str(in, "by", "")) d["by"] = util::cut(*v, 40);
+    if (auto v = str(in, "note", "")) d["note"] = util::cut(*v, 300);
+    if (in.contains("from") && !in["from"].is_array()) bad("from is not a list");
+    else if (in.contains("from")) {
+        json from = json::array();
+        for (auto& f : in["from"]) {
+            if (from.size() >= 8) break;
+            if (!f.is_object()) { bad("from: skipped, not an object"); continue; }
+            from.push_back({ { "title", util::cut(str(f, "title", "from: ").value_or(""), 60) }, { "by", util::cut(str(f, "by", "from: ").value_or(""), 40) } });
+        }
+        d["from"] = from;
+    }
     if (!in.contains("tabs")) return d;
     if (!in["tabs"].is_array()) {
         bad("tabs is not a list");
@@ -716,12 +729,11 @@ std::vector<features::View> features::latest()
 namespace self {
 json menu_now() { return { { "menu", resolve(menu::layout()) }, { "revision", g_rev.load() + features::revision() } }; }
 
-json menu_set(const json& layout_in, bool send)
+json clean_menu(const json& in, std::vector<std::string>* problems) { return clean(in, problems); }
+
+// Saves a cleaned layout. The renderer only hears about it from pick_renderer.
+void menu_store(const json& d)
 {
-    if (detail::player()) throw std::runtime_error("an exported menu cannot be changed");
-    std::vector<std::string> problems;
-    json d = clean(layout_in, &problems);
-    if (send) d["enabled"] = true;
     if (!files::write_atomic(paths::file(kFile), d.dump(2)))
         throw std::runtime_error("Could not save the menu. The previous layout is still active.");
     files::keep_backup(paths::file(kFile));
@@ -731,6 +743,24 @@ json menu_set(const json& layout_in, bool send)
         g_layout = d;
     }
     g_rev++;
+}
+
+void menu_repick() { pick_renderer(); }
+
+json menu_set(const json& layout_in, bool send)
+{
+    if (detail::player()) throw std::runtime_error("an exported menu cannot be changed");
+    std::vector<std::string> problems;
+    json in = layout_in;
+    // A dashboard that does not know these keys must not wipe them.
+    if (in.is_object()) {
+        const json old = menu::layout();
+        for (const char* k : { "by", "note", "from" })
+            if (!in.contains(k) && old.contains(k)) in[k] = old[k];
+    }
+    json d = clean(in, &problems);
+    if (send) d["enabled"] = true;
+    menu_store(d);
     pick_renderer();
     if (send) {
         g_visible = true;

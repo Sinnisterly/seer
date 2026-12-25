@@ -62,6 +62,7 @@ struct State
 main_thread::Mutex g_mutex;
 std::vector<std::string> g_order;
 std::map<std::string, State> g_items;
+std::set<std::string> g_opened;  // ids from the last opened menu that have not been deleted
 std::atomic<uint64_t> g_rev{ 1 };
 std::atomic<bool> g_run{ false };
 // Never destroyed: at process exit Windows has already killed this thread, and
@@ -820,6 +821,93 @@ void loop()
 
 }
 
+// ---- opening a shared menu ----
+
+namespace loathe::detail {
+
+bool valid_feature(const json& def, std::string& why) { return features::valid(def, why); }
+
+std::vector<std::string> add_features(const std::vector<json>& defs)
+{
+    using namespace features;
+    std::lock_guard lock(g_mutex);
+    std::vector<std::string> ids;
+    auto drop = [&] {
+        for (auto& id : ids) std::erase(g_order, id), g_items.erase(id);
+        queue_save();
+    };
+    try {
+        for (auto& def : defs) {
+            std::string why;
+            if (!features::valid(def, why)) throw std::runtime_error(why);
+            json d = def;
+            for (const char* k : { "id", "enabled", "available", "reason" }) d.erase(k);
+            keep_defaults(d);
+            ids.push_back(add_state(std::move(d), false));
+        }
+        for (auto& id : ids) {
+            auto it = g_items.find(id);
+            if (it == g_items.end()) continue;  // removed by a call made from an engine
+            auto& s = it->second;
+            Busy busy(s);
+            try {
+                check(s);
+            } catch (const std::exception& e) {
+                s.available = false;
+                s.reason = e.what();
+            }
+            settle(id, s);
+        }
+        if (!features::save()) throw std::runtime_error("Could not save the features. Check folder permissions. Nothing was changed.");
+    } catch (...) {
+        drop();
+        throw;
+    }
+    g_opened = { ids.begin(), ids.end() };
+    changed();
+    return ids;
+}
+
+bool opened_feature(const std::string& id)
+{
+    std::lock_guard lock(features::g_mutex);
+    return features::g_opened.count(id) > 0;
+}
+
+void turn_off_features(const std::vector<std::string>& ids)
+{
+    using namespace features;
+    std::lock_guard lock(g_mutex);
+    for (auto& id : ids)
+        if (auto it = g_items.find(id); it != g_items.end() && it->second.busy)
+            throw std::runtime_error("A feature is busy. Try again.");
+    for (auto& id : ids) {
+        auto it = g_items.find(id);
+        if (it == g_items.end()) continue;
+        Busy busy(it->second);
+        if (!switch_to(it->second, false))
+            throw std::runtime_error(std::format("\"{}\" could not be turned off, so nothing was removed.", it->second.def.value("name", id)));
+    }
+}
+
+void remove_features(const std::vector<std::string>& ids)
+{
+    using namespace features;
+    std::lock_guard lock(g_mutex);
+    turn_off_features(ids);
+    const auto order = g_order;
+    for (auto& id : ids) std::erase(g_order, id);
+    if (!features::save()) {
+        g_order = order;
+        queue_save();
+        throw std::runtime_error("Could not save the features. Check folder permissions.");
+    }
+    for (auto& id : ids) g_items.erase(id), g_opened.erase(id);
+    changed();
+}
+
+}
+
 // The native engine reads and writes refs the same way features do.
 namespace loathe::detail {
 std::optional<uintptr_t> native_ref_address(const json& ref, std::string& why) { return features::native_address(ref, why); }
@@ -1207,6 +1295,7 @@ bool remove(const std::string& id)
         return false;
     }
     g_items.erase(it);
+    g_opened.erase(id);
     changed();
     return true;
 }

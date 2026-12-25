@@ -106,6 +106,8 @@ export class MockBackend {
       engines: this.engines,
       features: () => this.features.map((f) => this.view(f)),
       defs: () => this.features.map((f) => f.def),
+      add: (def) => { const f = this.addFeature(def, false); this.featuresChanged(); return f.def.id!; },
+      remove: (ids) => { this.features = this.features.filter((f) => !ids.includes(f.def.id!)); this.featuresChanged(); },
       act: (x) => {
         const id = String(x.id ?? "");
         const f = this.features.find((y) => y.def.id === id);

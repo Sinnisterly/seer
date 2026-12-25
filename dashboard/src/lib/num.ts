@@ -16,11 +16,13 @@ export function parseValue(text: string): number | bigint {
 
 // The game sends 64-bit integers as JSON numbers, which JSON.parse would round.
 // Those arrive here as strings of digits, and BigInts leave as plain numbers.
-export function decodeWire(text: string): unknown {
+// `exact` makes them BigInts instead, for a menu pack that goes to a file and back.
+export function decodeWire(text: string, exact = false): unknown {
+  const mark = exact ? "\\u0001int:" : "";
   if (/\d{16}/.test(text))
     text = text.replace(/"[^"\\]*(?:\\.[^"\\]*)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, (m) =>
-      m[0] !== '"' && /^-?\d+$/.test(m) && !Number.isSafeInteger(Number(m)) ? `"${m}"` : m);
-  return JSON.parse(text);
+      m[0] !== '"' && /^-?\d+$/.test(m) && !Number.isSafeInteger(Number(m)) ? `"${mark}${m}"` : m);
+  return JSON.parse(text, exact ? (_, v) => (typeof v === "string" && /^\u0001int:-?\d+$/.test(v) ? BigInt(v.slice(5)) : v) : undefined);
 }
 
 // The marker must not be NUL: the page is inlined, and HTML turns a NUL into another character.

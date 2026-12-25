@@ -1,6 +1,7 @@
 // How the menu looks: the "look" part of mod_menu.json, and the pictures and fonts it uses.
 #pragma once
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 #include "loathe/json.hpp"
@@ -30,6 +31,7 @@ std::string file_bytes(const std::string& name);        // empty when missing
 bool file_add(const std::string& name, const std::string& data, int part, int parts);  // base64; true when complete
 void file_remove(const std::string& name);
 json files_packed(const json& layout);                  // { name: base64 } of the files the layout uses
+std::set<std::string> files_used(const json& layout);    // names of those files, "" never among them
 json game_fonts();                                      // paths of .ttf and .otf files in the game's folder
 
 // The font to draw with: a file on disk, or bytes when the font is inside the DLL.

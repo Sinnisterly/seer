@@ -196,7 +196,7 @@ export interface MenuLook {
 export interface MenuFile { name: string; size: number; kind: "image" | "font" }
 export interface MenuFiles { files: MenuFile[]; gameFonts: string[] }
 export interface MenuTab { name: string; icon?: string; items: MenuItem[] }
-export interface MenuLayout { version: number; title: string; hotkey: string; accent: string; width: number; renderer: "auto" | "desktop" | "imgui" | "unity" | "off"; enabled: boolean; look?: MenuLook; tabs: MenuTab[] }
+export interface MenuLayout { version: number; title: string; hotkey: string; accent: string; width: number; renderer: "auto" | "desktop" | "imgui" | "unity" | "off"; enabled: boolean; look?: MenuLook; tabs: MenuTab[]; by?: string; note?: string; from?: { title: string; by: string }[] }
 export interface MenuStatus {
   renderer: "desktop" | "godot" | "unity" | "imgui" | "in-tab" | "none"; rendererName: string; available: boolean; reason: string; graphics: string;
   overlayBuilt: boolean; enabled: boolean; visible: boolean; hotkey: string; claimed: string; alternative: string;
@@ -220,3 +220,23 @@ export interface DumpChanges {
   counts?: { added: number; removed: number; moved: number; changed: number };
   items?: DumpChange[];
 }
+
+// ---- sharing menus ----
+/** A menu file, or the pack at the end of an exported DLL. Someone else wrote it: check before use. */
+export interface MenuPack {
+  format: number; kind?: string; seer?: string; made?: string;
+  game?: Record<string, unknown>; menu: Record<string, unknown>; features?: unknown[]; offsets?: Record<string, unknown>;
+  files?: Record<string, string>;   // name -> base64
+}
+export interface OpenFeature { name: string; group: string; kind: string; valueType: string; hotkey: string; hotkeyTaken: boolean; have: boolean; code: boolean; problem: string }
+export interface OpenCheck {
+  title: string; by: string; note: string; from: { title: string; by: string }[]; made: string; seer: string;
+  game: { display: string; build: string }; sameGame: boolean; sameBuild: boolean; thisGame: string; thisBuild: string;
+  features: OpenFeature[]; pages: string[]; room: boolean; hasLook: boolean; problems: string[];
+}
+export type OpenMode = "add" | "replace" | "look";
+export interface OpenResult {
+  layout: MenuLayout; ids: string[]; reused: number; skipped: { name: string; why: string }[];
+  clearedHotkeys: { name: string; hotkey: string }[]; renamedOffsets: number;
+}
+export interface UndoInfo { title: string; edited: boolean }

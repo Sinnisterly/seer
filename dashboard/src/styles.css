@@ -676,3 +676,30 @@ dialog.modal[open] { animation: modal-in 0.18s var(--ease); }
 .export-sum span { font-size: 11px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; }
 .export-sum strong { overflow-wrap: anywhere; }
 .export-list { margin: 0; padding-left: 18px; display: grid; gap: 6px; color: var(--text-2); font-size: 13px; line-height: 1.5; }
+
+/* ---------- sharing menus ---------- */
+.builder-head { flex-wrap: wrap; }
+.builder-head > .grow { flex-basis: 300px; }
+@media (max-width: 1100px) { .builder-head > .grow { flex-basis: 100%; } }
+.file-over { outline: 2px dashed var(--accent); outline-offset: -6px; }
+.undo-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.theirs { overflow-wrap: anywhere; min-width: 0; }
+.choice-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.choice-card { display: flex; gap: 10px; align-items: flex-start; padding: 11px; border: 1px solid var(--line-2); border-radius: var(--radius-sm); cursor: pointer; }
+.choice-card > span { display: grid; gap: 3px; }
+.choice-card:has(:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.choice-card:has(:disabled) { cursor: default; border-style: dashed; }
+.open-about { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; }
+.open-about dt { color: var(--muted); }
+.open-about dd { margin: 0; overflow-wrap: anywhere; }
+.open-note { white-space: pre-wrap; }
+.modal-body h3, .open-result h3 { margin: 0; font-size: 13px; }
+.open-result p, .open-result h3 { margin: 0 0 8px; }
+.open-result .export-list { margin-bottom: 12px; }
+.open-features { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); max-height: 260px; overflow: auto; flex: none; }
+.open-features li { display: grid; gap: 4px; padding: 8px 10px; overflow-wrap: anywhere; }
+.open-features li + li { border-top: 1px solid var(--line); }
+.open-features .row { flex-wrap: wrap; }
+.open-problem { color: var(--broken); }
+.modal-body > * { flex-shrink: 0; }
+.modal-foot { flex-wrap: wrap; }

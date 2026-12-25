@@ -1,7 +1,7 @@
 // Menu Builder: lay out an in-game menu from your features, choose how it looks, see it
 // in a preview drawn like the game's, then send it to the game.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { FeatureDef, FeatureView, Hint, MenuItem, MenuItemType, MenuLayout, MenuStatus, ResolvedMenu } from "../protocol";
+import type { FeatureDef, FeatureView, Hint, MenuItem, MenuItemType, MenuLayout, MenuStatus, OpenMode, OpenResult, ResolvedMenu, UndoInfo } from "../protocol";
 import { indented, moveItem, resolve, stylesFor } from "../lib/menu";
 import { MenuPreview } from "./MenuPreview";
 import { MenuLookEditor, Upload, useSavedFiles, type SavedFiles } from "./MenuLookEditor";
@@ -9,10 +9,12 @@ import { usedFiles, useMenuFiles } from "../lib/menuFiles";
 import { MENU_ICONS, svgPath } from "../lib/menuIcons";
 import { useEvent, useLoad, useStore } from "../lib/store";
 import { Icon } from "../ui/Icon";
+import { Dialog } from "../ui/Dialog";
 import { Empty, HotkeyInput, IconBtn, Kbd, Seg } from "../ui/controls";
 import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
-import { ExportDialog } from "./ExportDialog";
+import { ShareDialog } from "./ShareDialog";
+import { OpenDialog } from "./OpenDialog";
 
 const newItem: Partial<Record<MenuItemType, Partial<MenuItem>>> = {
   header: { text: "Heading" }, text: { text: "Some text" }, section: { text: "Section", folded: false }, subtab: { text: "Page" }, reset: { text: "Reset to defaults" },
@@ -91,7 +93,11 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
   const [feats, setFeats] = useState<FeatureView[]>([]);
   const [defs, setDefs] = useState<FeatureDef[]>([]);
   const [dirty, setDirty] = useState(!!draft);
-  const [exporting, setExporting] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [opening, setOpening] = useState<File | null>(null);
+  const [dropping, setDropping] = useState(false);
+  const [undo, setUndo] = useState<UndoInfo | null>(null);
+  const [askUndo, setAskUndo] = useState(false);
   const [announce, setAnnounce] = useState("");
   const [view, setView] = useState<"rows" | "look">("rows");
   const [behind, setBehind] = useState<"checker" | "light" | "dark">("checker");
@@ -103,18 +109,19 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
 
   const loadFeats = useCallback(() => t.request<{ features: FeatureView[]; defs: FeatureDef[] }>("features.list").then((r) => { setFeats(r.features); setDefs(r.defs); }).catch(() => {}), [t]);
   const loadStatus = useCallback(() => t.request<{ status: MenuStatus; hint: Hint }>("menu.status").then((r) => { setStatus(r.status); setHint(r.hint); }).catch(() => {}), [t]);
+  const loadUndo = useCallback(() => t.request<{ undo?: UndoInfo | null }>("menu.get").then((r) => { setUndo(r.undo ?? null); return r.undo ?? null; }).catch(() => null), [t]);
   // A reload after a reconnect leaves unsaved edits alone.
   const unsaved = useRef(dirty);
   unsaved.current = dirty;
   useLoad(() => {
-    t.request<{ layout: MenuLayout; status: MenuStatus; hint: Hint }>("menu.get").then((r) => { if (!unsaved.current) { setLayout(r.layout); setTabs(withKeys(r.layout)); } setStatus(r.status); setHint(r.hint); }).catch(() => {});
+    t.request<{ layout: MenuLayout; status: MenuStatus; hint: Hint; undo?: UndoInfo | null }>("menu.get").then((r) => { setUndo(r.undo ?? null); if (!unsaved.current) { setLayout(r.layout); setTabs(withKeys(r.layout)); } setStatus(r.status); setHint(r.hint); }).catch(() => {});
     loadFeats();
   }, [t, loadFeats]);
   useEffect(() => {
     if (dirty && layout) { drafts.set(t, { layout, tabs, tab }); addEventListener("beforeunload", warnUnsaved); }
     else { drafts.delete(t); removeEventListener("beforeunload", warnUnsaved); }
   }, [t, dirty, layout, tabs, tab]);
-  useEvent("features", loadFeats);
+  useEvent("features", () => { loadFeats(); if (undo) loadUndo(); });
   useEvent("menu", loadStatus);
   useEffect(() => { const id = setInterval(loadStatus, 3000); return () => clearInterval(id); }, [loadStatus]);
 
@@ -164,6 +171,7 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
       setLayout(r.layout);
       setStatus(r.status);
       setDirty(false);
+      if (undo) loadUndo();
       if (send) {
         if (r.status.available) toast("success", "Sent to the game", `Press ${r.layout.hotkey} in game to show or hide it.`);
         else toast("warn", "Saved, but the game cannot draw it", r.status.reason || r.status.alternative);
@@ -183,10 +191,40 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
       setLayout(r.layout);
       setStatus(r.status);
       setDirty(false);
+      if (undo) loadUndo();
       toast("success", "Removed from the game", "Your menu is still saved. Press Send to game to put it back.");
     } catch (e) {
       toast("error", "Could not remove the menu", errText(e));
     }
+  };
+
+  const show = (l: MenuLayout) => { setLayout(l); setTabs(withKeys(l)); setDirty(false); };
+  const opened = (r: OpenResult, mode: OpenMode) => {
+    setTab(mode === "add" ? tabs.length : 0);
+    show(r.layout);
+    loadFeats();
+    loadStatus();
+    loadUndo();
+  };
+  const runUndo = async () => {
+    setAskUndo(false);
+    try {
+      show((await t.request<{ layout: MenuLayout }>("menu.open.undo")).layout);
+      setTab(0);
+      setUndo(null);
+      loadFeats();
+      loadStatus();
+      toast("success", "Undone", "Your menu is back the way it was before.");
+    } catch (e) {
+      toast("error", "Could not undo", errText(e));
+    }
+  };
+  // Asks the game again first: the menu or a feature may have been changed since.
+  const tryUndo = async () => {
+    const now = await loadUndo();
+    if (!now) return;
+    if (now.edited || dirty) setAskUndo(true);
+    else runUndo();
   };
 
   const popOut = () => {
@@ -199,19 +237,34 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
   if (!layout) return <div className="page"><Empty icon="layers" title="Loading the menu" /></div>;
 
   return (
-    <div className="page">
-      <div className="page-head">
+    <div className={`page${dropping ? " file-over" : ""}`}
+      onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDropping(true); } }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}
+      onDrop={(e) => { if (!e.dataTransfer.files.length) return; e.preventDefault(); setDropping(false); setOpening(e.dataTransfer.files[0]); }}>
+      <div className="page-head builder-head">
         <div className="grow">
           <h1>Menu Builder</h1>
           <p>Put your features into an in-game menu. The preview works for real: it changes the game.</p>
         </div>
         <Tip content="Save to mod_menu.json without showing it in game"><button className="btn" onClick={() => save(false)} disabled={!dirty}><Icon name="save" size={14} /> Save</button></Tip>
-        <Tip content="Save this menu and its features as a standalone DLL for players"><button className="btn" onClick={() => setExporting(true)}><Icon name="download" size={14} /> Export</button></Tip>
+        <Upload className="btn" label={<><Icon name="upload" size={14} /> Open a menu</>} accept=".seermenu,.dll" onFile={setOpening} />
+        <Tip content="Send this menu to players or to other menu makers"><button className="btn" onClick={() => setSharing(true)}><Icon name="download" size={14} /> Share</button></Tip>
         {status?.enabled && <Tip content="Take the menu out of the game. It stays saved here."><button className="btn" onClick={remove}><Icon name="x" size={14} /> Remove from game</button></Tip>}
         <Tip content={status?.enabled ? "Save and replace the menu in the game, with any new look or renderer" : "Save and turn the menu on in the game"}><button className="btn primary" onClick={() => save(true)}><Icon name="play" size={14} /> {status?.enabled ? "Update in game" : "Send to game"}</button></Tip>
       </div>
 
-      <ExportDialog open={exporting} dirty={dirty} onSave={() => save(false)} onClose={() => setExporting(false)} />
+      <ShareDialog open={sharing} dirty={dirty} layout={layout} onSave={() => save(false)} onShared={(by, note) => setLayout((l) => (l ? { ...l, by, note } : l))} onClose={() => setSharing(false)} />
+      <OpenDialog file={opening} dirty={dirty} tabs={strip(tabs)} onSave={() => save(false)} onOpened={opened} onClose={() => setOpening(null)} />
+      <Dialog open={askUndo} onClose={() => setAskUndo(false)} title="Undo opening the menu?"
+        footer={<><button className="btn" onClick={() => setAskUndo(false)}>Keep it</button><button className="btn danger" onClick={runUndo}>Undo and lose those changes</button></>}>
+        <p style={{ margin: 0 }}>You changed the menu or one of its new features after opening it. Undo puts your menu back the way it was before, so those changes are lost.</p>
+      </Dialog>
+      {undo && (
+        <div className="banner-inline undo-bar" role="note">
+          <span className="grow">You opened <bdi className="theirs">{undo.title || "a menu"}</bdi>. Undo puts your menu back the way it was before.</span>
+          <button className="btn sm" onClick={tryUndo}>Undo</button>
+        </div>
+      )}
       {status && <StatusCard status={status} hint={hint} onPop={popOut} onVisible={async (v) => { try { setStatus(await t.request<MenuStatus>("menu.visible", { visible: v })); } catch (e) { toast("error", "Could not show or hide the menu", errText(e)); } }} />}
 
       <div className="builder-views">

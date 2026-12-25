@@ -8,9 +8,9 @@ import { Seg, Slider, Switch } from "../ui/controls";
 import { useToast } from "../ui/Toast";
 
 // A button that opens the file picker. The input stays reachable by keyboard.
-export function Upload({ label, accept, onFile }: { label: string; accept: string; onFile: (f: File) => void }) {
+export function Upload({ label, accept, onFile, className = "btn sm" }: { label: React.ReactNode; accept: string; onFile: (f: File) => void; className?: string }) {
   return (
-    <label className="btn sm upload">
+    <label className={`${className} upload`}>
       {label}
       <input type="file" className="sr-only" accept={accept} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) onFile(f); }} />
     </label>
@@ -127,7 +127,7 @@ export function MenuLookEditor({ menu, accent, saved, edit }: { menu: MenuLayout
   const hardToRead = Math.min(readability(look), readability(look, colors.dim)) < 4.5;
   const faintAccent = bg.kind !== "image" && contrast(accent, bg.color) < 3;
   const fonts = saved.files.filter((f) => f.kind === "font");
-  const preset = look.preset || "compact", theme = look.theme || "slate";
+  const preset = look.preset || "compact", theme = look.theme;
 
   return (
     <section className="card look-editor" aria-label="Look">

@@ -225,7 +225,7 @@ void file_remove(const std::string& name)
     fs::remove(folder(), ec);  // only when it is empty
 }
 
-json files_packed(const json& layout)
+std::set<std::string> files_used(const json& layout)
 {
     std::set<std::string> used;
     const json look = layout.value("look", json::object());
@@ -234,8 +234,14 @@ json files_packed(const json& layout)
     if (const json f = look.value("font", json::object()); f.value("kind", "") == "file") used.insert(f.value("name", ""));
     for (auto& t : layout.value("tabs", json::array()))
         if (const std::string icon = t.value("icon", ""); icon.starts_with("file:")) used.insert(icon.substr(5));
+    used.erase("");
+    return used;
+}
+
+json files_packed(const json& layout)
+{
     json out = json::object();
-    for (auto& name : used)
+    for (auto& name : files_used(layout))
         if (const std::string bytes = file_bytes(name); !bytes.empty()) out[name] = server::base64(bytes);
     return out;
 }

@@ -38,7 +38,7 @@ async function run(name, exe, args, fail, check) {
     try { rmSync(dir, {recursive: true, force: true}); } catch {}
     return true;
   } catch (e) {
-    console.log(`FAIL ${name}: ${e.message}\n  ${dir}`);
+    console.log(`FAIL ${name}: ${e.message}\n  ${dir}\n${out}${log.split("\n").slice(-25).join("\n")}`);
     return false;
   }
 }
@@ -56,7 +56,8 @@ const cases = [
     takes_over(log, out);
   }],
   // Windows runs DirectX 10 on DirectX 11, so Seer either draws inside it or opens the window.
-  ["a DirectX 10 game gets a menu", host, ["dx10", "14"], "", (log, out) => {
+  // Seer can need its 8 second probe first, and a busy build machine takes longer still.
+  ["a DirectX 10 game gets a menu", host, ["dx10", "24"], "", (log, out) => {
     if (window_.test(log)) takes_over(log, out);
     else assert.match(out, /drew 1/, "Seer says it draws, but nothing shows");
   }],

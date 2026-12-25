@@ -72,6 +72,8 @@ export class WsTransport implements Transport {
       let msg: Reply & EventMsg;
       try {
         msg = decodeWire(String(e.data)) as Reply & EventMsg;
+        // A menu pack is saved to a file, so its 64-bit numbers must stay numbers.
+        if ((msg.result as { pack?: unknown } | undefined)?.pack) msg = decodeWire(String(e.data), true) as Reply & EventMsg;
       } catch {
         return;
       }

@@ -10,14 +10,17 @@
 #include "loathe/log.hpp"
 #include "loathe/menu.hpp"
 #include "loathe/paths.hpp"
+#include "loathe/scan.hpp"
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
 #include "self/look.hpp"
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstring>
 #include <format>
+#include <set>
 
 namespace loathe::detail {
 
@@ -101,6 +104,47 @@ std::string export_file_name()
     return util::lower(util::narrow(slash == std::wstring::npos ? p : p.substr(slash + 1)));  // proxy names are lower case
 }
 
+json portable_features(std::vector<std::string>* left_out)
+{
+    json out = json::array();
+    const auto modules = scan::modules();
+    for (auto f : features::list_json()) {
+        const json t = f.value("target", json::object());
+        const std::string engine = t.value("engine", "native");
+        if ((engine.empty() || engine == "native") && t.value("type", "target") == "address") {
+            const uintptr_t at = (uintptr_t)util::parse_hex(t.value("address", "")).value_or(0);
+            auto m = std::find_if(modules.begin(), modules.end(), [&](auto& x) { return at >= x.base && at < x.base + x.size; });
+            if (m == modules.end()) {
+                if (left_out) left_out->push_back(f.value("name", "?"));
+                continue;
+            }
+            f["target"].erase("address");
+            f["target"]["type"] = "module";
+            f["target"]["module"] = m->name;
+            f["target"]["rva"] = util::hex(at - m->base);
+        }
+        out.push_back(f);
+    }
+    return out;
+}
+
+json make_pack(json layout, const json& features, const json& offsets)
+{
+    // A row whose feature stays behind would only say that it was deleted.
+    std::set<std::string> here;
+    for (auto& f : features) here.insert(f.value("id", ""));
+    for (auto& tab : layout["tabs"]) {
+        json items = json::array();
+        for (auto& it : tab["items"])
+            if (it["type"] != "feature" || here.count(it.value("id", ""))) items.push_back(it);
+        tab["items"] = items;
+    }
+    const GameInfo* g = current_game();
+    return { { "format", 1 }, { "seer", LOATHE_SDK_VERSION_STR }, { "made", util::now_stamp() },
+             { "game", { { "id", g->id }, { "display", g->display }, { "engine", g->engine }, { "exes", json::array({ paths::exe_name() }) }, { "build", game_build() } } },
+             { "menu", layout }, { "features", features }, { "offsets", offsets } };
+}
+
 // The bytes of this DLL with the current menu, features and offsets packed on the end.
 std::string build_export(std::string& why)
 {
@@ -125,25 +169,17 @@ std::string build_export(std::string& why)
     layout["enabled"] = true;
     // Features start off for the player. Their own choices are kept in seer_player.json.
     json feats = json::array();
-    for (auto f2 : features::list_json()) {
+    for (auto f2 : portable_features()) {
         f2.erase("available");
         f2.erase("reason");
         f2["enabled"] = false;
         feats.push_back(f2);
     }
-    if (feats.empty()) { why = "there are no features to put in the menu yet"; return {}; }
+    if (feats.empty()) { why = "there are no features that would work on another PC yet"; return {}; }
     std::string exe = paths::exe_name();
-    json p = {
-        { "format", 1 },
-        { "seer", LOATHE_SDK_VERSION_STR },
-        { "made", util::now_stamp() },
-        { "credit", kCredit },
-        { "game", { { "id", g->id }, { "display", g->display }, { "engine", g->engine }, { "exes", json::array({ exe }) }, { "build", game_build() } } },
-        { "menu", layout },
-        { "features", feats },
-        { "offsets", targets::document() },
-        { "files", self::files_packed(layout) },
-    };
+    json p = make_pack(layout, feats, targets::document());
+    p["credit"] = kCredit;
+    p["files"] = self::files_packed(layout);
     std::string text = p.dump();
     uint64_t len = text.size();
     bytes += text;

@@ -100,6 +100,18 @@ void register_overlay(const OverlayApi* api);
 json menu_set(const json& layout, bool send);
 // {menu, revision} built on the spot. It waits for the features: never call it while drawing.
 json menu_now();
+// Cleaning and saving a layout without telling the renderer; menu_repick does that.
+json clean_menu(const json& in, std::vector<std::string>* problems);
+void menu_store(const json& cleaned);
+void menu_repick();
+
+// ---- sharing menus (share.cpp) ----
+// Each throws std::runtime_error with a message for the user. args is what the dashboard sent.
+json share_get(const json& args);
+json share_check(const json& args);
+json share_open(const json& args);
+json share_undo();
+json share_undo_info();  // null, or { title, edited }
 
 // ---- search and discover for engines without their own (discover.cpp) ----
 json search_generic(Engine& e, const json& args);

@@ -137,18 +137,36 @@ Pictures and fonts you add are kept in the `mod_menu_files` folder next to the D
 
 In the game, drag the top of the menu to move it and drag its bottom corner to make it bigger or smaller. Double-click the corner to undo both. Seer remembers the place and size in `seer_menu.json`.
 
-### Export as a standalone DLL
+### Share it with players
 
-When the menu is how you want it, press **Export**. Seer builds a `version.dll` that holds your menu, your features and the offsets they use, and your browser saves it where you choose.
+When the menu is how you want it, press **Share** and pick **For players**. Seer builds a `version.dll` that holds your menu, your features and the offsets they use, and your browser saves it where you choose.
 
 - Drop it next to the game exe, the same as Seer. It opens your menu with its hotkey and nothing else: no dashboard, no explorer.
 - Players can turn features on and off and change values and hotkeys. Their choices are kept in `seer_player.json`. Deleting that file resets them.
 - It only loads for the game it was made for. Any other program just gets the normal `version.dll`.
 - The menu shows "Made with Seer" at the bottom.
 - If a game update moves something, the DLL tries the same repairs Seer does. Features that still cannot be found turn off with a reason in `seer.log`.
-- An exported DLL cannot export again. Make changes in Seer and export a new one.
+- An exported DLL cannot export again. Make changes in Seer and export a new one. Another menu maker can open your DLL in Seer and build on the menu inside.
+- A value found as *This run* in **Find a value** has an address that means nothing on another PC. Features made from one are left out, and the Share window names them.
 
 Seer is [GPL-3.0](../LICENSE). If you share an exported DLL, offer its source under the GPL too and include [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES.md).
+
+### Share it with other menu makers
+
+Press **Share** and pick **For menu makers**. You get a `.seermenu` file to send on Discord, Nexus Mods or anywhere else. It holds your pages, look, pictures, fonts and the features on your pages, with the offsets they use. You can add your name and a note. Your folders, your account name and which features you had on stay out of it.
+
+To open one, press **Open a menu** in Menu Builder, or drop the file on the page. An exported DLL works too: Seer reads the menu inside and does not run the DLL.
+
+1. Look at what is in it. Seer shows who made it, the game and version it was made for, and what each feature does. Names are not checked, so anyone can type any name.
+2. Choose **Add its pages to my menu** or **Replace my menu**, with or without its look. Your own features stay either way.
+3. Seer says how many features are ready. Many only work once you have loaded into the game.
+
+![Open a menu](screenshots/26-open-a-menu.png)
+
+- Every feature arrives turned off. If one of your features already uses a hotkey, yours keeps it.
+- A menu made for another game can only give you its look.
+- **Undo** at the top of Menu Builder puts everything back. It is there until you open another menu or close the game.
+- Features that change the game's code or run its functions are marked. Only open menus from people you trust.
 
 ### Target a nested managed object
 

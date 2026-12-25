@@ -829,6 +829,57 @@ bool unsaved()
 
 uint64_t revision() { return g_rev.load(); }
 
+// ---------- entries that came with a shared menu ----------
+
+namespace {
+// The entries of one section, by name. Unreal keeps its property bindings one level down.
+void take_out(json& doc, const json& entries)
+{
+    for (auto& [section, v] : entries.items()) {
+        if (!doc.contains(section)) continue;
+        if (section == "targets") {
+            json& list = doc[section];
+            for (auto& t : v)
+                for (size_t i = list.size(); i--;)
+                    if (list[i].value("name", "") == t.value("name", "")) list.erase(i);
+            continue;
+        }
+        for (auto& [name, e] : v.items()) {
+            if (section == "unreal" && name == "bindings") {
+                if (doc[section].contains(name))
+                    for (auto& [n, b] : e.items()) doc[section][name].erase(n);
+            } else {
+                doc[section].erase(name);
+            }
+        }
+    }
+}
+
+void put_in(json& doc, const json& entries, const json& merged)
+{
+    for (auto& [section, v] : entries.items()) {
+        if (section == "targets") {
+            if (!doc.contains(section)) doc[section] = json::array();
+            for (auto& t : v) doc[section].push_back(t);
+            continue;
+        }
+        for (auto& [name, e] : v.items()) {
+            // merge() replaces "bindings" as a whole on load, so the file needs all of them.
+            doc[section][name] = section == "unreal" && name == "bindings" ? merged[section][name] : e;
+        }
+    }
+}
+
+json read_offsets_file(const std::filesystem::path& path)
+{
+    auto text = files::read(path);
+    if (!text) return json{ { "version", 2 } };
+    auto doc = files::parse_relaxed(*text);
+    if (!doc || !doc->is_object()) throw std::runtime_error("mod_offsets.json cannot be read. Fix or delete it, then try again.");
+    return *doc;
+}
+}
+
 Target resolve_def(const std::string& section, const std::string& name, const json& def)
 {
     std::lock_guard lock(g_mutex);
@@ -870,6 +921,79 @@ json section(const std::string& name)
 {
     std::lock_guard lock(g_mutex);
     return g_doc.contains(name) ? g_doc[name] : json::object();
+}
+
+}
+
+namespace loathe::detail {
+
+bool valid_offset_target(const json& entry, std::string& why) { return targets::valid_target(entry, why); }
+
+void add_offsets(const json& entries)
+{
+    using namespace targets;
+    if (entries.empty()) return;
+    std::lock_guard lock(g_mutex);
+    const auto path = paths::file(kFile);
+    json merged = g_doc;
+    if (entries.contains("targets"))
+        for (auto& t : entries["targets"]) merged["targets"].push_back(t);
+    for (auto& [section, v] : entries.items()) {
+        if (section == "targets") continue;
+        for (auto& [name, e] : v.items()) {
+            if (section == "unreal" && name == "bindings")
+                for (auto& [n, b] : e.items()) merged[section][name][n] = b;
+            else
+                merged[section][name] = e;
+        }
+    }
+    json file = read_offsets_file(path);
+    put_in(file, entries, merged);
+    if (!files::write_atomic(path, file.dump(2))) throw std::runtime_error("Could not save the offsets. Check folder permissions. Nothing was changed.");
+    g_doc = std::move(merged);
+
+    // Resolved like any other entry, so one that a game update moved is repaired.
+    if (entries.contains("targets"))
+        for (auto& t : entries["targets"]) {
+            const std::string name = t.value("name", "");
+            g_targets.erase(name);
+            resolve_one(name);
+        }
+    if (entries.contains("rvas"))
+        for (auto& [name, e] : entries["rvas"].items()) g_targets[name] = contained(name, "rvas", [&] { return resolve_rva(name, g_doc["rvas"][name]); });
+    if (entries.contains("unity") || entries.contains("dotnet") || entries.contains("unreal") || entries.contains("godot"))
+        for (auto* e : engines::all()) {
+            try {
+                e->resolve_bindings();
+            } catch (const std::exception& ex) {
+                log::warn("Targets", "{} bindings failed: {}", e->label(), ex.what());
+            }
+        }
+    bump();
+}
+
+void remove_offsets(const json& entries)
+{
+    using namespace targets;
+    if (entries.empty()) return;
+    std::lock_guard lock(g_mutex);
+    const auto path = paths::file(kFile);
+    json file = read_offsets_file(path);
+    take_out(file, entries);
+    if (!files::write_atomic(path, file.dump(2))) throw std::runtime_error("Could not save the offsets. Check folder permissions.");
+    take_out(g_doc, entries);
+    if (entries.contains("targets"))
+        for (auto& t : entries["targets"]) g_targets.erase(t.value("name", ""));
+    for (auto& [section, v] : entries.items()) {
+        if (section == "targets") continue;
+        for (auto& [name, e] : v.items()) {
+            if (section == "unreal" && name == "bindings")
+                for (auto& [n, b] : e.items()) g_targets.erase(n);
+            else
+                g_targets.erase(name);
+        }
+    }
+    bump();
 }
 
 }

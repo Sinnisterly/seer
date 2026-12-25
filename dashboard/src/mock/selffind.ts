@@ -7,6 +7,7 @@ import type { MockEngine } from "./engines";
 import { sim } from "./engines";
 import * as M from "./memory";
 import { resolve } from "../lib/menu";
+import { ShareMock } from "./share";
 
 type Args = Record<string, Json>;
 type Emit = (event: string, data: unknown) => void;
@@ -31,6 +32,8 @@ interface Hooks {
   act: (a: Args) => void;
   input: (a: Args) => void;
   reset: () => void;
+  add: (def: FeatureDef) => string;
+  remove: (ids: string[]) => void;
   settings: () => { keyDashboard: string; hint: boolean; keyHint: string };
   log: (level: "info" | "warn" | "error", tag: string, text: string) => void;
 }
@@ -127,8 +130,12 @@ export class SelfFind {
         if (this.scan.busy) throw new Error("wait for the scan to finish");
         this.scan = { ...this.scan, round: 0, hits: [], message: "", progress: 0, tooMany: false };
         return this.status();
-      case "export.info": return { file: "version.dll", game: "Mock Game (all engines)", exe: "ExampleGame.exe", features: this.h.features().length, title: this.layout.title, hotkey: this.layout.hotkey, renderer: this.layout.renderer ?? "auto", credit: "Made with Seer" };
-      case "menu.get": return { layout: this.filled(), status: this.menuStatus(), hint: this.hint() };
+      case "export.info": return { leftOut: ["Coins (this run)"], file: "version.dll", game: "Mock Game (all engines)", exe: "ExampleGame.exe", features: this.h.features().length, title: this.layout.title, hotkey: this.layout.hotkey, renderer: this.layout.renderer ?? "auto", credit: "Made with Seer" };
+      case "menu.get": return { layout: this.filled(), status: this.menuStatus(), hint: this.hint(), undo: this.share.undoInfo() };
+      case "share.get": return this.share.get(a);
+      case "menu.open.check": return this.share.check(a);
+      case "menu.open": { const r = this.share.open(a); this.h.emit("menu", { revision: Date.now() }); return { ...r, layout: this.filled() }; }
+      case "menu.open.undo": this.share.revert(); this.h.emit("menu", { revision: Date.now() }); return { layout: this.filled() };
       case "menu.set": {
         const l = (a.layout ?? {}) as Args;
         this.layout = { ...this.layout, ...l, ...(l.look ? { look: fillLook(l.look) as unknown as Args } : {}), enabled: a.send ? true : (l.enabled ?? this.layout.enabled) };
@@ -365,6 +372,16 @@ export class SelfFind {
 
   // ---- menu ----
   // A menu saved without a look gets the runtime's defaults, which are the Compact layout.
+  private share = new ShareMock({
+    layout: () => this.layout as unknown as Record<string, unknown>,
+    setLayout: (l) => { this.layout = l as Args; },
+    files: this.files,
+    defs: () => this.h.defs(),
+    add: (d) => this.h.add(d),
+    remove: (ids) => this.h.remove(ids),
+    dashboardKeys: () => { const s = this.h.settings(); return [s.keyDashboard, s.keyHint]; },
+  });
+
   private filled() {
     return { ...this.layout, look: fillLook(this.layout.look) };
   }
