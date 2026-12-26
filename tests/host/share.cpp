@@ -404,6 +404,60 @@ void exported_dll(const json&)
 }
 }
 
+// Every new piece survives sharing, opening and exporting.
+void new_pieces()
+{
+    const json offsets = { { "rvas", { { "gold", { { "rva", rva(&g_int[1]) } } } } } };
+    start_over(offsets);
+    features::add(feature("Give", "call", named("gold"), { { "params", json::array({ { { "name", "item" }, { "kind", "number" }, { "ask", true } } }) } }));
+    features::add(feature("Pulse", "set", named("gold"), { { "value", 1 }, { "repeat", 2 }, { "off_after", 30 }, { "ask", true } }));
+    features::add(feature("Local", "call", at(&g_int[4])));
+    const json groups = json::array({ { { "engine", "unity" }, { "ref", { { "engine", "unity" }, { "class", "Enemy" } } }, { "label", "Foe" }, { "color", "#00ff00" } } });
+    json layout = menu::layout();
+    layout["title"] = "Pieces";
+    layout["tabs"] = json::array({ tab("Main", json::array({
+        row("pulse"),
+        { { "type", "grid" }, { "feature", "give" }, { "input", 0 }, { "columns", 2 }, { "source", { { "kind", "typed" }, { "rows", json::array({ { { "name", "Axe" }, { "value", 3 } } }) } } } },
+        { { "type", "grid" }, { "feature", "local" }, { "source", { { "kind", "typed" }, { "rows", json::array() } } } },
+        { { "type", "spots" }, { "title", "Places" } },
+        { { "type", "esp" }, { "id", "e1" }, { "groups", groups }, { "range", 40 } },
+        { { "type", "radar" }, { "id", "r1" }, { "esp", "e1" }, { "corner", "bl" } },
+        { { "type", "aim" }, { "id", "a1" }, { "groups", groups }, { "key", "Mouse4" }, { "mode", "toggle" } } })) });
+    self::menu_set(layout, false);
+    features::set_choices({ { "favorites", json::array({ "pulse" }) }, { "spots", json::array({ { { "name", "mine" }, { "pos", json::array({ 1, 2, 3 }) }, { "map", "A" } } }) } });
+    auto items = [](const json& menu) {
+        std::map<std::string, json> out;
+        for (auto& t : menu["tabs"])
+            for (auto& it : t["items"]) out[it["type"].get<std::string>() + it.value("feature", "")] = it;
+        return out;
+    };
+    const json pack = self::share_get(json::object())["pack"];
+    check(pack["features"].size() == 3, "a grid's feature goes along: " + pack["features"].dump());
+    check(pack.dump().find("mine") == std::string::npos && pack.dump().find("favorites") == std::string::npos, "the player's own choices were shared");
+
+    start_over(offsets);
+    open(pack, "add");
+    auto got = items(menu::layout());
+    check(got.count("gridgive") && got["gridgive"]["source"]["rows"][0]["name"] == "Axe" && got["gridgive"]["columns"] == 2, "the grid came back: " + menu::layout().dump());
+    check(got.count("spots") && got["spots"]["title"] == "Places" && got["esp"]["groups"][0]["label"] == "Foe" && got["radar"]["corner"] == "bl" &&
+          got["aim"]["key"] == "Mouse4" && got["aim"]["mode"] == "toggle", "the pieces came back: " + menu::layout().dump());
+    check(def_of("Pulse").value("repeat", 0) == 2 && def_of("Pulse").value("off_after", 0) == 30 && def_of("Pulse").value("ask", false), "the feature extras came back: " + def_of("Pulse").dump());
+
+    // An export keeps the pieces, and drops the grid whose feature only works on this PC.
+    start_over(offsets);
+    open(pack, "add");
+    static int* heap = new int(0);
+    features::add(feature("Heap", "call", { { "type", "address" }, { "address", util::hex((uintptr_t)heap) } }));
+    json mine = menu::layout();
+    mine["tabs"][0]["items"].push_back({ { "type", "grid" }, { "feature", "heap" }, { "source", { { "kind", "typed" }, { "rows", json::array() } } } });
+    self::menu_set(mine, false);
+    std::string why;
+    const json out = pack_of(detail::build_export(why));
+    auto shipped = items(out["menu"]);
+    check(shipped.count("gridgive") && !shipped.count("gridheap") && shipped.count("spots") && shipped.count("esp") && shipped.count("radar") && shipped.count("aim"),
+          "the export: " + why + out["menu"].dump());
+}
+
 int main()
 {
     paths::init(nullptr, "share-test");
@@ -421,6 +475,7 @@ int main()
     failures(pack);
     hostile(pack);
     exported_dll(pack);
+    new_pieces();
     start_over();
     return g_failed;
 }

@@ -6,9 +6,10 @@ import { csp } from "../scripts/csp.mjs";
 import { pickMember } from "../src/lib/refs";
 import { readFileSync } from "node:fs";
 import type { FeatureDef, FeatureView, MenuItem, ResolvedItem } from "../src/protocol";
-import { indented, moveItem, parseChoices, resolve, stylesFor } from "../src/lib/menu";
+import { dragItem, indented, moveItem, parseChoices, resolve, stylesFor } from "../src/lib/menu";
 import { stepped } from "../src/lib/num";
 import { MenuPreview } from "../src/tabs/MenuPreview";
+import { PieceRow } from "../src/tabs/MenuPieces";
 import type { DiscoverParam } from "../src/protocol";
 import { MENU_ICONS, svgPath } from "../src/lib/menuIcons";
 import { plainName, sendFile, usedFiles } from "../src/lib/menuFiles";
@@ -17,6 +18,9 @@ import { ParamFields } from "../src/tabs/CallDialog";
 import { ChoicesEditor, choiceRows, featureParams } from "../src/tabs/dialogs";
 import type { Member } from "../src/protocol";
 import { fromBase64, kindWords, MAX_PACK, menuFileName, openedIds, packFileNames, plainBuild, planFiles, readPack, readyText, reviewState } from "../src/lib/menuShare";
+import { newPiece, pieceProblem, typedRows, worldBlock } from "../src/lib/pieces";
+import { featureExtras } from "../src/tabs/dialogs";
+import type { ResolvedMenu, RowsReply, WorldFrame, WorldStatus } from "../src/protocol";
 import type { MenuLayout, MenuPack, OpenCheck, OpenResult } from "../src/protocol";
 
 test("expired and closed requests cannot reach the socket", async () => {
@@ -240,7 +244,7 @@ import { Changes } from "../src/tabs/Dumper";
 import { choicesFor, fileHint, groupFiles } from "../src/lib/dump";
 import { dumpResult, mockChanges, type MockOptions } from "../src/mock/selffind";
 import type { DumpChanges, DumpStatus, GameInfo } from "../src/protocol";
-import { newTabName } from "../src/tabs/MenuBuilder";
+import { AddMenu, BuilderRow, newTabName } from "../src/tabs/MenuBuilder";
 import type { DiscoverItem, DiscoverReply, FeatureView, GameHistory, GameInfo } from "../src/protocol";
 
 const reasons = [
@@ -422,7 +426,7 @@ test("the preview draws every row type and control with labels", () => {
   assert.ok(!html.includes("Only on page two"), "other pages are hidden");
   for (const label of ["Speed value", "Lower Stamina", "Raise Stamina", "Coins value", "Difficulty value"]) assert.ok(html.includes(`aria-label="${label}"`), label);
   for (const input of ["amount", "quiet", "item", "rarity"]) assert.match(html, new RegExp(`<label[^>]*>(<input[^>]*>)?<span>${input}</span>`));
-  assert.match(html, /<button[^>]*>Button style<\/button>/);
+  assert.match(html, /<button[^>]*aria-label="Button style"[^>]*>Run<\/button>/);
   assert.match(html, /aria-expanded="false"[^>]*>.{0,80}Folded section/);
   // The value is not one of the choices, so its number shows.
   assert.match(html, /<option value="7" disabled="" selected="">7<\/option>/);
@@ -843,7 +847,7 @@ test("search asks for the list once, and only when it is not ready", async () =>
 });
 
 test("the mock searches the whole game once the list is made, by kind and by type", () => {
-  const { call, stop } = mock();
+  const { call, stop } = pieceMock();
   try {
     const before = call<SearchReply>("explorer.search", { engine: "unity", query: "gold" });
     assert.ok(before.list!.state === "none" && before.results.some((r) => r.id) && !before.results.some((r) => r.type));
@@ -866,7 +870,7 @@ test("the mock searches the whole game once the list is made, by kind and by typ
 });
 
 test("the mock answers Used by with progress, long lists, empty notes and errors", () => {
-  const { call, stop } = mock();
+  const { call, stop } = pieceMock();
   const ask = (member: string, engine = "unity") => {
     let r: UsedReply;
     do r = call<UsedReply>("explorer.usedby", { engine, id: "t:Game.Economy.Wallet, Assembly-CSharp", member });
@@ -889,7 +893,7 @@ test("the mock answers Used by with progress, long lists, empty notes and errors
 });
 
 test("versions: previous to current by default, filters, pages, one version and damage", () => {
-  const { call, stop } = mock();
+  const { call, stop } = pieceMock();
   try {
     const { versions } = call<{ versions: GameVersion[] }>("versions.list");
     assert.deepEqual(defaultPick(versions), { from: "b2", to: "c3" });
@@ -918,4 +922,119 @@ test("versions: previous to current by default, filters, pages, one version and 
     one.stop();
     damaged.stop();
   }
+});
+
+// ---- menu pieces ----
+const pieceMock = () => {
+  const backend = new MockBackend(() => {});
+  const call = <T,>(op: string, args: object = {}) => {
+    const reply = backend.handle({ id: 1, op, args });
+    assert.ok(reply.ok, `${op}: ${reply.error}`);
+    return reply.result as T;
+  };
+  return { call, stop: () => backend.stop() };
+};
+
+test("a new piece says what is still missing, in plain words", () => {
+  const grid = newPiece("grid");
+  assert.match(pieceProblem(grid), /feature/);
+  assert.match(pieceProblem({ ...grid, feature: "f" }), /item/);
+  assert.equal(pieceProblem({ ...grid, feature: "f", source: { kind: "typed", rows: typedRows("Potion = 5\n\nElixir\n= 3") } }), "");
+  assert.deepEqual(typedRows("Potion = 5\nElixir"), [{ name: "Potion", value: 5 }, { name: "Elixir", value: "Elixir" }]);
+  assert.match(pieceProblem(newPiece("radar")), /ESP/);
+  const aim = newPiece("aim");
+  assert.equal(aim.key, "MouseRight");
+  const player = { engine: "unity", ref: { class: "PlayerHealth" }, label: "Me", color: "#ffffff" };
+  assert.match(pieceProblem({ ...aim, groups: [player] }), /players/);
+  const enemy = { ...player, ref: { class: "EnemyAI" } };
+  assert.match(pieceProblem({ ...aim, groups: [enemy] }, true), /view/);
+  assert.equal(pieceProblem({ ...aim, groups: [enemy] }), "");
+  const no = { supported: false, camera: false, player: false, note: "No camera here." };
+  assert.equal(worldBlock("esp", no), "No camera here.");
+  assert.equal(worldBlock("grid", no), "", "a list needs no positions");
+});
+
+test("more options sends only what was turned on, within limits", () => {
+  const off = { ask: false, repeat: "", offAfter: "", every: false, skipPlayer: true };
+  assert.deepEqual(featureExtras(off, true), {});
+  assert.deepEqual(featureExtras({ ...off, ask: true, repeat: "0.5", offAfter: "30", every: true }, true), { ask: true, repeat: 0.5, off_after: 30, every: true, skip_player: true });
+  assert.deepEqual(featureExtras({ ...off, every: true }, false), {});
+  assert.throws(() => featureExtras({ ...off, repeat: "0" }, true), /Repeat/);
+  assert.throws(() => featureExtras({ ...off, offAfter: "soon" }, true), /Turn off/);
+});
+
+test("the mock answers the world, lists, and player choices", () => {
+  const { call, stop } = pieceMock();
+  try {
+    assert.equal(call<WorldStatus>("world.status").look?.needed, true);
+    const groups = [{ engine: "unity", ref: { class: "EnemyAI" }, label: "Enemies", color: "#ff0000" }];
+    assert.equal(call<WorldFrame>("world.preview", { groups }).things.length, 4);
+    assert.equal(call<RowsReply>("list.rows", { source: { kind: "game", engine: "unity", ref: {} }, search: "potion" }).total, 1);
+    const esp = { ...newPiece("esp"), groups };
+    const layout = { tabs: [{ name: "A", items: [{ type: "all-features" }, esp, newPiece("spots")] }] };
+    call("menu.set", { layout });
+    const rows = () => call<{ menu: ResolvedMenu }>("menu.resolved").menu;
+    const id = rows().tabs[0].items.find((x) => x.type === "feature")!.id;
+    call("menu.act", { op: "favorite", id, on: true });
+    call("menu.act", { op: "pin", id, on: true });
+    call("menu.act", { op: "enabled", id: esp.id, on: true });
+    call("menu.act", { op: "spot.add", name: "Camp" });
+    const menu = rows(), items = menu.tabs[0].items;
+    assert.ok(items.find((x) => x.id === id)!.favorite && items.find((x) => x.id === id)!.pinned);
+    assert.equal(items.find((x) => x.type === "esp")!.on, true);
+    assert.deepEqual(items.find((x) => x.type === "spots")!.spots, [{ index: 0, name: "Camp", map: "Main" }]);
+    assert.ok(menu.notices?.some((n) => n.text === "Saved Camp"));
+  } finally {
+    stop();
+  }
+});
+
+test("the preview draws the pieces, search, stars, the pinned panel and messages", () => {
+  const items: ResolvedItem[] = [
+    { type: "feature", id: "a", text: "God mode", control: "none", favorite: true, pinned: true },
+    { type: "grid", key: "1", title: "Give item", columns: 2, rows: [{ name: "<Potion>", value: 1 }] },
+    { type: "spots", title: "Teleport", spots: [{ index: 0, name: "Camp" }] },
+    { type: "esp", id: "e", title: "See enemies", range: 50, groups: [{ engine: "unity", ref: {}, label: "Enemies", color: "#ff0000" }] },
+    { type: "radar", id: "r", title: "Radar", size: 160 },
+    { type: "aim", id: "m", title: "Aim assist", key: "MouseRight", available: false, reason: "Not available: no camera." },
+  ];
+  const html = renderToStaticMarkup(createElement(MenuPreview, { title: "M", hotkey: "Insert", accent: "", width: 380, tabs: [{ name: "One", items }], notices: [{ text: "God mode on", kind: "good" }], onAct: () => {} }));
+  for (const words of ["Search the menu", "Favorites", "Favorite God mode", 'aria-label="Pinned"', "God mode on", "Give item", "Teleport", "See enemies", "Radar", "Aim assist"])
+    assert.ok(html.includes(words), words);
+  // Pieces start folded: a name, one control and an arrow.
+  assert.equal(html.match(/class="gm-fold" aria-expanded="false"/g)!.length, 5);
+  assert.ok(!html.includes("Save this spot") && !html.includes("&lt;Potion&gt;"));
+  const opened = (it: ResolvedItem) => renderToStaticMarkup(createElement(PieceRow, { it, open: true, onOpen: () => {}, onAct: () => {} }));
+  const [, grid, spots, , , aim] = items;
+  // Without pictures the items are a plain list, a short one has no search box of its own, and nothing is picked yet.
+  assert.ok(opened(grid).includes("gm-choice") && !opened(grid).includes("gm-cell") && !opened(grid).includes("Search") && !opened(grid).includes(">Use<"));
+  assert.ok(opened({ ...grid, rows: [{ name: "Sword", value: 1, icon: "data:image/png;base64,AA" }] }).includes("gm-cell"));
+  assert.ok(opened({ ...grid, rows: Array.from({ length: 13 }, (_, n) => ({ name: `Item ${n}`, value: n })) }).includes('placeholder="Search"'));
+  assert.ok(opened(spots).includes("Save this spot") && opened(spots).includes("Go to Camp") && opened(spots).includes('aria-label="Remove Camp"') && !opened(spots).includes("Go back"));
+  assert.ok(opened(aim).includes("Range") && opened(aim).includes("MouseRight") && opened(aim).includes("Not available: no camera."));
+});
+
+test("a builder row is one line until opened, and can be dragged like the arrows move it", () => {
+  const rows = (s: string) => s.split(" ").map((x) => ({ type: x[0] === "S" ? "section" : "text", text: x }) as MenuItem);
+  const dragged = (s: string, from: number, onto: number) => dragItem(rows(s), from, onto)?.items.map((x) => x.text).join(" ");
+  assert.equal(dragged("a b c d", 0, 2), "b c a d");
+  assert.equal(dragged("a b c d", 3, 0), "d a b c");
+  assert.equal(dragged("a S1 b S2 c", 3, 1), "a S2 c S1 b", "a section takes its rows");
+  assert.equal(dragged("a S1 b", 1, 2), undefined, "a section cannot land on its own row");
+  assert.equal(dragged("a b", 1, 1), undefined);
+
+  const none = () => {};
+  const draw = (open: boolean) => renderToStaticMarkup(createElement(BuilderRow, { it: { type: "header", text: "Cheats", k: 1 }, open, onToggle: none, feats: [], defs: [], blocked: "",
+    set: none, onEdit: none, up: true, down: false, onMove: none, onDrag: none, onDrop: none, onRemove: none }));
+  assert.ok(draw(false).includes('aria-expanded="false"') && draw(false).includes("Cheats") && !draw(false).includes("Remove") && !draw(false).includes("<input"));
+  for (const part of ['aria-expanded="true"', 'value="Cheats"', "Move up", "Remove"]) assert.ok(draw(true).includes(part), part);
+});
+
+test("one Add button lists features, then pieces, then layout rows", () => {
+  const html = renderToStaticMarkup(createElement(AddMenu, { world: { supported: false, camera: false, player: false, note: "No camera here." }, onRow: () => {}, onPiece: () => {} }));
+  assert.ok(html.includes('popover="auto"') && /popoverTarget/i.test(html));
+  const names = [...html.matchAll(/<span>([^<]+)<\/span>|<h4>([^<]+)<\/h4>/g)].map((m) => m[1] ?? m[2]);
+  assert.deepEqual(names, ["Feature", "All features", "Ready-made pieces", "Items", "Teleport", "ESP", "Radar", "Aim assist", "Layout", "Section", "Subtab", "Heading", "Text", "Line", "Reset"]);
+  // A piece this game cannot have says why.
+  assert.ok(html.includes('aria-disabled="true"') && html.includes("No camera here."));
 });

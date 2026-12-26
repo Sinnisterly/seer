@@ -137,6 +137,11 @@ export interface FeatureDef {
   off_args?: Json[];
   choices?: Choice[];
   params?: FeatureParam[];   // matched to args by position
+  ask?: boolean;             // ask before running
+  repeat?: number;           // seconds
+  off_after?: number;        // seconds
+  every?: boolean;           // every live object of the class
+  skip_player?: boolean;     // with every: leave the player out (default true)
   defaults?: { value?: Json; args?: Json[] };   // set by the runtime, never sent
   target: Record<string, Json>;
 }
@@ -192,8 +197,31 @@ export interface ScanStatus { busy: boolean; progress: number; count: number; ro
 export interface ScanRow { address: string; value: number | string; previous: number | string; live: boolean; static: boolean; module: string }
 export interface ScanResults { total: number; offset: number; rows: ScanRow[]; type: ScanType }
 
-export type MenuItemType = "feature" | "text" | "header" | "separator" | "all-features" | "section" | "subtab" | "reset";
-export interface MenuItem { type: MenuItemType; id?: string; text?: string; style?: string; help?: string; folded?: boolean }
+export type MenuItemType = "feature" | "text" | "header" | "separator" | "all-features" | "section" | "subtab" | "reset" | "grid" | "spots" | "esp" | "radar" | "aim";
+export interface MenuItem {
+  type: MenuItemType; id?: string; text?: string; style?: string; help?: string; folded?: boolean;
+  // Menu pieces (items, teleport, ESP, radar, aim assist).
+  title?: string; feature?: string; input?: number; source?: ListSource; columns?: number;
+  groups?: EspGroup[]; show?: EspShow; range?: number; esp?: string; corner?: "tl" | "tr" | "bl" | "br"; size?: number;
+  key?: string; mode?: "hold" | "toggle"; radius?: number; smooth?: number; height?: number; look?: LookRefs;
+}
+export interface ListRow { name: string; value: Json; icon?: string; index?: number }
+export type ListSource =
+  | { kind: "typed"; rows: ListRow[] }
+  | { kind: "enum" | "objects"; engine: string; ref: Record<string, Json> }
+  | { kind: "game"; engine: string; ref: Record<string, Json>; name?: string; value?: string; icon?: string };
+export interface RowsReply { rows: ListRow[]; total: number; note?: string }
+export interface EspGroup { engine: string; ref: Record<string, Json>; label: string; color: string; health?: string; health_max?: string; range?: number }
+export interface EspShow { box: boolean; name: boolean; distance: boolean; health: boolean; line: boolean }
+export interface LookRefs { yaw: Record<string, Json>; pitch: Record<string, Json> }
+export interface WorldStatus {
+  supported: boolean; camera: boolean; player: boolean; note?: string;
+  look?: { needed: boolean; suggestions?: ({ label: string } & LookRefs)[] };
+}
+export interface WorldFrame {
+  camera?: { ok: boolean }; has_player?: boolean; player?: number[]; units_per_meter?: number; note?: string;
+  things: { key: number | string; group: number; pos: number[]; health?: number; health_max?: number; name: string }[];
+}
 export type MenuControl = "none" | "slider" | "stepper" | "number" | "dropdown";
 export interface MenuInput { name: string; kind: DiscoverParam["kind"]; value: Json; choices?: Choice[] }
 /** How the menu looks. The runtime fills in and checks every key (clean_look in look.cpp). */
@@ -222,8 +250,14 @@ export interface ResolvedItem {
   type: MenuItemType; id?: string; text?: string; style?: string; tip?: string; enabled?: boolean; available?: boolean; reason?: string;
   hasValue?: boolean; value?: number | string; min?: number; max?: number; step?: number; hotkey?: string; isAction?: boolean; group?: string;
   key?: string; folded?: boolean; help?: string; button?: boolean; control?: MenuControl; choices?: Choice[]; inputs?: MenuInput[];
+  // Menu pieces and the player's own choices.
+  title?: string; columns?: number; rows?: ListRow[]; total?: number; note?: string;
+  spots?: { index: number; name: string; map?: string }[]; back?: boolean;
+  on?: boolean; range?: number; size?: number; corner?: string; groups?: EspGroup[]; show?: EspShow;
+  favorite?: boolean; pinned?: boolean; ask?: boolean; source?: ListSource; input?: number;
 }
-export interface ResolvedMenu { title: string; hotkey: string; accent: string; width: number; look?: MenuLook; place?: { x: number; y: number; scale: number }; tabs: { name: string; icon?: string; items: ResolvedItem[] }[] }
+export interface Notice { text: string; kind: "info" | "good" | "bad" }
+export interface ResolvedMenu { title: string; hotkey: string; accent: string; width: number; look?: MenuLook; place?: { x: number; y: number; scale: number }; notices?: Notice[]; notifications?: boolean; profiles?: string[]; tabs: { name: string; icon?: string; items: ResolvedItem[] }[] }
 
 export interface DumpStatus { busy: boolean; step?: string; folder: string; files?: string[]; notes?: string[]; errors?: string[]; changes?: DumpChanges[]; when?: string }
 

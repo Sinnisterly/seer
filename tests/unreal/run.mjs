@@ -75,6 +75,12 @@ async function check(version) {
       assert.deepEqual([types.type, types.title], ["class", "Pawn"]);
       assert.ok(names("Live objects").includes("Hero_0") && names("Properties").includes("Health"));
     });
+    await test("a class also stands for the ones built on it", async () => {
+      const ref = { engine, class: "Pawn" };
+      assert.equal((await g.ask("ref.read", { ref: { ...ref, property: "Health" } })).value, 75.5);
+      const { rows } = await g.ask("list.rows", { source: { kind: "objects", engine, ref } });
+      assert.ok(rows.some((r) => r.name === "Hero_0"), JSON.stringify(rows));
+    });
     await test("edits", async () => {
       const set = async (member, v) => (await g.ask("explorer.set", { engine, id: hero.id, member, value: v })).value;
       assert.equal(await set("Health", 60), 60);

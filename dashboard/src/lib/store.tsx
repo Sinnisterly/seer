@@ -15,6 +15,8 @@ interface Store {
 }
 
 const Ctx = createContext<Store | null>(null);
+/** For parts that also render outside the app, such as the menu preview in a test. */
+export const useOptionalStore = () => useContext(Ctx);
 export function useStore() {
   const s = useContext(Ctx);
   if (!s) throw new Error("no store");

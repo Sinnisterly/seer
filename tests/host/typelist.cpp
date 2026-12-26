@@ -87,7 +87,7 @@ static types::Type player(const std::string& health_type, int offset)
     return t;
 }
 
-static std::vector<types::Type> world()
+static std::vector<types::Type> sample_types()
 {
     auto item = type("Game", "Item");
     item.fields = { { "int", "count", "public", 0x10 } };
@@ -242,7 +242,7 @@ int main(int argc, char**)
     check(self::forget_game() && versions().empty(), "forget removes every version");
 
     // ---- making the list and searching it ----
-    fake.list = world();
+    fake.list = sample_types();
     fake.pause = true;
     check(self::types_status(fake)["state"] == "none", "no list yet");
     check(self::types_build(fake, json::object())["state"] == "building", "building starts");

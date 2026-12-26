@@ -4,6 +4,9 @@
 
 New:
 
+- Menu Builder has ready-made pieces: Items with search and pictures, Teleport with saved spots, ESP, radar and aim assist. ESP, radar, aim and spots work in Unity, Unreal 4 and 5 and Godot. Aim assist is for single player games and turns itself off when Seer can tell that other players are connected.
+- Every menu has search, favorites, pins, profiles, notices and keyboard control.
+- Features have **More options**: ask first, repeat, turn off after a time, and do it to every object of a kind.
 - Seer remembers each game. Start here says whether Seer has seen the game before, when, and what changed since last time: the version, the Steam build, the engine, the folder or the game's code files. **Forget this game** deletes the record. Exported menus keep no record.
 - Discover lists only what you can change or run right now, and each row names the object it acts on. Everything else is under **Not usable right now**, with the reason. Constants are left out.
 - Discover can run functions that take up to six numbers, true or false values, text or named choices. It asks for each value and shows what the function returned. Save one as a feature and it sends the same values every time.

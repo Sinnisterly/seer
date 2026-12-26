@@ -354,6 +354,12 @@ json their_pages(const json& layout, const std::map<std::string, std::string>& i
                 json item = it;
                 item["id"] = to->second;
                 items.push_back(item);
+            } else if (type == "grid") {
+                auto to = ids.find(it.value("feature", ""));
+                if (to == ids.end()) continue;
+                json item = it;
+                item["feature"] = to->second;
+                items.push_back(item);
             } else if (type == "all-features" && expand) {
                 std::vector<std::string> groups{ "" };
                 for (auto& [id, group] : all)
@@ -445,6 +451,7 @@ json share_get(const json& args)
             for (auto& it : tab["items"]) {
                 all = all || it["type"] == "all-features";
                 if (it["type"] == "feature") shown.insert(it.value("id", ""));
+                if (it["type"] == "grid") shown.insert(it.value("feature", ""));
             }
         json feats = json::array();
         for (auto& f : detail::portable_features())

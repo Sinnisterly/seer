@@ -56,6 +56,23 @@ export function featureParams(params: DiscoverParam[], ask: boolean[]): FeatureP
   }));
 }
 
+const noExtras = { ask: false, repeat: "", offAfter: "", every: false, skipPlayer: true };
+
+/** The "More options" of a feature. Only what was turned on is sent. */
+export function featureExtras(x: typeof noExtras, canEvery: boolean): Partial<FeatureDef> {
+  const seconds = (text: string, min: number, name: string) => {
+    if (!text.trim()) return undefined;
+    const n = Number(text);
+    if (!(n >= min && n <= 3600)) throw new Error(`"${name}" needs a number of seconds from ${min} to 3600.`);
+    return n;
+  };
+  const repeat = seconds(x.repeat, 0.1, "Repeat every"), off = seconds(x.offAfter, 1, "Turn off after");
+  return {
+    ...(x.ask ? { ask: true } : {}), ...(repeat ? { repeat } : {}), ...(off ? { off_after: off } : {}),
+    ...(canEvery && x.every ? { every: true, skip_player: x.skipPlayer } : {}),
+  };
+}
+
 export function FeatureDialog({ picked, onClose, onSaved }: { picked: (Picked & { params?: DiscoverParam[] }) | null; onClose: () => void; onSaved?: () => void }) {
   const { t } = useStore();
   const toast = useToast();
@@ -75,6 +92,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: (Picked & 
   const [argText, setArgText] = useState<string[]>([]);
   const [ask, setAsk] = useState<boolean[]>([]);
   const [choices, setChoices] = useState<ChoiceRow[]>([]);
+  const [extra, setExtra] = useState(noExtras);
   const isMethod = !!picked?.isMethod;
   const native = picked?.engine === "native";
 
@@ -97,6 +115,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: (Picked & 
     setHotkey("");
     setArgText([]);
     setAsk([]);
+    setExtra(noExtras);
     setChoices(choiceRows(picked.choices));
   }, [picked]);
 
@@ -143,6 +162,7 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: (Picked & 
       if (kind === "clamp") Object.assign(def, { clamp_min: parseNumber(min), clamp_max: parseNumber(max) });
       if (params.length) Object.assign(def, { args: parseArgs(params, argText), params: featureParams(params, ask) });
       if (hasValue && choices.length) def.choices = parseChoices(choices);
+      Object.assign(def, featureExtras(extra, !native));
       if (kind === "toggle" && !isMethod) Object.assign(def, { on_value: Number(num(onValue)), off_value: Number(num(offValue)), hold });
     } catch (e) {
       return toast("warn", "Check the values", e instanceof Error ? e.message : String(e));
@@ -247,6 +267,20 @@ export function FeatureDialog({ picked, onClose, onSaved }: { picked: (Picked & 
         <span className="field grow"><span>Hotkey (optional)</span><small>Toggles the feature in game. Menus can change it too.</small></span>
         <HotkeyInput value={hotkey} onChange={setHotkey} size="md" />
       </div>
+      <details className="more-options">
+        <summary>More options</summary>
+        <div className="col" style={{ gap: 10 }}>
+          <label className="item-check"><input type="checkbox" checked={extra.ask} onChange={(e) => setExtra({ ...extra, ask: e.target.checked })} /> Ask first: players confirm before it runs</label>
+          <label className="field"><span>Repeat every N seconds</span><input className="input" inputMode="decimal" placeholder="Off" value={extra.repeat} onChange={(e) => setExtra({ ...extra, repeat: e.target.value })} /></label>
+          <label className="field"><span>Turn off after N seconds</span><input className="input" inputMode="decimal" placeholder="Never" value={extra.offAfter} onChange={(e) => setExtra({ ...extra, offAfter: e.target.value })} /></label>
+          {!native && (
+            <>
+              <label className="item-check"><input type="checkbox" checked={extra.every} onChange={(e) => setExtra({ ...extra, every: e.target.checked })} /> Every one of these: use all of this kind in the game, not only one</label>
+              {extra.every && <label className="item-check"><input type="checkbox" checked={extra.skipPlayer} onChange={(e) => setExtra({ ...extra, skipPlayer: e.target.checked })} /> Leave the player out</label>}
+            </>
+          )}
+        </div>
+      </details>
       <RiskNote />
     </Dialog>
   );

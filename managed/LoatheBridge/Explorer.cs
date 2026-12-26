@@ -579,9 +579,13 @@ namespace Loathe.Bridge
                 catch { continue; }
                 foreach (var t in types)
                 {
-                    if (t == null || t.Name.Contains("<") || t.IsNested && !t.IsNestedPublic) continue;
-                    if (filter.Length > 0 && t.Name.ToLowerInvariant().IndexOf(filter, StringComparison.Ordinal) < 0) continue;
-                    list.Add(J.Obj("id", "t:" + t.AssemblyQualifiedName, "name", t.Name, "ns", t.Namespace ?? "", "assembly", asm.GetName().Name));
+                    try
+                    {
+                        if (t == null || t.Name.Contains("<") || t.IsNested && !t.IsNestedPublic) continue;
+                        if (filter.Length > 0 && t.Name.ToLowerInvariant().IndexOf(filter, StringComparison.Ordinal) < 0) continue;
+                        list.Add(J.Obj("id", "t:" + t.AssemblyQualifiedName, "name", t.Name, "ns", t.Namespace ?? "", "assembly", asm.GetName().Name));
+                    }
+                    catch (TypeLoadException) { continue; }  // broken in the game itself, as in Steamworks.NET
                     if (list.Count >= 500) return J.Obj("classes", list);
                 }
             }

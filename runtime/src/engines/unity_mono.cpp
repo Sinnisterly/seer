@@ -4,6 +4,7 @@
 // calls on the main thread.
 #include "core/internal.hpp"
 #include "core/main_thread.hpp"
+#include "engines/bridge_world.hpp"
 #include "engines/common.hpp"
 #include "engines/factories.hpp"
 #include "loathe/guard.hpp"
@@ -42,7 +43,7 @@ struct Api
 #undef F
 };
 
-class MonoEngine : public Engine
+class MonoEngine : public BridgeWorld
 {
 public:
     explicit MonoEngine(HMODULE mono)
@@ -81,6 +82,7 @@ public:
     bool ready() const override { return m_handle != nullptr; }
     json info() const override { return { { "runtime", "mono" }, { "bridge", ready() } }; }
 
+    json bridge(const std::string& op, const json& args) override { return call(op, args); }
     json tree(const json& a) override { return call("tree", a); }
     json inspect(const json& a) override { return call("inspect", a); }
     json set(const json& a) override { return call("set", a); }

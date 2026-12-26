@@ -136,7 +136,8 @@ json make_pack(json layout, const json& features, const json& offsets)
     for (auto& tab : layout["tabs"]) {
         json items = json::array();
         for (auto& it : tab["items"])
-            if (it["type"] != "feature" || here.count(it.value("id", ""))) items.push_back(it);
+            if ((it["type"] != "feature" || here.count(it.value("id", ""))) && (it["type"] != "grid" || here.count(it.value("feature", ""))))
+                items.push_back(it);
         tab["items"] = items;
     }
     const GameInfo* g = current_game();

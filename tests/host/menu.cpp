@@ -4,13 +4,16 @@
 #include "core/internal.hpp"
 #include "features/hotkey.hpp"
 #include "self/look.hpp"
+#include "self/pieces.hpp"
 #include "self/self.hpp"
 #include "server/sha1.hpp"
+#include <loathe/engine.hpp>
 #include <loathe/features.hpp>
 #include <loathe/files.hpp>
 #include <loathe/menu.hpp>
 #include <loathe/paths.hpp>
 #include <loathe/util.hpp>
+#include <loathe/world.hpp>
 
 #include <windows.h>
 
@@ -19,8 +22,13 @@
 #include <format>
 #include <functional>
 #include <limits>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <string>
+
+namespace loathe::engines { void add(std::unique_ptr<Engine>); }
 
 using loathe::json;
 namespace features = loathe::features;
@@ -522,6 +530,291 @@ void files_and_place()
     self::set_place({ { "x", -1 }, { "y", -1 }, { "scale", 1 } });
 }
 
+std::atomic<int> g_given{ 0 };
+uintptr_t give(uintptr_t n, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t) { g_given = (int)n; return 0; }
+
+// The ready-made pieces and what every menu gets for free.
+void pieces()
+{
+    auto cleaned = [](json item, std::vector<std::string>* problems) {
+        const json in = { { "tabs", json::array({ { { "name", "T" }, { "items", json::array({ item }) } } }) } };
+        const json out = self::clean_menu(in, problems);
+        return out["tabs"][0]["items"].empty() ? json() : out["tabs"][0]["items"][0];
+    };
+    std::vector<std::string> p;
+    check(cleaned({ { "type", "grid" }, { "feature", "gold" } }, &p).is_null() && !p.empty(), "a grid needs a list");
+    json grid = cleaned({ { "type", "grid" }, { "feature", "spawn" }, { "input", 1e300 }, { "columns", "many" },
+                          { "source", { { "kind", "typed" }, { "rows", json::array({ { { "name", "Axe" }, { "value", "axe" } }, { { "name", "Bad" }, { "value", json::object() } }, 5 }) } } } }, &p);
+    check(grid["input"] == 15 && grid["columns"] == 3 && grid["source"]["rows"].size() == 1, "grid numbers are clamped and bad rows dropped: " + grid.dump());
+    const json esp = cleaned({ { "type", "esp" }, { "id", "e" }, { "range", std::numeric_limits<double>::quiet_NaN() }, { "show", 4 },
+                               { "groups", json::array({ { { "engine", "unity" }, { "ref", { { "class", "Enemy" } } }, { "color", "red" } }, "x" }) } }, &p);
+    check(esp["range"] == 100 && esp["groups"].size() == 1 && esp["groups"][0]["color"] == "#ff5a5a" && esp["show"]["box"] == true, "esp is cleaned: " + esp.dump());
+    const json aim = cleaned({ { "type", "aim" }, { "key", "Nonsense" }, { "smooth", 900 }, { "groups", json::array({ { { "ref", { { "class", "PlayerController" } } } } }) } }, &p);
+    check(aim["groups"].empty() && aim["key"] == "MouseRight" && aim["smooth"] == 30 && aim["id"] == "aim", "aim refuses players and unknown keys: " + aim.dump());
+    check(cleaned({ { "type", "radar" }, { "size", "big" }, { "corner", 3 } }, &p)["corner"] == "tr", "radar defaults");
+
+    self::menu_set({ { "tabs", json::array({ { { "name", "T" }, { "items", json::array({ { { "type", "all-features" } } }) } } }) } }, false);
+    act({ { "op", "favorite" }, { "id", "god" }, { "on", true } });
+    act({ { "op", "pin" }, { "id", "speed" }, { "on", true } });
+    act({ { "op", "profile.save" }, { "name", "mine" } });
+    settle();
+    check(features::choices().value("favorites", json()) == json::array({ "god" }) && features::choices().value("pinned", json()) == json::array({ "speed" }), "star and pin are kept");
+    const bool was = row_of("god").value("enabled", false);
+    check(row_of("god").value("favorite", false) && row_of("speed").value("pinned", false), "rows say they are starred and pinned: " + row_of("god").dump());
+    features::set_enabled("god", !was);
+    act({ { "op", "profile.load" }, { "name", "mine" } });
+    settle();
+    check(until([&] { return row_of("god").value("enabled", !was) == was; }), "a profile puts switches back");
+    const json notes = self::menu_now()["menu"].value("notices", json::array());
+    check(!notes.empty() && notes.size() <= 4, "notices are shown: " + notes.dump());
+
+    // off_after and repeat run on the feature thread.
+    static int32_t cell = 0;
+    features::add({ { "id", "brief" }, { "name", "Brief" }, { "kind", "toggle" }, { "value_type", "int32" }, { "target", at(&cell) }, { "off_after", 1 } });
+    features::add({ { "id", "again" }, { "name", "Again" }, { "kind", "set" }, { "value_type", "int32" }, { "target", at(&g_int[5]) }, { "value", 7 }, { "repeat", 0.1 } });
+    features::set_enabled("brief", true);
+    check(until([] { return cell == 1; }), "the toggle wrote");
+    check(until([] { return cell == 0; }), "off_after put it back");
+    g_int[5] = 0;
+    features::set_enabled("again", true);
+    check(until([] { return g_int[5] == 7; }), "repeat runs while on");
+    features::set_enabled("again", false);
+    for (const char* bad : { "repeat", "off_after" }) {
+        std::string why;
+        check(!loathe::detail::valid_feature({ { "name", "x" }, { "kind", "set" }, { "target", at(&cell) }, { bad, 1e9 } }, why), std::string(bad) + " has a limit");
+    }
+    const std::pair<const char*, json> wrong[] = { { "ask", 1 }, { "every", "yes" }, { "skip_player", json::array() }, { "repeat", "5" },
+                                                   { "off_after", std::numeric_limits<double>::quiet_NaN() }, { "every", true } };
+    for (auto& [key, v] : wrong) {
+        std::string why;
+        check(!loathe::detail::valid_feature({ { "name", "x" }, { "kind", "set" }, { "target", at(&cell) }, { key, v } }, why), std::string(key) + " is checked");
+    }
+    // A grid runs its feature with the picked row, and refuses a row that has another name by now.
+    features::add({ { "id", "give" }, { "name", "Give" }, { "kind", "call" }, { "target", at((void*)&give) },
+                    { "params", json::array({ { { "name", "item" }, { "kind", "number" }, { "ask", true } } }) } });
+    const json rows = json::array({ { { "name", "Axe" }, { "value", 3 } }, { { "name", "Bow" }, { "value", "4" } } });
+    self::menu_set({ { "tabs", json::array({ { { "name", "T" }, { "items", json::array({ { { "type", "grid" }, { "feature", "give" },
+                     { "source", { { "kind", "typed" }, { "rows", rows } } } } }) } } }) } }, false);
+    check(until([] { return self::menu_now()["menu"]["tabs"][0]["items"][0].value("total", 0) == 2; }), "the grid's rows arrive");
+    act({ { "op", "grid.run" }, { "item", "0/0" }, { "row", 1 }, { "name", "Bow" } });
+    check(until([] { return g_given == 4; }), "grid.run uses the picked row, numbers as text too");
+    act({ { "op", "grid.run" }, { "item", "0/0" }, { "row", 0 }, { "name", "Sword" } });
+    act({ { "op", "grid.run" }, { "item", "9/9" }, { "row", 1e300 } });
+    settle();
+    check(g_given == 4, "a changed list or a bad pick does nothing");
+    features::remove("give");
+    features::remove("brief");
+    features::remove("again");
+}
+
+// ---- a made up game, for "every", aim and spots ----
+
+struct Fake : loathe::Engine
+{
+    std::mutex m;
+    std::map<std::string, double> values;       // object key -> its value
+    std::map<std::string, int> writes;
+    bool skip_asked = false;
+    std::string unlisted;  // alive, but past the end of the list
+    json map = "A", here = json::array({ 1, 2, 3 });
+    std::atomic<int> looks{ 0 }, others{ 0 }, moves{ 0 };
+
+    std::string id() const override { return "fake"; }
+    std::string label() const override { return "Fake"; }
+    json tree(const json&) override { return {}; }
+    json inspect(const json&) override { return {}; }
+    json set(const json&) override { return {}; }
+    json invoke(const json&) override { return {}; }
+    json classes(const json&) override { return {}; }
+    json class_info(const json&) override { return {}; }
+    static std::string key_of(const json& ref)
+    {
+        const std::string i = ref.value("instance", "");
+        return i.starts_with("object:") ? i.substr(7) : "a";
+    }
+    json read_ref(const json& ref) override
+    {
+        std::lock_guard lock(m);
+        auto it = values.find(key_of(ref));
+        return it == values.end() ? json() : json(it->second);
+    }
+    bool write_ref(const json& ref, const json& v) override
+    {
+        std::lock_guard lock(m);
+        auto it = values.find(key_of(ref));
+        if (it == values.end()) return false;
+        it->second = v.get<double>();
+        writes[it->first]++;
+        return true;
+    }
+    json rows(const json& a) override
+    {
+        std::lock_guard lock(m);
+        skip_asked = a["source"].value("skip_player", false);
+        json out = json::array();
+        for (auto& [k, v] : values)
+            if (!(skip_asked && k == "player") && k != unlisted) out.push_back({ { "name", k }, { "value", { { "object", k } } } });
+        return { { "rows", out } };
+    }
+    bool world_camera(loathe::world::Camera& c) override
+    {
+        c = {};
+        c.ok = true;
+        c.right[0] = c.up[1] = c.forward[2] = 1;
+        return true;
+    }
+    json world_things(const json&) override
+    {
+        return { { "things", json::array({ { { "key", 7 }, { "group", 0 }, { "pos", { 0, 0, 10 } }, { "height", 2 } } }) } };
+    }
+    json world_player() override
+    {
+        std::lock_guard lock(m);
+        return { { "pos", here }, { "map", map }, { "units_per_meter", 1 } };
+    }
+    bool world_move(const double pos[3], std::string&) override
+    {
+        std::lock_guard lock(m);
+        here = { pos[0], pos[1], pos[2] };
+        moves++;
+        return true;
+    }
+    bool world_look(const double[3], double, const json&, std::string&) override { looks++; return true; }
+    int world_others() override { return others; }
+    json class_bases(const json& ref) override { return ref.value("class", "") == "Hero" ? json::array({ "PlayerBase", "Object" }) : json::array({ "Object" }); }
+};
+std::atomic<bool> g_aim_key{ false };
+
+void world_pieces()
+{
+    auto owned = std::make_unique<Fake>();
+    Fake& game = *owned;
+    loathe::engines::add(std::move(owned));
+
+    // every: each live object but the player, and each gets its own old value back, once.
+    game.values = { { "a", 1 }, { "b", 2 }, { "c", 3 }, { "player", 50 } };
+    const json target = { { "engine", "fake" }, { "class", "Enemy" } };
+    features::add({ { "id", "all" }, { "name", "All" }, { "kind", "toggle" }, { "target", target }, { "every", true }, { "on_value", 9 } });
+    auto value_of = [&](const char* k) {
+        std::lock_guard lock(game.m);
+        return game.values.count(k) ? game.values[k] : -1;
+    };
+    features::set_enabled("all", true);
+    check(until([&] { return value_of("a") == 9 && value_of("b") == 9 && value_of("c") == 9; }), "every one is changed");
+    check(game.skip_asked && value_of("player") == 50, "the player is left out");
+    {
+        std::lock_guard lock(game.m);
+        game.values.erase("b");  // dies half way
+        game.unlisted = "c";
+    }
+    Sleep(1500);
+    {
+        std::lock_guard lock(game.m);
+        game.writes.clear();
+    }
+    features::set_enabled("all", false);
+    check(value_of("a") == 1 && value_of("c") == 3, "each gets its own old value back");
+    Sleep(300);
+    features::set_enabled("all", false);
+    {
+        std::lock_guard lock(game.m);
+        check(game.writes["a"] == 1 && game.writes["c"] == 1 && !game.writes.count("b") && !game.writes.count("player"), "put back exactly once");
+        game.values.clear();
+        game.writes.clear();
+        game.unlisted.clear();
+        for (int i = 0; i < 600; i++) game.values["o" + std::to_string(i)] = 0;
+    }
+    features::add({ { "id", "once" }, { "name", "Once" }, { "kind", "set" }, { "target", target }, { "every", true }, { "value", 4 } });
+    features::trigger("once");
+    {
+        std::lock_guard lock(game.m);
+        check(game.writes.size() == 500, "500 at most: " + std::to_string(game.writes.size()));
+    }
+    features::remove("all");
+    features::remove("once");
+
+    // Aim: only with its key, not in the menu, never with others, never at players.
+    self::set_aim_keys([](const hotkey::Key&) { return g_aim_key.load(); });
+    const json foe = { { "engine", "fake" }, { "ref", { { "engine", "fake" }, { "class", "Enemy" } } } };
+    self::menu_set({ { "tabs", json::array({ { { "name", "T" }, { "items", json::array({
+                     { { "type", "aim" }, { "id", "aim" }, { "groups", json::array({ foe }) }, { "key", "F9" } }, { { "type", "spots" } } }) } } }) } }, false);
+    auto publish = [] {
+        json d = self::menu_now()["menu"];
+        self::resolve_pieces(d, true);
+    };
+    act({ { "op", "enabled" }, { "id", "aim" }, { "on", true } });
+    settle();
+    publish();
+    check(until([] { return loathe::world::latest()->camera.ok && !loathe::world::latest()->things.empty(); }), "the made up world is sampled");
+    g_aim_key = true;
+    self::aim_tick();
+    check(game.looks == 0, "aim waits for the real screen size");
+    self::set_screen(800, 600);
+    self::aim_tick();
+    check(game.looks == 1, "aim turns while the key is held");
+    g_aim_key = false;
+    self::aim_tick();
+    check(game.looks == 1, "a released key stops it");
+    g_aim_key = true;
+    menu::set_visible(true);
+    self::aim_tick();
+    check(game.looks == 1, "no aim with the menu open");
+    menu::set_visible(false);
+    game.others = 2;
+    Sleep(2100);
+    self::aim_tick();
+    check(game.looks == 1 && until([] { return features::choices()["pieces"]["aim"].value("on", true) == false; }), "others connected turns aim off");
+    check(self::menu_now()["menu"].value("notices", json::array()).dump().find("other players") != std::string::npos, "and says so");
+    // A class that only its base calls a player is refused when it comes to turning.
+    game.others = 0;
+    const json hero = { { "engine", "fake" }, { "ref", { { "engine", "fake" }, { "class", "Hero" } } } };
+    self::menu_set({ { "tabs", json::array({ { { "name", "T" }, { "items", json::array({
+                     { { "type", "aim" }, { "id", "aim" }, { "groups", json::array({ hero }) }, { "key", "F9" } } }) } } }) } }, false);
+    act({ { "op", "enabled" }, { "id", "aim" }, { "on", true } });
+    settle();
+    publish();
+    Sleep(1200);
+    self::aim_tick();
+    check(game.looks == 1, "a class built on a player class is never aimed at");
+    check(self::menu_now()["menu"].value("notices", json::array()).dump().find("does not work on players") != std::string::npos, "and says so");
+    g_aim_key = false;
+    self::set_aim_keys(nullptr);
+
+    // Spots.
+    features::set_choices(json::object());
+    auto spots = [] { return features::choices().value("spots", json::array()); };
+    act({ { "op", "spot.add" }, { "name", "door" } });
+    settle();
+    check(spots().size() == 1 && spots()[0]["map"] == "A" && spots()[0]["name"] == "door", "saved: " + spots().dump());
+    game.map = "B";
+    act({ { "op", "spot.go" }, { "index", 0 } });
+    settle();
+    check(game.moves == 0, "a spot from another map is refused");
+    game.map = "A";
+    game.here = { 5, 5, 5 };
+    act({ { "op", "spot.go" }, { "index", 0 } });
+    settle();
+    check(game.moves == 1 && game.here[0] == 1, "went to the spot");
+    act({ { "op", "spot.back" } });
+    settle();
+    check(game.moves == 2 && game.here[0] == 5, "and back again: " + game.here.dump());
+    json many = json::array();
+    for (int i = 0; i < 200; i++) many.push_back(spots()[0]);
+    features::set_choices({ { "spots", many } });
+    act({ { "op", "spot.add" } });
+    settle();
+    check(spots().size() == 200, "200 spots at most");
+    features::set_choices({ { "spots", json::array({ 1, "x", { { "name", 5 }, { "pos", "no" }, { "map", 7 } } }) }, { "favorites", "x" }, { "pinned", 4 },
+                            { "profiles", json::array({ 3, { { "name", 1 }, { "features", "y" } } }) }, { "pieces", 7 }, { "notify", "yes" } });
+    for (json index : { json(0), json(1), json(2), json(99), json(-1), json("0") }) act({ { "op", "spot.go" }, { "index", index } });
+    act({ { "op", "profile.load" }, { "name", "x" } });
+    act({ { "op", "favorite" }, { "id", "god" }, { "on", true } });
+    settle();
+    publish();
+    check(game.moves == 2 && features::choices()["favorites"] == json::array({ "god" }), "bad saved data does no harm");
+    loathe::world::stop();
+}
+
 int main(int argc, char** argv)
 {
     const bool exported = argc > 2 && std::string(argv[2]) == "player";
@@ -548,6 +841,8 @@ int main(int argc, char** argv)
     merging();
     reset();
     typing();
+    pieces();
+    world_pieces();
     features::stop();
     return g_failed;
 }

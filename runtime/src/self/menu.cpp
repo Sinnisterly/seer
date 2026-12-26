@@ -7,6 +7,7 @@
 //   in-tab - the mod's own menu, after menu::claim()
 //   none   - nothing can draw in this game (for example, a build without an overlay)
 #include "self/look.hpp"
+#include "self/pieces.hpp"
 #include "self/self.hpp"
 #include "core/internal.hpp"
 #include <stdexcept>
@@ -20,6 +21,7 @@
 #include "loathe/paths.hpp"
 #include "loathe/settings.hpp"
 #include "loathe/util.hpp"
+#include "loathe/world.hpp"
 
 #include <windows.h>
 
@@ -134,12 +136,17 @@ json clean(const json& in, std::vector<std::string>* problems)
                 if (!it.is_object()) { bad(at + "skipped, not an object"); continue; }
                 if (tab["items"].size() >= 200) { bad(at + "and the rest skipped, a tab holds 200 items"); break; }
                 const std::string type = str(it, "type", at).value_or("");
-                if (type != "feature" && type != "text" && type != "header" && type != "separator" && type != "all-features" &&
+                const bool piece = type == "grid" || type == "spots" || type == "esp" || type == "radar" || type == "aim";
+                if (!piece && type != "feature" && type != "text" && type != "header" && type != "separator" && type != "all-features" &&
                     type != "section" && type != "subtab" && type != "reset") {
                     bad(at + "skipped, unknown type");
                     continue;
                 }
                 json item = { { "type", type } };
+                if (piece) {
+                    if (self::clean_piece(it, type, item, [&](std::string why) { bad(at + why); })) tab["items"].push_back(item);
+                    continue;
+                }
                 if (auto v = str(it, "id", at)) item["id"] = *v;
                 if (auto v = str(it, "text", at)) item["text"] = util::cut(*v, 200);
                 if (auto v = str(it, "style", at)) {
@@ -248,7 +255,10 @@ json resolve(const json& layout)
             } else if (type == "reset") {
                 tab["items"].push_back({ { "type", type }, { "text", it.value("text", "Reset") } });
             } else {
-                tab["items"].push_back(it);
+                json row = it;
+                // Where a grid is, so grid.run can find it again.
+                if (type == "grid") row["key"] = key;
+                tab["items"].push_back(row);
             }
         }
         out["tabs"].push_back(tab);
@@ -281,6 +291,7 @@ void publish()
     const uint64_t rev = g_rev.load() + features::revision();
     if (rev == g_drawn_rev) return;
     json drawn = resolve(menu::layout());
+    resolve_pieces(drawn, true);
     auto views = features::snapshot();
     std::lock_guard lock(g_copy_mutex);
     g_drawn.swap(drawn);
@@ -415,6 +426,7 @@ void loop()
                 g_rev++;
                 changed = true;
             }
+            if (notices_expired()) g_rev++;
             publish();  // before the engine calls below, which can take a while
             // A late DXGI load can still precede swap-chain creation by less than a second.
             const auto current = tick++;
@@ -491,7 +503,7 @@ void loop()
 
 void feed_managed(Engine& bridge, const std::string& r, bool enabled, bool poll_hint, std::string& last_sent)
 {
-    json m = menu::resolved();
+    json m = simple_menu(menu::resolved());
     m["enabled"] = enabled;
     m["visible"] = g_visible.load();
     json msg = { { "op", "update" }, { "menu", m }, { "hint", menu::hint() } };
@@ -579,6 +591,7 @@ void menu_start()
 {
     if (g_run.exchange(true)) return;
     load();
+    features::set_aim_tick(aim_tick);
     publish();
     g_thread = new std::thread(loop);  // never destroyed, see features.cpp
 }
@@ -628,6 +641,7 @@ namespace {
 void do_act(const json& a)
 {
     std::string op = a.value("op", ""), id = a.value("id", "");
+    if (self::act_piece(a)) return;
     if (op == "trigger") features::trigger(id);
     else if (op == "enabled") features::set_enabled(id, a.value("on", false));
     // The value keeps its JSON type, as from the dashboard, so 64-bit integers stay exact.
@@ -727,7 +741,13 @@ std::vector<features::View> features::latest()
 
 // Saving and sending a layout from the dashboard (api.cpp calls this).
 namespace self {
-json menu_now() { return { { "menu", resolve(menu::layout()) }, { "revision", g_rev.load() + features::revision() } }; }
+void menu_touch() { g_rev++; }
+json menu_now()
+{
+    json drawn = resolve(menu::layout());
+    resolve_pieces(drawn, false);
+    return { { "menu", drawn }, { "revision", g_rev.load() + features::revision() } };
+}
 
 json clean_menu(const json& in, std::vector<std::string>* problems) { return clean(in, problems); }
 

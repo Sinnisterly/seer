@@ -120,8 +120,43 @@ namespace Godot
 // Just enough of Unity's IMGUI, found by name the way Overlay.cs finds the real one.
 namespace UnityEngine
 {
-    public class Object { }
-    public class Behaviour : Object { }
+    public class Object
+    {
+        public static System.Collections.Generic.List<Object> All = new System.Collections.Generic.List<Object>();
+        public static Object[] FindObjectsOfType(System.Type type) => All.FindAll(type.IsInstanceOfType).ToArray();
+        static int ids;
+        readonly int id = ++ids;
+        public string name => "Fake " + id;
+        public int GetInstanceID() => id;
+    }
+    public class Transform
+    {
+        public Vector3 position { get; set; }
+        public Vector3 right => new Vector3(1, 0, 0);
+        public Vector3 up => new Vector3(0, 1, 0);
+        public Vector3 forward => new Vector3(0, 0, 1);
+    }
+    public class GameObject : Object { public Transform transform { get; } = new Transform(); }
+    public class Component : Object
+    {
+        public GameObject gameObject { get; } = new GameObject();
+        public Transform transform => gameObject.transform;
+    }
+    public struct Rectangle { public float width, height; }
+    public class Camera : Component
+    {
+        public static Camera main;
+        public static Camera[] allCameras = new Camera[0];
+        public string label;
+        public new string name => label;
+        public int cullingMask;
+        public float depth, fieldOfView = 60, orthographicSize = 5;
+        public bool orthographic;
+        public object targetTexture;
+        public Rectangle rect = new Rectangle { width = 1, height = 1 };
+        public bool isActiveAndEnabled = true;
+    }
+    public class Behaviour : Component { }
     public class MonoBehaviour : Behaviour { }
     public struct Vector2 { public float x, y; }
     public struct Rect
@@ -881,6 +916,87 @@ class Regression
         Require(Unity.Friendly(typeof(System.Collections.Generic.List<int>[])) == "List<Int32>[]", "Friendly array");
     }
 
+    // The world layer's lists: a game list by member paths, an enum, and a picked object as a parameter.
+    public class ListItem { public string Title; public ListItem Self; public int Code; }
+    public static class ListHolder
+    {
+        public static List<ListItem> Items = new List<ListItem> { new ListItem { Title = "Sword", Code = 3 }, new ListItem { Title = "Bow", Code = 4 } };
+    }
+    static void WorldLists()
+    {
+        Func<string, JsonElement> rows = source => System.Text.Json.JsonDocument.Parse(Entry.Handle("{\"op\":\"world.rows\",\"args\":{\"source\":" + source + "}}"))
+            .RootElement.GetProperty("result").GetProperty("rows");
+        string holder = "\"ref\":{\"class\":\"ListHolder\",\"ns\":\"\",\"assembly\":\"\",\"field\":\"Items\"}";
+        holder = holder.Replace("ListHolder", typeof(ListHolder).FullName);
+        var named = rows("{\"kind\":\"game\"," + holder + ",\"name\":\"Title\",\"value\":\"Code\"}");
+        Expect(named.GetArrayLength() == 2 && named[1].GetProperty("name").GetString() == "Bow" && named[1].GetProperty("value").GetInt32() == 4, "game list rows");
+        var objects = rows("{\"kind\":\"game\"," + holder + ",\"name\":\"Title\"}");
+        long key = objects[0].GetProperty("value").GetProperty("object").GetInt64();
+        var picked = Unity.Convert(new Dictionary<string, object> { { "object", key } }, typeof(ListItem));
+        Expect(ReferenceEquals(picked, ListHolder.Items[0]), "a picked row is that object");
+        var days = rows("{\"kind\":\"enum\",\"ref\":{\"class\":\"System.DayOfWeek\",\"ns\":\"\",\"assembly\":\"\"}}");
+        Expect(days.GetArrayLength() == 7, "enum rows");
+    }
+
+    public class FakeThing : UnityEngine.MonoBehaviour { public int hp = 7; public Picture art; }
+    public class Picture { }
+    public static class Gallery { public static List<FakeThing> Items = new List<FakeThing>(); }
+
+    static JsonElement World(string op, string args) =>
+        System.Text.Json.JsonDocument.Parse(Entry.Handle("{\"op\":\"" + op + "\",\"args\":" + args + "}")).RootElement.GetProperty("result");
+
+    // 200 things read 100 times. The limit is generous: it catches reflection being resolved on every read.
+    static void WorldReads()
+    {
+        for (int i = 0; i < 200; i++)
+        {
+            var thing = new FakeThing();
+            thing.transform.position = new UnityEngine.Vector3(i, 0, 0);
+            UnityEngine.Object.All.Add(thing);
+        }
+        string type = "\"class\":\"Regression+FakeThing\",\"ns\":\"\",\"assembly\":\"\"";
+        string groups = "{\"groups\":[{\"ref\":{" + type + "},\"health\":{" + type + ",\"field\":\"hp\"}}]}";
+        JsonElement last = default;
+        for (int i = 0; i < 20; i++) last = World("world.things", groups);  // the list and the names fill a little per read
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < 100; i++) last = World("world.things", groups);
+        var things = last.GetProperty("things");
+        Expect(things.GetArrayLength() == 200 && things[0].GetProperty("health").GetInt32() == 7 && things[0].GetProperty("name").GetString().StartsWith("Fake"), "200 things");
+        Expect(last.GetProperty("cost").TryGetProperty("refresh", out _), "cost is reported");
+        Expect(clock.ElapsedMilliseconds < 3000, "200 things 100 times took " + clock.ElapsedMilliseconds + " ms");
+        UnityEngine.Object.All.Clear();
+    }
+
+    // Camera.main draws one layer; another camera draws the scene.
+    static void CameraChoice()
+    {
+        var cutscene = new UnityEngine.Camera { label = "Cutscene", cullingMask = 1 << 5, depth = 10 };
+        var scene = new UnityEngine.Camera { label = "Scene", cullingMask = -1 };
+        scene.transform.position = new UnityEngine.Vector3(-142, 59, 227);
+        var mirror = new UnityEngine.Camera { label = "Mirror", cullingMask = -1, depth = 20, targetTexture = new object() };
+        UnityEngine.Camera.main = cutscene;
+        UnityEngine.Camera.allCameras = new[] { cutscene, mirror, scene };
+        var seen = World("world.camera", "{}");
+        Expect(seen.GetProperty("pos")[1].GetDouble() == 59 && seen.GetProperty("log").GetString().Contains("picked Scene"), "the camera that draws the scene");
+        Expect(!World("world.camera", "{}").TryGetProperty("log", out _), "the choice is logged once");
+        UnityEngine.Camera.main = null;
+        UnityEngine.Camera.allCameras = new UnityEngine.Camera[0];
+    }
+
+    // A picture whose object is gone answers with a note.
+    static void GonePicture()
+    {
+        Gallery.Items.Add(new FakeThing { art = new Picture() });
+        string holder = "{\"kind\":\"game\",\"icon\":\"art\",\"ref\":{\"class\":\"Regression+Gallery\",\"ns\":\"\",\"assembly\":\"\",\"field\":\"Items\"}}";
+        var row = World("world.rows", "{\"source\":" + holder + "}").GetProperty("rows")[0];
+        string value = row.GetProperty("value").GetRawText();
+        Gallery.Items.Clear();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Expect(World("world.picture", "{\"source\":" + holder + ",\"value\":" + value + "}").TryGetProperty("note", out _), "a gone object has a note");
+    }
+
     static void Main()
     {
         Entry.Handle("{\"op\":\"set\",\"args\":{\"id\":\"t:" + typeof(Regression).AssemblyQualifiedName + "\",\"member\":\"Big\",\"value\":18446744073709551615}}");
@@ -1012,6 +1128,10 @@ class Regression
         if (count != 0) throw new Exception("Expired work ran on the next frame");
         GameThreadCallsBack();
         EnumChoices();
+        WorldLists();
+        CameraChoice();
+        WorldReads();
+        GonePicture();
         UsedBySteps();
         Console.WriteLine("Passed binding, player replacement, stale write, queued timeout and game thread tests.");
     }

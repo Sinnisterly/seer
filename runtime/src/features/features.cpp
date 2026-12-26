@@ -8,6 +8,7 @@
 #include "loathe/guard.hpp"
 #include "loathe/log.hpp"
 #include "loathe/memory.hpp"
+#include "loathe/menu.hpp"
 #include "loathe/paths.hpp"
 #include "loathe/scan.hpp"
 #include "loathe/symbols.hpp"
@@ -56,6 +57,13 @@ struct State
     bool told_waiting = false;   // logged once that a saved toggle is waiting
     hotkey::Key key;
     hotkey::Watch watch;
+    // off_after, repeat, ask and every
+    uint64_t on_since = 0, next_run = 0, confirm_until = 0;
+    // old: what the object held before the first write, so turning off gives each its own value back.
+    struct Each { json old; double base = 0, last = 0; bool has_base = false, written = false; };
+    std::map<std::string, Each> each;  // "every": what was done to each live object, by key
+    std::vector<std::string> objects;  // "every": the live objects, listed once a second
+    uint64_t objects_at = 0, each_at = 0;
 };
 
 // Held across engine calls that need the game's thread, which may call back in here.
@@ -63,6 +71,8 @@ main_thread::Mutex g_mutex;
 std::vector<std::string> g_order;
 std::map<std::string, State> g_items;
 std::set<std::string> g_opened;  // ids from the last opened menu that have not been deleted
+json& g_choices = *new json(json::object());  // the player's menu choices, saved with the rest
+void (*g_aim)() = nullptr;
 std::atomic<uint64_t> g_rev{ 1 };
 std::atomic<bool> g_run{ false };
 // Never destroyed: at process exit Windows has already killed this thread, and
@@ -176,6 +186,7 @@ json file_doc()
                 entry["params"] = signature(st.def);
             }
         }
+        if (!g_choices.empty()) doc["menu"] = g_choices;
         return doc;
     }
     for (auto& id : g_order) {
@@ -183,6 +194,7 @@ json file_doc()
         f["enabled"] = g_items[id].enabled;
         doc["features"].push_back(f);
     }
+    if (!g_choices.empty()) doc["menu"] = g_choices;
     return doc;
 }
 
@@ -250,6 +262,8 @@ void saver()
 
 std::string kind_of(const State& s) { return s.def.value("kind", ""); }
 bool is_action(const std::string& k) { return k == "call" || k == "set"; }
+// A button. With "repeat" it is a switch instead: while on, it runs every that many seconds.
+bool is_button(const State& s) { return is_action(s.def.value("kind", "")) && !s.def.contains("repeat"); }
 const json& ref_of(const State& s)
 {
     static const json empty = json::object();
@@ -502,6 +516,132 @@ bool do_toggle(State& s, bool on, std::string& why)
     return write_num(s, s.def.value(on ? "on_value" : "off_value", on ? 1.0 : 0.0), why);
 }
 
+// ---- every: the same thing done to all live objects of the feature's class ----
+
+bool every(const State& s) { return s.def.value("every", false) && engine_of(ref_of(s)); }
+
+json one_of(const State& s, const std::string& key)
+{
+    json ref = ref_of(s);
+    ref["instance"] = "object:" + key;
+    return ref;
+}
+
+// shortcut: 500 objects, one engine call each. Engines would need a batch write to be faster.
+bool list_objects(State& s, std::string& why)
+{
+    const json& ref = ref_of(s);
+    std::vector<std::string> out;
+    try {
+        const json page = engine_of(ref)->rows({ { "source", { { "kind", "objects" }, { "engine", ref.value("engine", "") }, { "ref", ref },
+                                                               { "skip_player", s.def.value("skip_player", true) } } } });
+        if (!page.is_object() || !page.contains("rows") || !page["rows"].is_array()) { why = "this game cannot list the objects"; return false; }
+        for (auto& row : page["rows"]) {
+            if (out.size() >= 500) break;
+            if (!row.is_object() || !row.contains("value") || !row["value"].is_object()) continue;
+            const json key = row["value"].value("object", json());
+            if (key.is_string()) out.push_back(key.get<std::string>());
+            else if (key.is_number_integer()) out.push_back(key.dump());
+        }
+    } catch (const std::exception& e) {
+        why = e.what();
+        return false;
+    }
+    s.objects = std::move(out);
+    return true;
+}
+
+// Changes one object, or calls its method. False when it could not, for one because the object is gone.
+bool each_apply(State& s, const std::string& key, State::Each& e, bool on)
+{
+    const std::string k = kind_of(s);
+    Engine* engine = engine_of(ref_of(s));
+    const json ref = one_of(s, key);
+    try {
+        if (on && !e.written && (k == "freeze" || k == "clamp" || (k == "toggle" && !calls_method(s)))) e.old = engine->read_ref(ref);
+        if (k == "call" || (k == "toggle" && calls_method(s))) {
+            engine->call_ref(ref, k == "call" ? s.def.value("args", json::array()) : s.def.value(on ? "on_args" : "off_args", json::array({ on })));
+            return true;
+        }
+        if (k == "toggle") return engine->write_ref(ref, s.def.value("on_value", 1.0));
+        if (k == "set" || k == "freeze") return engine->write_ref(ref, s.def.value("value", json(0.0)));
+        const json v = engine->read_ref(ref);
+        if (!v.is_number()) return false;
+        const double cur = v.get<double>();
+        if (k == "clamp") {
+            const double lo = s.def.value("clamp_min", s.def.value("value", -1e300)), hi = s.def.value("clamp_max", 1e300);
+            if (cur < lo || cur > hi) return engine->write_ref(ref, std::clamp(cur, lo, std::max(lo, hi)));
+            return true;
+        }
+        if (!e.has_base || std::fabs(cur - e.last) > 1e-6) { e.base = cur; e.has_base = true; }
+        double want = e.base * s.def.value("value", 1.0);
+        if (v.is_number_integer()) want = std::round(want);
+        if (!std::isfinite(want)) return true;
+        e.last = want;
+        return std::fabs(cur - want) <= 1e-6 || engine->write_ref(ref, v.is_number_integer() ? json((int64_t)want) : json(want));
+    } catch (const std::exception& ex) {
+        log::debug("Features", "{}: {}", s.def.value("name", "?"), ex.what());
+        return false;
+    }
+}
+
+// Puts every object that was changed back, once. Objects that are gone are skipped.
+void each_off(State& s)
+{
+    const std::string k = kind_of(s);
+    Engine* engine = engine_of(ref_of(s));
+    for (auto& [key, e] : s.each) {
+        if (!e.written && !e.has_base) continue;
+        try {
+            const json ref = one_of(s, key);
+            if (k == "toggle" && calls_method(s)) each_apply(s, key, e, false);
+            else if (k == "scale") {
+                const json cur = engine->read_ref(ref);
+                if (cur.is_number()) engine->write_ref(ref, cur.is_number_integer() ? json((int64_t)std::llround(e.base)) : json(e.base));
+            } else if (!e.old.is_null()) engine->write_ref(ref, e.old);
+            else if (k == "toggle") engine->write_ref(ref, s.def.value("off_value", 0.0));  // the old value could not be read
+        } catch (const std::exception& ex) {
+            log::debug("Features", "{}: {}", s.def.value("name", "?"), ex.what());
+        }
+    }
+    s.each.clear();
+    s.objects.clear();
+    s.objects_at = 0;
+}
+
+void each_tick(State& s)
+{
+    const uint64_t now = GetTickCount64();
+    if (now < s.each_at) return;
+    s.each_at = now + 250;
+    std::string why;
+    if (now >= s.objects_at) {
+        s.objects_at = now + 1000;
+        if (!list_objects(s, why)) {
+            if (!s.told_waiting) log::info("Features", "{} is waiting for the game: {}", s.def.value("name", "?"), why);
+            s.told_waiting = true;
+            return;
+        }
+        // Gone objects (a new level, a defeated enemy) are forgotten, never written to.
+        // One that only fell off a full list keeps its old value, or it could not be put back.
+        const std::set<std::string> live(s.objects.begin(), s.objects.end());
+        std::erase_if(s.each, [&](auto& it) {
+            if (live.count(it.first)) return false;
+            try {
+                return engine_of(ref_of(s))->read_ref(one_of(s, it.first)).is_null();
+            } catch (const std::exception&) {
+                return true;
+            }
+        });
+    }
+    const std::string k = kind_of(s);
+    for (auto& key : s.objects) {
+        auto& e = s.each[key];
+        if (k == "toggle" && e.written && (!s.def.value("hold", false) || calls_method(s))) continue;
+        if (each_apply(s, key, e, true)) e.written = true;
+    }
+}
+
 bool apply_enabled(State& s, bool on)
 {
     std::string why;
@@ -514,7 +654,9 @@ bool apply_enabled(State& s, bool on)
         if (!waiting) return false;
     }
     bool skip_restore = false;
-    if (k == "toggle" || k == "scale") {
+    if (every(s)) {
+        if (!on) each_off(s);
+    } else if (k == "toggle" || k == "scale") {
         const auto owner = refresh_owner(s);
         if (on && (owner == OwnerState::error || owner == OwnerState::missing)) return false;
         skip_restore = !on && (owner != OwnerState::current || (k == "toggle" && !s.toggled));
@@ -522,7 +664,8 @@ bool apply_enabled(State& s, bool on)
     }
     bool ok = true;
     // A waiting patch never went in, so turning it off has nothing to put back.
-    if (k == "patch") ok = (!on && s.waiting) || do_patch(s, on, why);
+    if (every(s)) ok = true;
+    else if (k == "patch") ok = (!on && s.waiting) || do_patch(s, on, why);
     else if (k == "toggle" && !skip_restore) ok = do_toggle(s, on, why);
     else if (k == "scale" && !on && !skip_restore && s.has_base) ok = write_num(s, s.base, why);
     if (!ok) {
@@ -537,6 +680,8 @@ bool apply_enabled(State& s, bool on)
     s.enabled = on;
     s.waiting = false;
     s.toggled = on && k == "toggle";
+    s.on_since = on ? GetTickCount64() : 0;
+    s.next_run = s.each_at = 0;
     s.owner_check_at = 0;
     if (!on) s.owner.clear();
     s.has_base = false;
@@ -552,6 +697,8 @@ bool resume(State& s, bool waiting)
     return true;
 }
 
+bool run_action(State& s);
+
 void tick(State& s)
 {
     if (!s.enabled) return;
@@ -561,6 +708,14 @@ void tick(State& s)
         if (s.available) check(s);
         return;
     }
+    if (s.def.contains("repeat")) {
+        const uint64_t now = GetTickCount64();
+        if (now < s.next_run) return;
+        s.next_run = now + (uint64_t)(s.def.value("repeat", 1.0) * 1000);
+        run_action(s);
+        return;
+    }
+    if (every(s)) return each_tick(s);
     if (s.waiting) {
         const uint64_t now = GetTickCount64();
         if (now < s.retry_at) return;
@@ -646,9 +801,23 @@ bool run_action(State& s)
 {
     std::string k = kind_of(s), why;
     if (!check(s)) return false;
+    if (every(s)) {
+        if (!list_objects(s, why)) {
+            log::warn("Features", "{}: {}", s.def.value("name", "?"), why);
+            menu::notify(s.def.value("name", "?") + ": " + why, "bad");
+            return false;
+        }
+        size_t done = 0;
+        for (auto& key : s.objects) {
+            State::Each e;
+            done += each_apply(s, key, e, true);
+        }
+        if (!s.def.contains("repeat")) log::info("Features", "{} ran on {} of {} objects", s.def.value("name", "?"), done, s.objects.size());
+        return true;
+    }
     if (k == "set") {
         bool ok = write_num(s, s.def.value("value", json(0.0)), why);
-        log::info("Features", "{}: {}", s.def.value("name", "?"), ok ? "set" : why);
+        if (!s.def.contains("repeat") || !ok) log::info("Features", "{}: {}", s.def.value("name", "?"), ok ? "set" : why);
         return ok;
     }
     json r = call_once(s, s.def.value("args", json::array()), why);
@@ -656,7 +825,7 @@ bool run_action(State& s)
         log::warn("Features", "{}: {}", s.def.value("name", "?"), why);
         return false;
     }
-    log::info("Features", "{} ran, returned {}", s.def.value("name", "?"), r.dump());
+    if (!s.def.contains("repeat")) log::info("Features", "{} ran, returned {}", s.def.value("name", "?"), r.dump());
     return true;
 }
 
@@ -684,8 +853,22 @@ bool valid(const json& f, std::string& why)
     if (!f.contains("target") || !f["target"].is_object()) { why = "missing target"; return false; }
     for (const char* k : { "on_args", "off_args" })
         if (f.contains(k) && (!f[k].is_array() || f[k].size() > 6)) { why = std::string(k) + " must be a list of up to 6 values"; return false; }
-    for (const char* k : { "hold", "enabled" })
+    for (const char* k : { "hold", "enabled", "ask", "every", "skip_player" })
         if (f.contains(k) && !f[k].is_boolean()) { why = std::string(k) + " must be true or false"; return false; }
+    const std::string kind = f["kind"].get<std::string>();
+    auto seconds = [&](const char* k, double lo) {
+        if (!f.contains(k)) return true;
+        if (!f[k].is_number()) return false;
+        const double d = f[k].get<double>();
+        return std::isfinite(d) && d >= lo && d <= 3600;
+    };
+    if (!seconds("repeat", 0.1)) { why = "repeat must be from 0.1 to 3600 seconds"; return false; }
+    if (!seconds("off_after", 1)) { why = "off_after must be from 1 to 3600 seconds"; return false; }
+    if (f.contains("repeat") && !is_action(kind)) { why = "only call and set features can repeat"; return false; }
+    if (f.value("every", false) && (kind == "patch" || f["target"].value("engine", json("native")) == "native")) {
+        why = "every one needs an object in a game engine, and does not work with patch";
+        return false;
+    }
     if (f.contains("patch_offset") && !f["patch_offset"].is_number_integer()) { why = "patch_offset must be a whole number"; return false; }
     auto choice_list = [](const json& list, bool numbers) {
         return list.is_array() && std::all_of(list.begin(), list.end(), [&](const json& c) {
@@ -763,10 +946,13 @@ std::string add_state(json def, bool enabled)
     s.enabled = false;
     g_order.push_back(id);
     auto& st = g_items[id] = std::move(s);
-    if (enabled && !is_action(kind_of(st))) {
+    if (enabled && !is_button(st)) {
         // Patches go in now if they can. Everything else starts ticking and waits for its pointers.
         Busy busy(st);
-        if (kind_of(st) != "patch") st.enabled = true;
+        if (kind_of(st) != "patch") {
+            st.enabled = true;
+            st.on_since = GetTickCount64();
+        }
         else if (!apply_enabled(st, true)) st.enabled = st.waiting = true;
         settle(id, st);
     }
@@ -788,11 +974,26 @@ void loop()
                 Busy busy(s);  // the reference stays good until the next feature
                 try {
                     if (s.key.valid() && s.watch.pressed(s.key)) {
-                        if (is_action(kind_of(s))) run_action(s);
-                        else if (!switch_to(s, !s.enabled))
-                            log::warn("Features", "{} could not be switched by its hotkey", s.def.value("name", id));
+                        const std::string name = s.def.value("name", id);
+                        // "ask": the first press only asks, a second one within 3 seconds does it.
+                        if (s.def.value("ask", false) && !s.enabled && GetTickCount64() >= s.confirm_until) {
+                            s.confirm_until = GetTickCount64() + 3000;
+                            menu::notify("Press " + hotkey::format(s.key) + " again to use " + name);
+                        } else if (is_button(s)) {
+                            s.confirm_until = 0;
+                            if (!run_action(s)) menu::notify(name + " did not work", "bad");
+                        } else if (!switch_to(s, !s.enabled)) {
+                            log::warn("Features", "{} could not be switched by its hotkey", name);
+                            menu::notify(name + " could not be switched", "bad");
+                        } else {
+                            s.confirm_until = 0;
+                            menu::notify(name + (s.enabled ? " on" : " off"), s.enabled ? "good" : "info");
+                        }
                         changed();
                     }
+                    const double after = s.def.value("off_after", 0.0);
+                    if (s.enabled && after > 0 && GetTickCount64() - s.on_since >= (uint64_t)(after * 1000))
+                        if (switch_to(s, false)) menu::notify(s.def.value("name", id) + " turned itself off");
                     tick(s);
                     if (n % 40 == 0 && !s.enabled) check(s);  // refresh "unavailable" every 2 s
                     settle(id, s);
@@ -802,6 +1003,7 @@ void loop()
                     s.available = false;
                     s.reason = std::string("stopped after an error: ") + e.what();
                     log::warn("Features", "{} {}", s.def.value("name", id), s.reason);
+                    menu::notify(s.def.value("name", id) + " " + s.reason, "bad");
                     changed();
                 } catch (...) {
                     s.enabled = false;
@@ -810,6 +1012,14 @@ void loop()
                     log::warn("Features", "{} {}", s.def.value("name", id), s.reason);
                     changed();
                 }
+            }
+        }
+        // Outside the lock: aim reads the menu, which reads the features.
+        if (g_aim) {
+            try {
+                g_aim();
+            } catch (const std::exception& e) {
+                log::debug("Features", "Aim: {}", e.what());
             }
         }
         n++;
@@ -933,7 +1143,8 @@ std::vector<View> snapshot()
         v.enabled = s.asked.value_or(s.enabled);
         v.available = s.available;
         v.reason = s.reason;
-        v.is_action = is_action(v.kind);
+        v.is_action = is_button(s);
+        v.ask = s.def.value("ask", false);
         v.has_value = v.kind == "freeze" || v.kind == "set" || v.kind == "scale" || v.kind == "clamp";
         v.value = slider_value(s);
         v.min = s.def.value("min", 0.0);
@@ -959,7 +1170,7 @@ bool set_enabled(const std::string& id, bool on)
     auto it = g_items.find(id);
     if (it == g_items.end()) return false;
     auto& s = it->second;
-    if (is_action(kind_of(s))) {
+    if (is_button(s)) {
         if (!on) return true;
         Busy busy(s);
         return run_action(s);
@@ -1008,6 +1219,58 @@ bool set_input(const std::string& id, int index, const json& value)
     }
     return false;
 }
+
+json choices()
+{
+    std::lock_guard lock(g_mutex);
+    return g_choices;
+}
+
+void set_choices(const json& next)
+{
+    std::lock_guard lock(g_mutex);
+    if (g_choices == next) return;
+    g_choices = next;
+    queue_save();
+    changed();
+}
+
+bool run_with(const std::string& id, int index, const json& value)
+{
+    std::lock_guard lock(g_mutex);
+    auto it = g_items.find(id);
+    if (it == g_items.end() || kind_of(it->second) != "call") return false;
+    State& s = it->second;
+    const json params = s.def.value("params", json::array());
+    for (size_t i = 0; i < params.size(); i++) {
+        if (!params[i].value("ask", false) || index-- != 0) continue;
+        // A list row can hold a game object, or a number as text.
+        std::optional<json> v;
+        if (value.is_object() && value.contains("object")) v = value;
+        else if (params[i].value("kind", "") == "number" && value.is_string()) {
+            const std::string text = value.get<std::string>();
+            char* end = nullptr;
+            const double d = std::strtod(text.c_str(), &end);
+            if (!text.empty() && !*end) v = fit(params[i], json(d));
+        } else v = fit(params[i], value);
+        if (!v) return false;
+        // The pick is for this run only: the player's saved inputs stay as they are.
+        const json before = s.def.contains("args") ? s.def["args"] : json();
+        put_arg(s.def, i, std::move(*v));
+        bool ok = false;
+        {
+            Busy busy(s);
+            ok = run_action(s);
+            if (before.is_null()) s.def.erase("args");
+            else s.def["args"] = before;
+            settle(id, s);
+        }
+        return ok;
+    }
+    return false;
+}
+
+void set_aim_tick(void (*tick_fn)()) { g_aim = tick_fn; }
 
 void reset(const std::vector<std::string>& ids)
 {
@@ -1102,6 +1365,7 @@ void load_player()
     json choices = json::object();
     auto saved = files::load_json(paths::file(kPlayerFile));
     if (saved.doc.is_object() && saved.doc.contains("features") && saved.doc["features"].is_object()) choices = saved.doc["features"];
+    if (saved.doc.is_object() && saved.doc.contains("menu") && saved.doc["menu"].is_object()) g_choices = saved.doc["menu"];
     const json& list = detail::pack_section("features");
     if (list.is_array())
         for (auto f : list) {
@@ -1137,10 +1401,12 @@ void load()
     std::lock_guard lock(g_mutex);
     g_items.clear();
     g_order.clear();
+    g_choices = json::object();
     if (detail::player()) return load_player();
     auto path = paths::file(kFile);
     auto loaded = files::load_json(path);
     if (!loaded.doc.is_object()) return;
+    if (loaded.doc.contains("menu") && loaded.doc["menu"].is_object()) g_choices = loaded.doc["menu"];
     std::vector<std::string> problems;
     json list = loaded.doc.value("features", json::array());
     if (!list.is_array()) { problems.push_back("\"features\" must be a list"); list = json::array(); }

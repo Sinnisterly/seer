@@ -328,6 +328,13 @@ namespace Loathe.Bridge
         {
             string how = J.Str(r, "instance", "first");
             if (how == "static") return null;
+            // "object:<key>": one object picked from a list.
+            if (how.StartsWith("object:"))
+            {
+                long key;
+                var picked = long.TryParse(how.Substring(7), out key) ? World.FromKey(key) : null;
+                return picked != null && t.IsInstanceOfType(picked) ? picked : null;
+            }
             // "static:m_localPlayer": a static member that holds the object to use (local player, singleton).
             if (how.StartsWith("static:"))
             {

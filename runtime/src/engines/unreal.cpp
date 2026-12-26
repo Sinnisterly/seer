@@ -11,6 +11,7 @@
 #include "engines/unreal_layout.hpp"
 #include "engines/unreal_sdk.hpp"
 #include "engines/factories.hpp"
+#include "loathe/world.hpp"
 #include "loathe/game.hpp"
 #include "loathe/guard.hpp"
 #include "loathe/image.hpp"
@@ -22,6 +23,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -359,7 +361,7 @@ public:
     // {"class":"PlayerController","function":"SetPause","object":"optional name"}
     json call_ref(const json& ref, const json& args) override
     {
-        return call([&] { return find_object(ref.value("class", ""), ref.value("object", ""), true); }, ref.value("function", ""), args, true);
+        return call([&] { return ref_object(ref, true); }, ref.value("function", ""), args, true);
     }
 
     json call(const std::function<uintptr_t()>& find, const std::string& name, const json& args, bool from_ref = false)
@@ -1730,6 +1732,527 @@ public:
         return o && p && write_prop(o, *p, v);
     }
 
+    // ---- the world layer (UE4 and UE5) ----------------------------------------
+    // Plain guarded reads of reflected members. Every offset comes from the game's own reflection.
+
+    bool world_camera(world::Camera& c) override
+    {
+        bool ok = false;
+        world_on_game([&] { ok = read_camera(c); });
+        return ok;
+    }
+
+    json world_things(const json& groups) override
+    {
+        // The menu and the builder's preview may ask at once, with different groups.
+        std::lock_guard one(m_world_call);
+        {
+            // The object table is long, so the list is made off the game's thread.
+            std::lock_guard lock(m_mutex);
+            if (!world_ready()) return nullptr;
+            const auto want = groups.dump();
+            const auto now = GetTickCount64();
+            if (want != m_world_want || now - m_world_listed >= 500) {
+                m_world_want = want;
+                m_world_listed = now;
+                list_things(groups);
+            }
+        }
+        json out = json::array();
+        double read_ms = 0;
+        world_on_game([&] {
+            const auto started = std::chrono::steady_clock::now();
+            world::Camera cam;
+            const bool seen = read_camera(cam);
+            std::vector<std::pair<double, json>> nearest;
+            for (auto& t : m_things) {
+                if (!same(t.object, t.was)) continue;
+                double pos[3];
+                if (!actor_pos(t.object, pos)) continue;
+                double d = 0;
+                if (seen) {
+                    for (int i = 0; i < 3; i++) d += (pos[i] - cam.pos[i]) * (pos[i] - cam.pos[i]);
+                    const double range = t.range * 100;
+                    if (range > 0 && d > range * range) continue;
+                }
+                json o{ { "key", t.object }, { "group", t.group }, { "pos", { pos[0], pos[1], pos[2] } }, { "height", t.height }, { "name", t.name } };
+                double v = 0;
+                if (read_health(t.health, v)) o["health"] = v;
+                if (read_health(t.health_max, v)) o["health_max"] = v;
+                nearest.emplace_back(d, std::move(o));
+            }
+            if (nearest.size() > 200)
+                std::partial_sort(nearest.begin(), nearest.begin() + 200, nearest.end(), [](auto& a, auto& b) { return a.first < b.first; });
+            for (size_t i = 0; i < nearest.size() && i < 200; i++) out.push_back(std::move(nearest[i].second));
+            read_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        });
+        // The list is made off the game's thread, so a refresh costs the game nothing.
+        return { { "things", std::move(out) }, { "cost", { { "read", read_ms }, { "refresh", 0 } } } };
+    }
+
+    json world_player() override
+    {
+        {
+            std::lock_guard lock(m_mutex);
+            if (!world_ready()) return nullptr;
+        }
+        json r{ { "map", "" }, { "units_per_meter", 100.0 }, { "up", { 0, 0, 1 } } };
+        world_on_game([&] {
+            const uintptr_t pc = controller();
+            if (!pc) {
+                r["note"] = "Seer cannot find the player yet. Load into a level first.";
+                return;
+            }
+            r["map"] = name_of(outer_of(outer_of(pc)));
+            double pos[3];
+            if (const uintptr_t pawn = object_member(pc, "Pawn"); pawn && actor_pos(pawn, pos)) r["pos"] = { pos[0], pos[1], pos[2] };
+        });
+        return r;
+    }
+
+    bool world_move(const double pos[3], std::string& why) override
+    {
+        uintptr_t pawn = 0;
+        double rot[3]{};
+        world_on_game([&] {
+            const uintptr_t pc = controller();
+            pawn = pc ? object_member(pc, "Pawn") : 0;
+            if (pc) read_three(pc, "ControlRotation", { "Pitch", "Yaw", "Roll" }, rot);
+        });
+        if (!pawn) {
+            why = "Seer cannot find the player right now.";
+            return false;
+        }
+        try {
+            call([pawn] { return pawn; }, "K2_TeleportTo", json::array({ { pos[0], pos[1], pos[2] }, { 0.0, rot[1], 0.0 } }));
+        } catch (const std::exception& e) {
+            why = e.what();
+            return false;
+        }
+        return true;
+    }
+
+    bool world_look(const double point[3], double smooth, const json&, std::string& why) override
+    {
+        bool ok = false;
+        world_on_game([&] {
+            world::Camera cam;
+            const uintptr_t pc = controller();
+            if (!pc || !read_camera(cam)) return;
+            const auto rot = field(class_of(pc), "ControlRotation");
+            if (!rot || rot->type != "StructProperty") return;
+            const uintptr_t type = ptr_at(rot->addr + m_l.obj_class);
+            const auto pitch = field(type, "Pitch"), yaw = field(type, "Yaw");
+            if (!pitch || !yaw) return;
+            const uintptr_t at = pc + rot->offset;
+            double now_pitch = 0, now_yaw = 0;
+            if (!number_at(at, *pitch, now_pitch) || !number_at(at, *yaw, now_yaw)) return;
+            const double x = point[0] - cam.pos[0], y = point[1] - cam.pos[1], z = point[2] - cam.pos[2];
+            constexpr double deg = 180 / 3.14159265358979323846;
+            const auto turn = [](double a) { return a - 360 * std::floor((a + 180) / 360); };
+            const double to_yaw = std::atan2(y, x) * deg, to_pitch = std::atan2(z, std::sqrt(x * x + y * y)) * deg;
+            ok = write_typed(at + yaw->offset, prim(yaw->type), now_yaw + turn(to_yaw - now_yaw) / smooth) &&
+                 write_typed(at + pitch->offset, prim(pitch->type), now_pitch + turn(to_pitch - now_pitch) / smooth);
+        });
+        if (!ok) why = "Seer cannot turn the camera in this game right now.";
+        return ok;
+    }
+
+    int world_others() override
+    {
+        {
+            std::lock_guard lock(m_mutex);
+            if (!world_ready()) return -1;
+        }
+        int others = -1;
+        world_on_game([&] {
+            const uintptr_t pc = controller();
+            if (!pc) return;
+            const uintptr_t world = outer_of(outer_of(pc)), driver = object_member(world, "NetDriver"), state = object_member(world, "GameState");
+            const bool joined = driver && object_member(driver, "ServerConnection");  // playing on someone else's server
+            const auto list = state ? field(class_of(state), "PlayerArray") : std::nullopt;
+            if (list && list->type == "ArrayProperty") {
+                const uintptr_t data = ptr_at(state + list->offset), own = object_member(pc, "PlayerState");
+                const int32_t num = val_at<int32_t>(state + list->offset + P, 0);
+                others = 0;
+                for (int32_t i = 0; data && i < num && i < 1024; i++) {
+                    const uintptr_t player = ptr_at(data + uintptr_t(i) * P);
+                    if (!player || player == own || !alive(player)) continue;
+                    bool bot = false;
+                    for (const char* flag : { "bIsABot", "bIsBot" })
+                        if (const auto b = field(class_of(player), flag); b && b->type == "BoolProperty")
+                            bot = bot || (val_at<uint8_t>(player + b->offset + b->byte_offset, 0) & b->byte_mask) != 0;
+                    if (!bot) others++;
+                }
+            }
+            if (joined) others = std::max(others, 1);
+        });
+        return others;
+    }
+
+    json class_bases(const json& ref) override
+    {
+        std::lock_guard lock(m_mutex);
+        json out = json::array();
+        if (!ready()) return out;
+        Walk bases;
+        for (uintptr_t c = super_of(find_class(ref.value("class", ""))); c && bases.visit(c) && out.size() < 64; c = super_of(c))
+            out.push_back(name_of(c));
+        return out;
+    }
+
+    json rows(const json& args) override
+    {
+        const json source = args.value("source", json::object());
+        const std::string kind = source.value("kind", ""), ref_class = source.contains("ref") && source["ref"].is_object() ? source["ref"].value("class", "") : "";
+        std::lock_guard lock(m_mutex);
+        if (!world_ready()) return nullptr;
+        const json ref = source.value("ref", json::object());
+        json out = json::array();
+        std::string note;
+        if (kind == "enum") {
+            uintptr_t e = 0;
+            if (!ref.value("property", "").empty()) {
+                auto [o, p] = resolve_ref(ref);
+                if (o && p) e = enum_of(*p);
+            }
+            if (!e)
+                for (uintptr_t o : all_objects())
+                    if (name_of(o) == ref_class && name_of(class_of(o)).ends_with("Enum")) { e = o; break; }
+            if (e)
+                for (auto& c : enum_choices(e)) out.push_back(c);
+            else note = "That list of choices was not found.";
+        } else if (kind == "objects") {
+            const uintptr_t pc = controller(), pawn = pc && source.value("skip_player", false) ? object_member(pc, "Pawn") : 0;
+            std::unordered_map<uintptr_t, bool> wanted;
+            for (uintptr_t o : all_objects()) {
+                if (out.size() >= 5000) break;
+                const uintptr_t cls = class_of(o);
+                auto [it, fresh] = wanted.try_emplace(cls, false);
+                if (fresh) it->second = engine_class(cls, ref_class);
+                if (!it->second || o == pawn || is_template(o)) continue;
+                const auto name = name_of(o);
+                if (name.starts_with("Default__")) continue;
+                pick(o);
+                out.push_back({ { "name", name }, { "value", { { "object", o } } } });
+            }
+        } else if (kind == "game") {
+            auto [o, p] = resolve_ref(ref);
+            if (!o || !p || p->type != "ArrayProperty" || !in_bounds(*p)) note = "Seer can read lists stored as arrays. This one is not there or is another kind.";
+            else {
+                const uintptr_t inner = ptr_at(p->addr + m_l.obj_class);
+                Prop element;
+                element.addr = inner;
+                element.type = inner ? kind_of(inner) : "";
+                element.size = inner ? val_at<int32_t>(inner + m_l.elem_size, 0) : 0;
+                const uintptr_t data = ptr_at(o + p->offset);
+                const int32_t num = val_at<int32_t>(o + p->offset + P, 0);
+                for (int32_t i = 0; data && element.size > 0 && i < num && i < 5000; i++)
+                    add_row(out, data + uintptr_t(i) * element.size, element, source, i);
+            }
+        }
+        return { { "rows", std::move(out) }, { "note", note } };
+    }
+
+    json picture(const json&) override { return { { "note", "Seer cannot read item pictures in Unreal games." } }; }
+
+private:
+    // Objects remembered between calls: the address may be used again, so the class and name must still match.
+    struct Ident
+    {
+        uintptr_t cls = 0;
+        uint64_t name = 0;
+    };
+    struct Health
+    {
+        uintptr_t owner = 0;
+        Ident was;
+        std::optional<Prop> prop;
+    };
+    struct WorldThing
+    {
+        uintptr_t object = 0;
+        Ident was;
+        int group = 0;
+        double height = 0, range = 0;
+        std::string name;
+        Health health, health_max;
+    };
+    std::unordered_map<uintptr_t, Ident> m_picked;  // the objects handed out as {object:key}
+
+    Ident ident(uintptr_t o) const { return { class_of(o), val_at<uint64_t>(o + m_l.oname, 0) }; }
+    bool same(uintptr_t o, const Ident& was) const
+    {
+        if (!o || !alive(o)) return false;
+        const Ident now = ident(o);
+        return now.cls == was.cls && now.name == was.name;
+    }
+    void pick(uintptr_t o)
+    {
+        if (m_picked.size() > 20000) m_picked.clear();
+        m_picked[o] = ident(o);
+    }
+    // A key Seer handed out for a row, as the object it still is, or 0.
+    uintptr_t picked(uintptr_t key) const
+    {
+        const auto it = m_picked.find(key);
+        return it != m_picked.end() && same(key, it->second) ? key : 0;
+    }
+    std::vector<WorldThing> m_things;
+    std::mutex m_world_call;
+    std::string m_world_want;
+    uint64_t m_world_listed = 0, m_controller_found = 0;
+    uintptr_t m_controller = 0;
+    std::unordered_map<std::string, std::optional<Prop>> m_world_fields;
+
+    bool world_ready() { return ready() && m_l.name != "ue3" && validated_properties; }
+
+    template <class F> void world_on_game(F&& f)
+    {
+        {
+            // Finding the player controller can walk every object, so it happens off the game's thread.
+            std::lock_guard lock(m_mutex);
+            if (world_ready()) controller(true);
+        }
+        auto job = [&] {
+            std::lock_guard lock(m_mutex);
+            if (world_ready()) f();
+        };
+        if (main_thread::here()) job();
+        else main_thread::run(job, 500);
+    }
+
+    // A member by name, cached. Struct members are found in the struct's own type.
+    std::optional<Prop> field(uintptr_t type, const std::string& name)
+    {
+        if (!type) return std::nullopt;
+        const auto key = std::to_string(type) + "." + name;
+        if (auto it = m_world_fields.find(key); it != m_world_fields.end()) return it->second;
+        if (m_world_fields.size() > 4096) m_world_fields.clear();
+        std::optional<Prop> found;
+        Walk bases;
+        for (uintptr_t s = type; !found && bases.visit(s); s = super_of(s))
+            for (auto& p : props_of(s, true))
+                if (p.name == name) { found = p; break; }
+        return m_world_fields[key] = found;
+    }
+
+    uintptr_t object_member(uintptr_t o, const char* name)
+    {
+        const auto p = o ? field(class_of(o), name) : std::nullopt;
+        if (!p || p->type != "ObjectProperty") return 0;
+        const uintptr_t v = ptr_at(o + p->offset);
+        return v && alive(v) ? v : 0;
+    }
+
+    bool number_at(uintptr_t base, const Prop& p, double& out)
+    {
+        const auto t = prim(p.type);
+        if (t.empty() || t == "ptr") return false;
+        const json v = read_typed(base + p.offset, t);
+        if (!v.is_number()) return false;
+        out = v.get<double>();
+        return std::isfinite(out);
+    }
+
+    // Three numbers of a struct member, such as a vector or rotator, in the member's own type.
+    bool read_three(uintptr_t o, const char* member, std::array<const char*, 3> names, double out[3])
+    {
+        const auto p = field(class_of(o), member);
+        return p && read_struct(o + p->offset, *p, names, out);
+    }
+
+    bool read_struct(uintptr_t at, const Prop& p, std::array<const char*, 3> names, double out[3])
+    {
+        if (p.type != "StructProperty") return false;
+        const uintptr_t type = ptr_at(p.addr + m_l.obj_class);
+        for (int i = 0; i < 3; i++) {
+            const auto m = field(type, names[i]);
+            if (!m || !number_at(at, *m, out[i])) return false;
+        }
+        return true;
+    }
+
+    // find: look for it again when the last answer is a second old.
+    uintptr_t controller(bool find = false)
+    {
+        const auto now = GetTickCount64();
+        if (!find || (m_controller && alive(m_controller) && now - m_controller_found < 1000)) return m_controller && alive(m_controller) ? m_controller : 0;
+        m_controller = 0;
+        m_controller_found = now;
+        for (const auto& root : player_roots()) {
+            if (!root.viewport) continue;
+            auto [parent, edge] = resolve_ref({ { "class", root.name }, { "property", "GameInstance.LocalPlayers[0].PlayerController" } });
+            if (!parent || !edge || edge->type != "ObjectProperty") continue;
+            if (const uintptr_t pc = ptr_at(parent + edge->offset); registered_object(pc)) return m_controller = pc;
+        }
+        return 0;
+    }
+
+    static double window_aspect()
+    {
+        struct Best { long long area = 0; double aspect = 16.0 / 9; } best;
+        EnumWindows([](HWND h, LPARAM p) -> BOOL {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(h, &pid);
+            RECT r{};
+            if (pid != GetCurrentProcessId() || !IsWindowVisible(h) || !GetClientRect(h, &r) || r.bottom <= 0) return TRUE;
+            auto* b = reinterpret_cast<Best*>(p);
+            if (const long long area = (long long)r.right * r.bottom; area > b->area) *b = { area, (double)r.right / r.bottom };
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&best));
+        return best.aspect;
+    }
+
+    bool read_camera(world::Camera& c)
+    {
+        const uintptr_t pc = controller(), manager = pc ? object_member(pc, "PlayerCameraManager") : 0;
+        if (!manager) return false;
+        auto cache = field(class_of(manager), "CameraCachePrivate");
+        if (!cache) cache = field(class_of(manager), "CameraCache");
+        if (!cache || cache->type != "StructProperty") return false;
+        const auto pov = field(ptr_at(cache->addr + m_l.obj_class), "POV");
+        if (!pov || pov->type != "StructProperty") return false;
+        const uintptr_t at = manager + cache->offset + pov->offset, view = ptr_at(pov->addr + m_l.obj_class);
+        const auto location = field(view, "Location"), rotation = field(view, "Rotation"), fov = field(view, "FOV");
+        double r[3], wide = 0;
+        if (!location || !rotation || !fov || !read_struct(at + location->offset, *location, { "X", "Y", "Z" }, c.pos) ||
+            !read_struct(at + rotation->offset, *rotation, { "Pitch", "Yaw", "Roll" }, r) || !number_at(at, *fov, wide))
+            return false;
+        constexpr double rad = 3.14159265358979323846 / 180;
+        const double sp = std::sin(r[0] * rad), cp = std::cos(r[0] * rad), sy = std::sin(r[1] * rad), cy = std::cos(r[1] * rad),
+                     sr = std::sin(r[2] * rad), cr = std::cos(r[2] * rad);
+        const double forward[3]{ cp * cy, cp * sy, sp };
+        const double right[3]{ sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp };
+        const double up[3]{ -(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp };
+        for (int i = 0; i < 3; i++) c.forward[i] = forward[i], c.right[i] = right[i], c.up[i] = up[i];
+        const double aspect = window_aspect();
+        c.fov_y = 2 * std::atan(std::tan(wide * rad / 2) / aspect) / rad;
+        double ortho = 0, width = 0;
+        if (const auto mode = field(view, "ProjectionMode"); mode && val_at<uint8_t>(at + mode->offset, 0) == 1) ortho = 1;
+        if (const auto w = field(view, "OrthoWidth"); w && ortho && number_at(at, *w, width)) c.ortho = true, c.ortho_height = width / aspect;
+        return c.ok = true;
+    }
+
+    // Where an actor is: its root component. shortcut: one level of attachment, enough for riders and held things.
+    bool actor_pos(uintptr_t actor, double out[3])
+    {
+        uintptr_t part = object_member(actor, "RootComponent");
+        if (!part || !read_three(part, "RelativeLocation", { "X", "Y", "Z" }, out)) return false;
+        double base[3];
+        if (const uintptr_t parent = object_member(part, "AttachParent"); parent && read_three(parent, "RelativeLocation", { "X", "Y", "Z" }, base))
+            for (int i = 0; i < 3; i++) out[i] += base[i];
+        return true;
+    }
+
+    void list_things(const json& groups)
+    {
+        m_things.clear();
+        if (!groups.is_array()) return;
+        std::unordered_map<uintptr_t, int> group_of;
+        const uintptr_t pc = controller(), pawn = pc ? object_member(pc, "Pawn") : 0;
+        for (uintptr_t o : all_objects()) {
+            if (m_things.size() >= 1000) break;
+            const uintptr_t cls = class_of(o);
+            auto [it, fresh] = group_of.try_emplace(cls, -1);
+            if (fresh)
+                for (size_t g = 0; g < groups.size() && g < 8 && it->second < 0; g++)
+                    if (const auto& r = groups[g].value("ref", json::object()); engine_class(cls, r.value("class", ""))) it->second = (int)g;
+            if (it->second < 0 || o == pawn || is_template(o) || name_of(o).starts_with("Default__")) continue;
+            const json& g = groups[it->second];
+            WorldThing t;
+            t.object = o;
+            t.group = it->second;
+            t.name = name_of(cls);
+            if (t.name.ends_with("_C")) t.name.resize(t.name.size() - 2);
+            t.range = g.contains("range") && g["range"].is_number() ? g["range"].get<double>() : 0;
+            t.was = ident(o);
+            t.health = health_of(o, g.value("health", json()));
+            t.health_max = health_of(o, g.value("health_max", json()));
+            double half = 0;
+            if (const uintptr_t root = object_member(o, "RootComponent"))
+                if (const auto h = field(class_of(root), "CapsuleHalfHeight"); h && number_at(root, *h, half)) t.height = half * 2;
+            m_things.push_back(std::move(t));
+        }
+    }
+
+    // A health ref names a member of the actor or of one of its components. Found once per list.
+    Health health_of(uintptr_t object, const json& ref)
+    {
+        if (!ref.is_object()) return {};
+        const std::string cls = ref.value("class", ""), member = ref.value("property", "");
+        uintptr_t owner = engine_class(class_of(object), cls) ? object : 0;
+        if (!owner)
+            for (auto& p : props_of(class_of(object)))
+                if (p.type == "ObjectProperty")
+                    if (const uintptr_t v = ptr_at(object + p.offset); v && alive(v) && engine_class(class_of(v), cls)) { owner = v; break; }
+        const auto p = owner ? field(class_of(owner), member) : std::nullopt;
+        return p ? Health{ owner, ident(owner), p } : Health{};
+    }
+
+    bool read_health(const Health& h, double& out)
+    {
+        return h.prop && same(h.owner, h.was) && number_at(h.owner, *h.prop, out);
+    }
+
+    // A member path such as "Data.DisplayName" on one array element, following objects and structs.
+    bool element_member(uintptr_t at, Prop p, const std::string& path, uintptr_t& out_at, Prop& out)
+    {
+        for (size_t start = 0; !path.empty() && start <= path.size();) {
+            const auto end = path.find('.', start);
+            const auto name = path.substr(start, end == std::string::npos ? end : end - start);
+            uintptr_t type = 0;
+            if (p.type == "ObjectProperty") {
+                const uintptr_t o = ptr_at(at);
+                if (!o || !alive(o)) return false;
+                at = o;
+                type = class_of(o);
+            } else if (p.type == "StructProperty") type = ptr_at(p.addr + m_l.obj_class);
+            const auto next = field(type, name);
+            if (!next) return false;
+            at += next->offset;
+            p = *next;
+            p.offset = 0;
+            if (end == std::string::npos) break;
+            start = end + 1;
+        }
+        out_at = at;
+        out = p;
+        return true;
+    }
+
+    void add_row(json& rows, uintptr_t at, const Prop& element, const json& source, int index)
+    {
+        auto simple = [&](uintptr_t where, Prop p) -> json {
+            p.offset = 0;
+            if (p.type == "NameProperty") return fname(where);
+            if (p.type == "StrProperty") return mem::read_wstr(ptr_at(where), 512);
+            if (p.type == "ObjectProperty" || p.type == "ClassProperty") {
+                const uintptr_t o = ptr_at(where);
+                if (!o || !alive(o)) return json();
+                pick(o);
+                return json{ { "object", o } };
+            }
+            const auto t = prim(p.type);
+            return t.empty() || t == "ptr" ? json() : read_typed(where, t);
+        };
+        uintptr_t where = 0;
+        Prop member;
+        if (!element_member(at, element, source.value("value", ""), where, member)) return;
+        json value = simple(where, member);
+        if (value.is_null()) value = index;
+        std::string name;
+        if (const auto path = source.value("name", ""); !path.empty() && element_member(at, element, path, where, member)) {
+            // FText has no reflected string, so only names and strings give a label.
+            if (const json n = simple(where, member); n.is_string()) name = n.get<std::string>();
+        }
+        if (name.empty() && element.type == "ObjectProperty")
+            if (const uintptr_t o = ptr_at(at); o && alive(o)) name = name_of(o);
+        if (name.empty() && value.is_string()) name = value.get<std::string>();
+        rows.push_back({ { "name", name }, { "value", value } });
+    }
+
+public:
 private:
     std::unique_ptr<Index> m_uses;
     mutable std::recursive_mutex m_mutex;
@@ -2090,12 +2613,11 @@ private:
         return payload;
     }
 
+    // The class of this name, or one built on it.
     bool engine_class(uintptr_t cls, const std::string& requested)
     {
-        if (name_of(cls) == requested) return true;
-        if (requested != "GameEngine" && requested != "GameViewportClient") return false;
         Walk visited;
-        for (auto base = super_of(cls); visited.visit(base); base = super_of(base))
+        for (auto base = cls; visited.visit(base); base = super_of(base))
             if (name_of(base) == requested) return true;
         return false;
     }
@@ -2430,7 +2952,8 @@ private:
                 set_param(at, members[i], list[i], texts, depth + 1);
             }
         } else if (t == "ptr") {
-            const uintptr_t o = obj_from_id(text());
+            const uintptr_t o = v.is_object() && v.contains("object") && v["object"].is_number_unsigned()
+                ? picked(v["object"].get<uintptr_t>()) : obj_from_id(text());
             if (!registered_object(o)) fail("an object id such as uobj:0x1234");
             mem::write(at, o);
         } else if (!t.empty()) {
@@ -2659,6 +3182,15 @@ private:
     }
 
     // Static functions live on a class's default object, so a call may fall back to that.
+    // The object a feature ref names; 0 when a picked one is gone.
+    uintptr_t ref_object(const json& ref, bool or_default = false)
+    {
+        const std::string how = ref.value("instance", ""), cls = ref.value("class", "");
+        if (how.rfind("object:", 0) != 0) return find_object(cls, ref.value("object", ""), or_default);
+        const uintptr_t o = picked(std::strtoull(how.c_str() + 7, nullptr, 10));
+        return o && engine_class(class_of(o), cls) ? o : 0;
+    }
+
     uintptr_t find_object(const std::string& cname, const std::string& oname, bool or_default = false)
     {
         std::string key = cname + "|" + oname;
@@ -2667,16 +3199,27 @@ private:
         if (oname.empty())
             for (auto x : local_objects())
                 if (engine_class(class_of(x), cname)) return m_ref_cache[key] = x;
-        uintptr_t close = 0, fallback = 0;
+        uintptr_t close = 0, fallback = 0, derived = 0;
+        std::unordered_map<uintptr_t, int> kinds;  // 2: this class, 1: one built on it
         for (uintptr_t x : all_objects()) {
-            if (!engine_class(class_of(x), cname)) continue;
+            const auto [kind, fresh] = kinds.try_emplace(class_of(x), 0);
+            if (fresh) kind->second = name_of(kind->first) == cname ? 2 : engine_class(kind->first, cname) ? 1 : 0;
+            if (!kind->second) continue;
             std::string n = name_of(x);
-            if (n.starts_with("Default__")) { fallback = x; continue; }
+            if (n.starts_with("Default__")) {
+                if (kind->second == 2 || !fallback) fallback = x;
+                continue;
+            }
             if (is_template(x)) continue;
-            if (oname.empty() || n == oname) return m_ref_cache[key] = x;
+            if (oname.empty() || n == oname) {
+                if (kind->second == 2) return m_ref_cache[key] = x;
+                if (!derived) derived = x;
+                continue;
+            }
             // Features saved by 0.4.0 and older have names without the number at the end.
             if (!close && unnumbered(n) == oname) close = x;
         }
+        if (derived) close = derived;
         if (close) m_ref_cache[key] = close;
         return close ? close : or_default ? fallback : 0;
     }
@@ -2685,7 +3228,7 @@ private:
     {
         retry_properties();
         std::string pname = ref.value("property", "");
-        uintptr_t o = find_object(ref.value("class", ""), ref.value("object", ""));
+        uintptr_t o = ref_object(ref);
         if (!o) return { 0, std::nullopt };
         // Keep the UObject as the lifetime anchor, including for fields inside structs.
         size_t start = 0;

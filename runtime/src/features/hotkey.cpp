@@ -16,7 +16,7 @@ constexpr Named kNames[] = {
     { "Space", VK_SPACE }, { "Enter", VK_RETURN }, { "Tab", VK_TAB }, { "Esc", VK_ESCAPE }, { "Backspace", VK_BACK },
     { "Insert", VK_INSERT }, { "Delete", VK_DELETE }, { "Home", VK_HOME }, { "End", VK_END }, { "PageUp", VK_PRIOR },
     { "PageDown", VK_NEXT }, { "Up", VK_UP }, { "Down", VK_DOWN }, { "Left", VK_LEFT }, { "Right", VK_RIGHT },
-    { "Mouse4", VK_XBUTTON1 }, { "Mouse5", VK_XBUTTON2 }, { "MouseMiddle", VK_MBUTTON },
+    { "Mouse4", VK_XBUTTON1 }, { "Mouse5", VK_XBUTTON2 }, { "MouseMiddle", VK_MBUTTON }, { "MouseRight", VK_RBUTTON },
     { "Num0", VK_NUMPAD0 }, { "Num1", VK_NUMPAD1 }, { "Num2", VK_NUMPAD2 }, { "Num3", VK_NUMPAD3 }, { "Num4", VK_NUMPAD4 },
     { "Num5", VK_NUMPAD5 }, { "Num6", VK_NUMPAD6 }, { "Num7", VK_NUMPAD7 }, { "Num8", VK_NUMPAD8 }, { "Num9", VK_NUMPAD9 },
 };

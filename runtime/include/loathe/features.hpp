@@ -25,6 +25,7 @@ struct View
     double value = 0, min = 0, max = 100, step = 1;
     std::string hotkey;      // "F5", "Ctrl+Shift+G"
     bool is_action = false;  // call features are buttons, not toggles
+    bool ask = false;        // the menu asks before using it
     json choices = json::array();  // [{name, value}] for a dropdown
     json inputs = json::array();   // [{name, kind, value, choices?}] a call lets the player fill in
 };
@@ -52,5 +53,11 @@ json add(const json& def);                       // returns the stored feature
 json update(const std::string& id, const json& patch);
 bool remove(const std::string& id);
 bool save();
+// The player's own menu choices (favorites, spots, profiles...), saved with their other choices.
+json choices();
+void set_choices(const json& next);
+// Runs a call feature once with value as its input at index (grids).
+bool run_with(const std::string& id, int index, const json& value);
+void set_aim_tick(void (*tick)());  // run by the feature thread after each pass
 
 }

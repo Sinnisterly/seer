@@ -15,6 +15,7 @@
 #include "engines/factories.hpp"
 #include "self/self.hpp"
 #include "self/il2cpp_writers.hpp"
+#include "loathe/world.hpp"
 #include "loathe/image.hpp"
 #include "loathe/memory.hpp"
 #include "loathe/guard.hpp"
@@ -23,6 +24,8 @@
 #include "loathe/scan.hpp"
 #include "loathe/targets.hpp"
 
+#include <tuple>
+#include <bit>
 #include <windows.h>
 #include "core/internal.hpp"
 
@@ -130,6 +133,11 @@ struct Api
     F(void*, runtime_invoke, void*, void*, void**, void**)
     F(void*, object_get_class, void*)
     F(void*, object_unbox, void*)
+    F(void*, object_new, void*)
+    // uint32_t before Unity 2023, a pointer after: passing the whole register back works for both.
+    F(uintptr_t, gchandle_new_weakref, void*, bool)
+    F(void*, gchandle_get_target, uintptr_t)
+    F(void, gchandle_free, uintptr_t)
     F(void*, string_new, const char*)
     F(uint32_t, array_length, void*)
     F(void, gc_wbarrier_set_field, void*, void**, void*)
@@ -181,7 +189,7 @@ public:
         L(field_static_set_value) L(property_get_name) L(property_get_get_method) L(property_get_set_method)
         L(type_get_name) L(type_get_type) L(type_get_object) L(type_is_byref)
         L(method_get_name) L(method_get_param_count) L(method_get_param) L(method_get_param_name) L(method_get_return_type)
-        L(method_get_flags) L(method_is_generic) L(runtime_invoke) L(object_get_class) L(object_unbox) L(string_new)
+        L(method_get_flags) L(method_is_generic) L(runtime_invoke) L(object_get_class) L(object_unbox) L(string_new) L(object_new) L(gchandle_new_weakref) L(gchandle_get_target) L(gchandle_free)
         L(array_length) L(gc_wbarrier_set_field) L(format_exception) L(free)
 #undef L
         m_ok = m_api.domain_get && m_api.thread_attach && m_api.domain_get_assemblies && m_api.assembly_get_image &&
@@ -1126,6 +1134,934 @@ public:
         }, 3000);
     }
 
+    // ---- the world layer ------------------------------------------------------
+
+    bool world_camera(world::Camera& c) override
+    {
+        bool ok = false;
+        world_on_main([&] {
+            void* cam = main_camera();
+            if (!cam) return;
+            void* tr = call_obj(unity_class("Component"), "get_transform", cam);
+            void* t = unity_class("Transform");
+            void* camera = unity_class("Camera");
+            if (!tr || !vec_of(t, "get_position", tr, c.pos) || !vec_of(t, "get_right", tr, c.right) ||
+                !vec_of(t, "get_up", tr, c.up) || !vec_of(t, "get_forward", tr, c.forward)) return;
+            float fov = 60, half = 0;
+            uint8_t ortho = 0;
+            get_value(camera, "get_fieldOfView", cam, &fov, sizeof(fov));
+            get_value(camera, "get_orthographic", cam, &ortho, 1);
+            get_value(camera, "get_orthographicSize", cam, &half, sizeof(half));
+            c.fov_y = fov;
+            c.ortho = ortho != 0;
+            c.ortho_height = c.ortho ? half * 2.0 : 0;
+            ok = c.ok = true;
+        });
+        return ok;
+    }
+
+    json world_things(const json& groups) override
+    {
+        json things = json::array();
+        double read_ms = 0, refresh_ms = 0;
+        const bool ran = world_on_main([&] {
+            const auto started = std::chrono::steady_clock::now();
+            const auto spent = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(); };
+            const auto want = groups.dump();
+            const auto now = GetTickCount64();
+            if (want != m_world_want || now - m_world_listed >= 500) {
+                m_world_want = want;
+                m_world_listed = now;
+                list_things(groups);
+                m_refresh_ms = spent();
+            }
+            double eye[3]{};
+            void* cam = main_camera();
+            void* tr = cam ? call_obj(unity_class("Component"), "get_transform", cam) : nullptr;
+            const bool seen = tr && vec_of(unity_class("Transform"), "get_position", tr, eye);
+            std::vector<std::pair<double, json>> nearest;
+            double measuring = 0;
+            for (auto& t : m_things) {
+                // One broken object drops only itself.
+                try {
+                    const uintptr_t object = kept(t.object), transform = kept(t.transform);
+                    double pos[3];
+                    if (!object || !transform || !vec_of(unity_class("Transform"), "get_position", (void*)transform, pos)) continue;
+                    double d = 0;
+                    if (seen) {
+                        for (int i = 0; i < 3; i++) d += (pos[i] - eye[i]) * (pos[i] - eye[i]);
+                        if (t.range > 0 && d > t.range * t.range) continue;
+                    }
+                    // Only what is shown is measured, at most 2 ms a read.
+                    if (!t.measured && measuring < 2) {
+                        const double before = spent();
+                        measure(t, object, (void*)transform);
+                        measuring += spent() - before;
+                    }
+                    json o{ { "key", t.id }, { "group", t.group }, { "pos", { pos[0], pos[1] + t.lift, pos[2] } }, { "height", t.height }, { "name", t.name } };
+                    double v = 0;
+                    if (read_health(t.health, v)) o["health"] = v;
+                    if (read_health(t.health_max, v)) o["health_max"] = v;
+                    nearest.emplace_back(d, std::move(o));
+                } catch (const std::exception&) {}
+            }
+            if (nearest.size() > 200)
+                std::partial_sort(nearest.begin(), nearest.begin() + 200, nearest.end(), [](auto& a, auto& b) { return a.first < b.first; });
+            for (size_t i = 0; i < nearest.size() && i < 200; i++) things.push_back(std::move(nearest[i].second));
+            read_ms = spent();
+            refresh_ms = m_refresh_ms;
+        });
+        return ran ? json{ { "things", std::move(things) }, { "cost", { { "read", read_ms }, { "refresh", refresh_ms } } } } : json();
+    }
+
+    int world_others() override
+    {
+        int most = -1;
+        world_on_main([&] { most = others_now(); });
+        return most;
+    }
+
+    json class_bases(const json& ref) override
+    {
+        json out = json::array();
+        world_on_main([&] {
+            void* k = find_class(expand(ref));
+            for (void* c = k ? m_api.class_get_parent(k) : nullptr; c && out.size() < 32; c = m_api.class_get_parent(c))
+                if (const std::string name = safe(m_api.class_get_name(c)); name != "Object" || safe(m_api.class_get_namespace(c)) != "System") out.push_back(name);
+        });
+        return out;
+    }
+
+    json world_player() override
+    {
+        json r{ { "map", "" }, { "units_per_meter", 1.0 }, { "up", { 0, 1, 0 } } };
+        const bool ran = world_on_main([&] {
+            r["map"] = scene_name();
+            if (const auto map = r["map"].get<std::string>(); map != m_world_map) {
+                m_world_map = map;
+                forget(m_world_icons);
+            }
+            double pos[3];
+            if (void* tr = player_transform(); tr && vec_of(unity_class("Transform"), "get_position", tr, pos)) r["pos"] = { pos[0], pos[1], pos[2] };
+            r["look"] = { { "needed", true }, { "suggestions", look_suggestions() } };
+        });
+        return ran ? r : json();
+    }
+
+    bool world_move(const double pos[3], std::string& why) override
+    {
+        bool ok = false;
+        world_on_main([&] {
+            const uintptr_t player = player_object();
+            void* tr = player ? transform_of(player) : nullptr;
+            if (!tr) return;
+            float to[3]{ (float)pos[0], (float)pos[1], (float)pos[2] };
+            void* args[1] = { to };
+            // A character controller puts the player back unless it is off during the move.
+            void* cc = component((void*)player, unity_class_in("UnityEngine", "CharacterController"));
+            uint8_t on = 0, off = 0;
+            if (cc) get_value(unity_class("Collider"), "get_enabled", cc, &on, 1);
+            void* set_enabled = cc ? find_method(unity_class("Collider"), "set_enabled", 1) : nullptr;
+            void* a_off[1] = { &off };
+            void* a_on[1] = { &on };
+            if (on && set_enabled) invoke(set_enabled, cc, a_off);
+            void* set = find_method(unity_class("Transform"), "set_position", 1);
+            if (set) invoke(set, tr, args);
+            if (on && set_enabled) invoke(set_enabled, cc, a_on);
+            if (void* body = component((void*)player, unity_class_in("UnityEngine", "Rigidbody")))
+                if (void* m = find_method(unity_class_in("UnityEngine", "Rigidbody"), "set_position", 1)) invoke(m, body, args);
+            ok = set != nullptr;
+        });
+        if (!ok) why = "Seer cannot find the player right now.";
+        return ok;
+    }
+
+    bool world_look(const double point[3], double smooth, const json& look, std::string& why) override
+    {
+        if (!look.is_object() || !look.contains("yaw") || !look.contains("pitch")) {
+            why = "Choose which values turn the camera in this game.";
+            return false;
+        }
+        world::Camera cam;
+        const json yaw = read_ref(look["yaw"]), pitch = read_ref(look["pitch"]);
+        if (!world_camera(cam) || !yaw.is_number() || !pitch.is_number()) {
+            why = "The values that turn the camera cannot be read right now.";
+            return false;
+        }
+        const double x = point[0] - cam.pos[0], y = point[1] - cam.pos[1], z = point[2] - cam.pos[2];
+        constexpr double deg = 180 / 3.14159265358979323846;
+        const auto wrap = [](double a) { return a - 360 * std::floor((a + 180) / 360); };
+        const double turn_yaw = wrap((std::atan2(x, z) - std::atan2(cam.forward[0], cam.forward[2])) * deg);
+        // Unity's way: a positive pitch looks down.
+        const double down = -std::asin(std::clamp(cam.forward[1], -1.0, 1.0)) * deg;
+        double turn_pitch = -std::atan2(y, std::sqrt(x * x + z * z)) * deg - down;
+        // Some scripts count up as positive; the value then has the opposite sign of the view.
+        const double now = wrap(pitch.get<double>());
+        if (std::fabs(down) > 3 && std::fabs(now + down) < std::fabs(now - down)) turn_pitch = -turn_pitch;
+        if (!write_ref(look["yaw"], yaw.get<double>() + turn_yaw / smooth) || !write_ref(look["pitch"], pitch.get<double>() + turn_pitch / smooth)) {
+            why = "The values that turn the camera cannot be changed.";
+            return false;
+        }
+        return true;
+    }
+
+    json rows(const json& args) override
+    {
+        const json source = args.value("source", json::object());
+        const json ref = expand(source.value("ref", json::object()));
+        const std::string kind = source.value("kind", "");
+        json out = json::array();
+        std::string note;
+        const bool ran = world_on_main([&] {
+            void* k = find_class(ref);
+            if (!k) {
+                note = "The class of this list was not found.";
+                return;
+            }
+            if (kind == "enum") {
+                const std::string member = ref.value("field", "");
+                if (!member.empty()) {
+                    auto f = field_named(k, member);
+                    k = f && m_api.class_from_type ? m_api.class_from_type(f->type) : nullptr;
+                }
+                if (k)
+                    for (auto& f : fields_of(k, false))
+                        if (f.flags & FIELD_LITERAL) out.push_back({ { "name", f.name }, { "value", f.name } });
+                if (out.empty()) note = "That is not a list of choices.";
+            } else if (kind == "objects") {
+                const uintptr_t player = source.value("skip_player", false) ? player_object() : 0;
+                for (uintptr_t o : all_of(k)) {
+                    try {
+                        if (player && same_game_object(o, player)) continue;
+                        add_row(out, o, source);
+                    } catch (const std::exception&) {}
+                }
+            } else if (kind == "game") {
+                auto f = field_named(k, ref.value("field", ""));
+                uintptr_t list = 0;
+                if (f && reference_type(f->type)) {
+                    if (f->is_static) {
+                        if (m_api.field_static_get_value) guarded([&] { m_api.field_static_get_value(f->f, &list); });
+                    } else if (const uintptr_t owner = instance_for(ref, k))
+                        list = val_at<uintptr_t>(owner + f->offset);
+                }
+                if (!list) {
+                    note = "The list is not there right now. Some lists fill only after a save is loaded.";
+                    return;
+                }
+                void* lk = m_api.object_get_class((void*)list);
+                void* count = find_method(lk, "get_Count", 0);
+                void* item = count ? find_method(lk, "get_Item", 1) : nullptr;
+                const std::string type = class_label(lk);
+                if (count && item && type.find("Dictionary") == std::string::npos) {
+                    int32_t n = 0;
+                    get_value(lk, "get_Count", (void*)list, &n, sizeof(n));
+                    for (int32_t i = 0; i < n && i < 5000; i++) {
+                        void* a[1] = { &i };
+                        try { add_row(out, (uintptr_t)invoke(item, (void*)list, a), source); } catch (const std::exception&) {}
+                    }
+                } else if (type.ends_with("[]")) {
+                    const size_t n = m_api.array_length ? m_api.array_length((void*)list) : (size_t)val_at<uintptr_t>(list + 3 * P);
+                    for (size_t i = 0; i < n && i < 5000; i++)
+                        try { add_row(out, ptr_at(list + 4 * P + i * P), source); } catch (const std::exception&) {}
+                } else note = "Seer can read arrays and lists here. This is another kind of collection.";
+            }
+        });
+        if (!ran) return nullptr;
+        return { { "rows", std::move(out) }, { "note", note } };
+    }
+
+    json picture(const json& args) override
+    {
+        const json source = args.value("source", json::object());
+        const std::string path = source.value("icon", "");
+        const json value = args.value("value", json());
+        if (path.empty()) return { { "note", "No picture." } };
+        const auto key = source.dump();
+        if (!m_world_icons.count(key + value.dump())) rows({ { "source", source } });
+        json out{ { "note", "This picture cannot be read." } };
+        world_on_main([&] {
+            auto it = m_world_icons.find(key + value.dump());
+            const uintptr_t icon = it == m_world_icons.end() ? 0 : kept(it->second);
+            if (!icon) return;
+            const auto png = png_of((void*)icon);
+            if (!png.empty()) out = { { "png", base64(png) } };
+        });
+        return out;
+    }
+
+private:
+    // A managed object remembered between calls. The collector does not see native memory, so the
+    // address alone may later hold something else: a weak handle says whether it is still the same.
+    struct Kept
+    {
+        uintptr_t address = 0, handle = 0;
+        void* klass = nullptr;
+    };
+    struct Health { Kept owner; std::optional<Field> field; };
+    struct WorldThing
+    {
+        Kept object, transform;
+        uint64_t id = 0;
+        int group = 0;
+        bool measured = false;
+        double height = 0, lift = 0, range = 0;
+        std::string name;
+        Health health, health_max;
+    };
+    std::vector<WorldThing> m_things;
+    std::string m_world_want, m_world_map;
+    uint64_t m_world_listed = 0, m_player_searched = 0, m_looks_searched = 0;
+    double m_refresh_ms = 0;
+    void* m_player_class = nullptr;
+    std::unordered_map<std::string, Kept> m_world_icons;  // source + value -> Sprite or Texture2D
+    std::unordered_map<uintptr_t, Kept> m_picked;         // the objects handed out as {object:key}
+    std::unordered_map<std::string, void*> m_world_classes;
+    json m_looks;
+
+    bool handles() const { return m_api.gchandle_new_weakref && m_api.gchandle_get_target && m_api.gchandle_free; }
+
+    Kept keep(uintptr_t o)
+    {
+        Kept k{ o, 0, o ? m_api.object_get_class((void*)o) : nullptr };
+        if (o && handles()) k.handle = m_api.gchandle_new_weakref((void*)o, false);
+        return k;
+    }
+
+    void release(Kept& k)
+    {
+        if (k.handle && handles()) m_api.gchandle_free(k.handle);
+        k = {};
+    }
+
+    // The address while it is still that live object, else 0.
+    uintptr_t kept(const Kept& k)
+    {
+        if (!k.address) return 0;
+        if (handles()) return k.handle && (uintptr_t)m_api.gchandle_get_target(k.handle) == k.address && alive(k.address) ? k.address : 0;
+        // Without handles only a Unity object can be checked: same class and a native half that is still there.
+        uintptr_t klass = 0, native = 0;
+        void* unity = unity_class("Object");
+        if (!unity || !is_a(k.klass, unity) || !mem::read(k.address, &klass, sizeof(klass)) || klass != (uintptr_t)k.klass) return 0;
+        const auto cached = field_named(unity, "m_CachedPtr");
+        return cached && mem::read(k.address + cached->offset, &native, sizeof(native)) && native ? k.address : 0;
+    }
+
+    void forget(std::unordered_map<std::string, Kept>& map)
+    {
+        for (auto& [key, k] : map) release(k);
+        map.clear();
+    }
+
+    void forget(std::vector<WorldThing>& things)
+    {
+        for (auto& t : things) {
+            release(t.object);
+            release(t.transform);
+            release(t.health.owner);
+            release(t.health_max.owner);
+        }
+        things.clear();
+    }
+
+    // A key Seer handed out for a row, as the object it still is, or 0.
+    uintptr_t picked(uintptr_t key)
+    {
+        const auto it = m_picked.find(key);
+        return it == m_picked.end() ? 0 : kept(it->second);
+    }
+
+    void pick(uintptr_t o)
+    {
+        if (m_picked.size() > 20000) {
+            for (auto& [key, k] : m_picked) release(k);
+            m_picked.clear();
+        }
+        auto& k = m_picked[o];
+        release(k);
+        k = keep(o);
+    }
+
+    template <class F> bool world_on_main(F&& f)
+    {
+        try {
+            Operation lock(*this);
+            bool attached = false;
+            auto job = [&] {
+                if (!attach()) return;
+                load_images();
+                attached = true;
+                f();
+            };
+            if (main_thread::here()) job();
+            else if (!main_thread::run(job, 500)) return false;
+            return attached;
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+
+    void* unity_class_in(const char* ns, const char* name)
+    {
+        return image_class("UnityEngine", ns, name);
+    }
+
+    // A class from the images whose name starts with prefix, looked up once.
+    void* image_class(const std::string& prefix, const char* ns, const char* name)
+    {
+        const auto key = prefix + "|" + ns + "." + name;
+        if (auto it = m_world_classes.find(key); it != m_world_classes.end()) return it->second;
+        void* hit = nullptr;
+        for (void* img : m_images)
+            if (safe(m_api.image_get_name(img)).rfind(prefix, 0) == 0 && (hit = class_named(img, ns, name))) break;
+        return m_world_classes[key] = hit;
+    }
+
+    // A value type returned by a method, copied out of its box.
+    bool get_value(void* k, const char* name, void* obj, void* out, size_t size)
+    {
+        void* boxed = k ? call_obj(k, name, obj) : nullptr;
+        return boxed && mem::read((uintptr_t)m_api.object_unbox(boxed), out, size);
+    }
+
+    bool vec_of(void* k, const char* name, void* obj, double out[3])
+    {
+        float v[3];
+        if (!obj || !get_value(k, name, obj, v, sizeof(v))) return false;
+        for (int i = 0; i < 3; i++) out[i] = v[i];
+        return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+    }
+
+    void* type_object(void* k) { return k && m_api.type_get_object && m_api.class_get_type ? m_api.type_get_object(m_api.class_get_type(k)) : nullptr; }
+
+    void* game_object_of(void* o)
+    {
+        void* go = unity_class("GameObject");
+        if (is_a(m_api.object_get_class(o), go)) return o;
+        void* component_class = unity_class("Component");
+        return is_a(m_api.object_get_class(o), component_class) ? call_obj(component_class, "get_gameObject", o) : nullptr;
+    }
+
+    void* component(void* o, void* type, const char* method = "GetComponent")
+    {
+        void* go = o ? game_object_of(o) : nullptr;
+        void* t = type_object(type);
+        void* m = go && t ? find_method(unity_class("GameObject"), method, 1, json::array({ "Type" })) : nullptr;
+        if (!m) return nullptr;
+        void* a[1] = { t };
+        void* c = invoke(m, go, a);
+        return c && alive((uintptr_t)c) ? c : nullptr;
+    }
+
+    void* transform_of(uintptr_t o)
+    {
+        void* go = game_object_of((void*)o);
+        return go ? call_obj(unity_class("GameObject"), "get_transform", go) : nullptr;
+    }
+
+    bool same_game_object(uintptr_t a, uintptr_t b)
+    {
+        void* x = game_object_of((void*)a);
+        return x && x == game_object_of((void*)b);
+    }
+
+    Kept m_camera;
+    uint64_t m_camera_chosen = 0;
+    std::string m_camera_choice;
+
+    bool usable_camera(void* cam)
+    {
+        uint8_t on = 1;
+        if (!cam || !alive((uintptr_t)cam)) return false;
+        get_value(unity_class("Behaviour"), "get_isActiveAndEnabled", cam, &on, 1);
+        return on != 0;
+    }
+
+    // Camera.main is not enough: a game can tag a camera that only draws a cutscene layer.
+    void* main_camera()
+    {
+        void* camera = unity_class("Camera");
+        if (!camera) return nullptr;
+        if (GetTickCount64() - m_camera_chosen < 500)
+            if (const uintptr_t c = kept(m_camera); c && usable_camera((void*)c)) return (void*)c;
+        void* tagged = call_obj(camera, "get_main", nullptr);
+        std::vector<uintptr_t> all;
+        if (void* array = call_obj(camera, "get_allCameras", nullptr)) {
+            const size_t n = m_api.array_length ? m_api.array_length(array) : (size_t)val_at<uintptr_t>((uintptr_t)array + 3 * P);
+            for (size_t i = 0; i < n && i < 64; i++)
+                if (const uintptr_t c = ptr_at((uintptr_t)array + 4 * P + i * P)) all.push_back(c);
+        }
+        void* best = nullptr;
+        std::tuple<int, bool, bool, float> rank;
+        std::string seen;
+        for (uintptr_t c : all) {
+            void* cam = (void*)c;
+            if (!alive(c)) continue;
+            int32_t mask = -1;
+            float depth = 0, rect[4]{ 0, 0, 1, 1 };
+            uint8_t ortho = 0;
+            get_value(camera, "get_cullingMask", cam, &mask, sizeof(mask));
+            get_value(camera, "get_depth", cam, &depth, sizeof(depth));
+            get_value(camera, "get_orthographic", cam, &ortho, 1);
+            get_value(camera, "get_rect", cam, rect, sizeof(rect));
+            void* texture = call_obj(camera, "get_targetTexture", cam);
+            const bool offscreen = texture && alive((uintptr_t)texture);
+            seen += std::format(" [{} mask=0x{:08X} depth={} targetTexture={}]", obj_name(cam), (uint32_t)mask, depth, offscreen ? "yes" : "no");
+            if (offscreen || mask == 0 || !(rect[2] > 0 && rect[3] > 0) || !usable_camera(cam)) continue;
+            // Most layers, then perspective, then Camera.main, then depth.
+            const std::tuple<int, bool, bool, float> mine{ std::popcount((uint32_t)mask), !ortho, cam == tagged, depth };
+            if (!best || mine > rank) best = cam, rank = mine;
+        }
+        if (!best && tagged && alive((uintptr_t)tagged)) best = tagged;
+        release(m_camera);
+        m_camera = keep((uintptr_t)best);
+        m_camera_chosen = GetTickCount64();
+        const std::string choice = best ? "picked " + obj_name(best) + " from" + seen : "no camera";
+        if (choice != m_camera_choice) {
+            m_camera_choice = choice;
+            log::info("World", "Camera: {}", choice);
+        }
+        return best;
+    }
+
+    // The game's own images, not the engine's or the runtime's.
+    std::vector<void*> game_images()
+    {
+        std::vector<void*> out;
+        for (void* img : m_images)
+            if (safe(m_api.image_get_name(img)).rfind("Assembly-", 0) == 0) out.push_back(img);
+        return out;
+    }
+
+    // A class named like a player, resolved the way features find "the" live object; then Unity's Player tag.
+    uintptr_t player_object()
+    {
+        if (!m_player_class && GetTickCount64() - m_player_searched > 60000) {
+            m_player_searched = GetTickCount64();
+            for (const char* name : { "Player", "PlayerController", "PlayerCharacter", "PlayerMovement", "FirstPersonController", "ThirdPersonController", "PlayerMove" }) {
+                for (void* img : game_images()) {
+                    for (void* k : classes_of(img))
+                        if (safe(m_api.class_get_name(k)) == name && is_a(k, unity_class("Object"))) { m_player_class = k; break; }
+                    if (m_player_class) break;
+                }
+                if (m_player_class) break;
+            }
+        }
+        if (m_player_class)
+            if (const uintptr_t o = find_instance(m_player_class, true); o && alive(o)) return o;
+        void* go = unity_class("GameObject");
+        void* find = go && m_api.string_new ? find_method(go, "FindWithTag", 1) : nullptr;
+        if (!find) return 0;
+        try {
+            void* a[1] = { m_api.string_new("Player") };
+            void* o = invoke(find, nullptr, a);
+            return o && alive((uintptr_t)o) ? (uintptr_t)o : 0;
+        } catch (const std::exception&) {
+            return 0;
+        }
+    }
+
+    void* player_transform()
+    {
+        const uintptr_t o = player_object();
+        return o ? transform_of(o) : nullptr;
+    }
+
+    std::string scene_name()
+    {
+        void* manager = unity_class_in("UnityEngine.SceneManagement", "SceneManager");
+        void* scene = unity_class_in("UnityEngine.SceneManagement", "Scene");
+        void* boxed = manager ? call_obj(manager, "GetActiveScene", nullptr) : nullptr;
+        void* name = boxed && scene ? find_method(scene, "get_name", 0) : nullptr;
+        if (!name) return "";
+        const json s = managed_string((uintptr_t)invoke(name, m_api.object_unbox(boxed), nullptr));
+        return s.is_string() ? s.get<std::string>() : "";
+    }
+
+    // What is wanted, listed. Names and heights come later, for what is shown.
+    void list_things(const json& groups)
+    {
+        std::unordered_map<uintptr_t, WorldThing*> before;
+        std::vector<WorldThing> next;
+        for (auto& t : m_things)
+            if (kept(t.object)) before[t.object.address] = &t;
+        if (groups.is_array())
+            for (size_t g = 0; g < groups.size() && g < 8; g++) {
+                const json& group = groups[g];
+                void* k = find_class(expand(group.value("ref", json::object())));
+                if (!k || !is_a(k, unity_class("Object"))) continue;
+                void* health_class = health_type(group, "health");
+                void* max_class = health_type(group, "health_max");
+                for (uintptr_t o : instances(k, 500)) {
+                    try {
+                        if (next.size() >= 1000 || !alive(o)) continue;
+                        void* tr = transform_of(o);
+                        if (!tr) continue;
+                        WorldThing t;
+                        t.object = keep(o);
+                        t.transform = keep((uintptr_t)tr);
+                        t.id = o;
+                        t.group = (int)g;
+                        t.range = group.contains("range") && group["range"].is_number() ? group["range"].get<double>() : 0;
+                        t.health = health_of(o, group, "health", health_class);
+                        t.health_max = health_of(o, group, "health_max", max_class);
+                        if (auto old = before.find(o); old != before.end() && old->second->group == t.group && old->second->measured) {
+                            t.measured = true;
+                            t.name = old->second->name;
+                            t.height = old->second->height;
+                            t.lift = old->second->lift;
+                        }
+                        next.push_back(std::move(t));
+                    } catch (const std::exception&) {}
+                }
+            }
+        forget(m_things);
+        m_things = std::move(next);
+    }
+
+    void measure(WorldThing& t, uintptr_t o, void* tr)
+    {
+        t.measured = true;
+        t.name = obj_name((void*)o);
+        void* kind = unity_class_in("UnityEngine", "Collider");
+        void* box = component((void*)o, kind);
+        if (!box) box = component((void*)o, kind = unity_class_in("UnityEngine", "Renderer"), "GetComponentInChildren");
+        float bounds[6];  // centre, then half sizes
+        double pos[3];
+        if (box && get_value(kind, "get_bounds", box, bounds, sizeof(bounds)) && vec_of(unity_class("Transform"), "get_position", tr, pos)) {
+            t.height = bounds[4] * 2.0;
+            t.lift = bounds[1] - pos[1];
+        }
+    }
+
+    void* health_type(const json& group, const char* key)
+    {
+        return group.contains(key) && group[key].is_object() ? find_class(expand(group[key])) : nullptr;
+    }
+
+    // A health field, on the object itself or on a component next to it. Found once per list.
+    Health health_of(uintptr_t o, const json& group, const char* key, void* k)
+    {
+        if (!k) return {};
+        auto f = field_named(k, group[key].value("field", ""));
+        if (!f || f->is_static) return {};
+        const uintptr_t owner = is_a(m_api.object_get_class((void*)o), k) ? o : (uintptr_t)component((void*)o, k);
+        if (!owner) return {};
+        return { keep(owner), f };
+    }
+
+    bool read_health(const Health& h, double& out)
+    {
+        const uintptr_t owner = h.field ? kept(h.owner) : 0;
+        if (!owner) return false;
+        const json v = value_of(h.field->type, owner + h.field->offset);
+        if (!v.is_number()) return false;
+        out = v.get<double>();
+        return std::isfinite(out);
+    }
+
+    // ---- other players --------------------------------------------------------
+
+    // A static (obj null) or instance member by property getter or field, as raw bytes; a reference gives its address.
+    bool raw_member(void* k, void* obj, const char* name, void* out, size_t size)
+    {
+        if (!k) return false;
+        if (void* get = find_method(k, std::string("get_") + name, 0)) {
+            void* r = invoke(get, obj, nullptr);
+            void* type = m_api.method_get_return_type(get);
+            if (!r || !type) return false;
+            if (value_type(type)) return mem::read((uintptr_t)m_api.object_unbox(r), out, size);
+            memcpy(out, &r, std::min(size, sizeof(r)));
+            return true;
+        }
+        const auto f = field_named(k, name);
+        if (!f) return false;
+        if (f->is_static) {
+            uint8_t buffer[16]{};
+            if (!m_api.field_static_get_value || size > sizeof(buffer) || !guarded([&] { m_api.field_static_get_value(f->f, buffer); }).ok) return false;
+            memcpy(out, buffer, size);
+            return true;
+        }
+        return obj && mem::read((uintptr_t)obj + f->offset, out, size);
+    }
+
+    bool yes(void* k, void* obj, const char* name)
+    {
+        uint8_t b = 0;
+        return raw_member(k, obj, name, &b, 1) && b;
+    }
+
+    void* ref_member(void* k, void* obj, const char* name)
+    {
+        void* r = nullptr;
+        return raw_member(k, obj, name, &r, sizeof(r)) ? r : nullptr;
+    }
+
+    int count_of(void* collection)
+    {
+        if (!collection) return 0;
+        int32_t n = 0;
+        raw_member(m_api.object_get_class(collection), collection, "Count", &n, sizeof(n));
+        return n;
+    }
+
+    // What the game's networking library says, or -1 when it has none Seer knows.
+    int others_now()
+    {
+        int most = -1;
+        const auto say = [&](auto&& library) {
+            try { most = std::max(most, library()); } catch (const std::exception&) {}
+        };
+        say([&] {
+            void* k = image_class("", "Unity.Netcode", "NetworkManager");
+            if (!k) return -1;
+            void* m = ref_member(k, nullptr, "Singleton");
+            if (!m || !alive((uintptr_t)m) || !yes(k, m, "IsListening")) return 0;
+            const bool client = yes(k, m, "IsClient");
+            if (!yes(k, m, "IsServer")) return client ? 1 : 0;
+            return std::max(0, count_of(ref_member(k, m, "ConnectedClientsIds")) - (client ? 1 : 0));
+        });
+        say([&] {
+            void* c = image_class("", "Mirror", "NetworkClient");
+            if (!c) return -1;
+            void* server = image_class("", "Mirror", "NetworkServer");
+            const bool client = yes(c, nullptr, "active");
+            if (server && yes(server, nullptr, "active")) return std::max(0, count_of(ref_member(server, nullptr, "connections")) - (client ? 1 : 0));
+            return client ? 1 : 0;
+        });
+        say([&] {
+            void* k = image_class("", "Photon.Pun", "PhotonNetwork");
+            if (!k) return -1;
+            if (!yes(k, nullptr, "InRoom")) return 0;
+            void* room = ref_member(k, nullptr, "CurrentRoom");
+            uint8_t n = 0;
+            if (room) raw_member(m_api.object_get_class(room), room, "PlayerCount", &n, 1);
+            return std::max(0, (int)n - 1);
+        });
+        say([&] {
+            void* k = image_class("", "FishNet", "InstanceFinder");
+            if (!k) return -1;
+            const bool client = yes(k, nullptr, "IsClient") || yes(k, nullptr, "IsClientStarted");
+            const bool server = yes(k, nullptr, "IsServer") || yes(k, nullptr, "IsServerStarted");
+            void* manager = ref_member(k, nullptr, server ? "ServerManager" : "ClientManager");
+            const int n = manager ? count_of(ref_member(m_api.object_get_class(manager), manager, "Clients")) : 0;
+            if (server) return std::max(0, n - (client ? 1 : 0));
+            return client ? std::max(1, n - 1) : 0;
+        });
+        say([&] {
+            void* server = image_class("", "UnityEngine.Networking", "NetworkServer");
+            void* c = image_class("", "UnityEngine.Networking", "NetworkClient");
+            if (!server) return -1;
+            const bool client = c && yes(c, nullptr, "active");
+            if (yes(server, nullptr, "active")) return std::max(0, count_of(ref_member(server, nullptr, "connections")) - (client ? 1 : 0));
+            return client ? 1 : 0;
+        });
+        return most;
+    }
+
+    std::vector<uintptr_t> all_of(void* k)
+    {
+        // Item definitions (ScriptableObject) are loaded but in no scene.
+        void* scriptable = unity_class("ScriptableObject");
+        void* resources = unity_class("Resources");
+        void* find = scriptable && resources && is_a(k, scriptable) ? find_method(resources, "FindObjectsOfTypeAll", 1, json::array({ "Type" })) : nullptr;
+        if (!find) return instances(k, 5000);
+        void* a[1] = { type_object(k) };
+        void* arr = a[0] ? invoke(find, nullptr, a) : nullptr;
+        std::vector<uintptr_t> out;
+        if (!arr) return out;
+        const size_t n = m_api.array_length ? m_api.array_length(arr) : (size_t)val_at<uintptr_t>((uintptr_t)arr + 3 * P);
+        for (size_t i = 0; i < n && i < 5000; i++)
+            if (const uintptr_t o = ptr_at((uintptr_t)arr + 4 * P + i * P)) out.push_back(o);
+        return out;
+    }
+
+    // A member path such as "data.displayName": fields first, then properties.
+    json member_path(uintptr_t o, const std::string& path, uintptr_t* object = nullptr)
+    {
+        json out;
+        for (size_t start = 0; o;) {
+            const auto end = path.find('.', start);
+            const auto name = path.substr(start, end == std::string::npos ? end : end - start);
+            void* k = class_of(o);
+            uintptr_t next = 0;
+            if (auto f = field_named(k, name); f && !f->is_static) {
+                if (reference_type(f->type)) next = val_at<uintptr_t>(o + f->offset);
+                out = value_of(f->type, o + f->offset);
+            } else if (void* get = find_method(k, "get_" + name, 0)) {
+                void* r = invoke(get, (void*)o, nullptr);
+                void* type = m_api.method_get_return_type(get);
+                if (r && type && reference_type(type)) next = (uintptr_t)r;
+                out = returned(get, r);
+            } else return json();
+            if (end == std::string::npos) {
+                if (object) *object = next;
+                if (next && m_api.type_get_type(m_api.class_get_type(class_of(next))) != T_STRING) return { { "object", next } };
+                return out;
+            }
+            o = next;
+            start = end + 1;
+        }
+        return json();
+    }
+
+    void add_row(json& rows, uintptr_t element, const json& source)
+    {
+        if (!element || rows.size() >= 5000) return;
+        const std::string name_path = source.value("name", ""), value_path = source.value("value", ""), icon_path = source.value("icon", "");
+        const bool is_string = safe(m_api.class_get_name(class_of(element))) == "String";
+        json value = !value_path.empty() ? member_path(element, value_path) : is_string ? managed_string(element) : json{ { "object", element } };
+        if (value.is_null()) return;
+        if (value.is_object() && value.contains("object")) pick(value["object"].get<uintptr_t>());
+        std::string name;
+        if (!name_path.empty()) {
+            const json n = member_path(element, name_path);
+            name = n.is_string() ? n.get<std::string>() : n.is_number() ? n.dump() : "";
+        }
+        if (name.empty()) name = is_string && value.is_string() ? value.get<std::string>() : obj_name((void*)element);
+        json row{ { "name", name }, { "value", value } };
+        if (!icon_path.empty()) {
+            uintptr_t icon = 0;
+            member_path(element, icon_path, &icon);
+            if (icon) {
+                if (m_world_icons.size() > 10000) forget(m_world_icons);
+                auto& slot = m_world_icons[source.dump() + value.dump()];
+                release(slot);
+                slot = keep(icon);
+                row["icon"] = true;
+            }
+        }
+        rows.push_back(std::move(row));
+    }
+
+    // Unity textures are usually not readable, so they are drawn to a small render texture and read back.
+    std::vector<uint8_t> png_of(void* picture)
+    {
+        std::vector<uint8_t> out;
+        void* sprite = unity_class_in("UnityEngine", "Sprite");
+        void* texture_class = unity_class_in("UnityEngine", "Texture");
+        void* texture2d = unity_class_in("UnityEngine", "Texture2D");
+        void* render = unity_class_in("UnityEngine", "RenderTexture");
+        void* graphics = unity_class_in("UnityEngine", "Graphics");
+        void* conversion = unity_class_in("UnityEngine", "ImageConversion");
+        if (!texture_class || !texture2d || !render || !graphics || !conversion || !m_api.object_new) return out;
+        void* texture = picture;
+        float rect[4]{};  // x, y, width, height
+        if (sprite && is_a(m_api.object_get_class(picture), sprite)) {
+            texture = call_obj(sprite, "get_texture", picture);
+            get_value(sprite, "get_textureRect", picture, rect, sizeof(rect));
+        }
+        if (!texture) return out;
+        int32_t tw = 0, th = 0;
+        get_value(texture_class, "get_width", texture, &tw, sizeof(tw));
+        get_value(texture_class, "get_height", texture, &th, sizeof(th));
+        if (tw <= 0 || th <= 0) return out;
+        if (!(rect[2] > 0 && rect[3] > 0)) rect[0] = rect[1] = 0, rect[2] = (float)tw, rect[3] = (float)th;
+        const float k = std::min(1.0f, 128 / std::max(rect[2], rect[3]));
+        int32_t w = std::max(1, (int)(rect[2] * k)), h = std::max(1, (int)(rect[3] * k));
+        void* temporary = find_method(render, "GetTemporary", 2);
+        void* release_temporary = find_method(render, "ReleaseTemporary", 1);
+        void* set_active = find_method(render, "set_active", 1);
+        void* blit = find_method(graphics, "Blit", 4, json::array({ "Texture", "RenderTexture", "Vector2", "Vector2" }));
+        void* read = find_method(texture2d, "ReadPixels", 3);
+        void* make = find_method(texture2d, ".ctor", 2);
+        void* encode = find_method(conversion, "EncodeToPNG", 1);
+        void* destroy = find_method(unity_class("Object"), "Destroy", 1);
+        if (!temporary || !release_temporary || !set_active || !blit || !read || !make || !encode) return out;
+        void* before = call_obj(render, "get_active", nullptr);
+        void* size[2] = { &w, &h };
+        void* small = invoke(temporary, nullptr, size);
+        if (!small) return out;
+        void* copy = nullptr;
+        const auto put_back = [&] {
+            // Each step on its own: one that throws must not leave the others undone.
+            const auto step = [&](void* method, void* argument) {
+                if (!method) return;
+                void* a[1] = { argument };
+                try { invoke(method, nullptr, a); } catch (const std::exception&) {}
+            };
+            step(set_active, before);
+            step(release_temporary, small);
+            if (copy) step(destroy, copy);
+        };
+        try {
+            float scale[2]{ rect[2] / tw, rect[3] / th }, offset[2]{ rect[0] / tw, rect[1] / th };
+            void* b[4] = { texture, small, scale, offset };
+            invoke(blit, nullptr, b);
+            void* a[1] = { small };
+            invoke(set_active, nullptr, a);
+            copy = m_api.object_new(texture2d);
+            invoke(make, copy, size);
+            float area[4]{ 0, 0, (float)w, (float)h };
+            int32_t zero = 0;
+            void* r[3] = { area, &zero, &zero };
+            invoke(read, copy, r);
+            void* e[1] = { copy };
+            if (void* bytes = invoke(encode, nullptr, e)) {
+                const size_t n = m_api.array_length ? m_api.array_length(bytes) : (size_t)val_at<uintptr_t>((uintptr_t)bytes + 3 * P);
+                if (n > 0 && n <= 1 << 20) {
+                    out.resize(n);
+                    if (!mem::read((uintptr_t)bytes + 4 * P, out.data(), n)) out.clear();
+                }
+            }
+        } catch (const std::exception&) {
+            out.clear();
+        }
+        put_back();
+        return out;
+    }
+
+    static std::string base64(const std::vector<uint8_t>& in)
+    {
+        static constexpr char t[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string out;
+        for (size_t i = 0; i < in.size(); i += 3) {
+            const uint32_t v = in[i] << 16 | (i + 1 < in.size() ? in[i + 1] << 8 : 0) | (i + 2 < in.size() ? in[i + 2] : 0);
+            out += t[v >> 18 & 63];
+            out += t[v >> 12 & 63];
+            out += i + 1 < in.size() ? t[v >> 6 & 63] : '=';
+            out += i + 2 < in.size() ? t[v & 63] : '=';
+        }
+        return out;
+    }
+
+    // Float fields that look like a camera's turn and tilt, for the maker to pick from.
+    json look_suggestions()
+    {
+        if (m_looks.is_array() && (!m_looks.empty() || GetTickCount64() - m_looks_searched < 60000)) return m_looks;
+        m_looks = json::array();
+        m_looks_searched = GetTickCount64();
+        for (void* img : game_images()) {
+            const std::string assembly = safe(m_api.image_get_name(img));
+            for (void* k : classes_of(img)) {
+                if (m_looks.size() >= 20) break;
+                if (!is_a(k, unity_class("Object"))) continue;
+                std::string yaw, pitch, x, y;
+                for (auto& f : fields_of(k, false)) {
+                    if (f.is_static || f.tenum != 0x0c) continue;  // float
+                    const auto n = util::lower(f.name);
+                    bool other = false;
+                    for (const char* word : { "sens", "speed", "min", "max", "clamp", "limit" }) other = other || n.find(word) != std::string::npos;
+                    if (other) continue;
+                    if (yaw.empty() && n.find("yaw") != std::string::npos) yaw = f.name;
+                    if (pitch.empty() && n.find("pitch") != std::string::npos) pitch = f.name;
+                    if (n.ends_with("rotationx")) x = f.name;
+                    if (n.ends_with("rotationy")) y = f.name;
+                }
+                if (yaw.empty() || pitch.empty()) yaw = x, pitch = y;
+                if (yaw.empty() || pitch.empty()) continue;
+                const std::string name = class_label(k);
+                auto reference = [&](const std::string& field) {
+                    return json{ { "engine", "unity" }, { "assembly", assembly.substr(0, assembly.rfind(".dll")) }, { "ns", safe(m_api.class_get_namespace(k)) },
+                                 { "class", name }, { "field", field }, { "instance", "first" } };
+                };
+                m_looks.push_back({ { "label", name + ": " + yaw + " and " + pitch }, { "yaw", reference(yaw) }, { "pitch", reference(pitch) } });
+            }
+        }
+        return m_looks;
+    }
+
+public:
     bool skip_method(const json& r, bool on) override
     {
         Operation lock(*this);
@@ -2006,7 +2942,8 @@ private:
             return;
         }
         if (v.is_null()) return;
-        if (uintptr_t o = v.is_string() ? obj_from_id(v.get<std::string>()) : 0) {
+        if (uintptr_t o = v.is_object() && v.contains("object") && v["object"].is_number_unsigned() ? picked(v["object"].get<uintptr_t>())
+                      : v.is_string() ? obj_from_id(v.get<std::string>()) : 0) {
             void* k = class_of(o);  // throws when the object is gone
             if (!assignable(t, k)) throw std::runtime_error(friendly(t) + " can not hold a " + class_label(k));
             ref = (void*)o;
@@ -2806,6 +3743,11 @@ private:
         if (ref.contains("address")) return (uintptr_t)jnum(ref, "address", 0);
         const auto selector = ref.value("instance", "first");
         uintptr_t o = 0;
+        if (selector.starts_with("object:")) {
+            // One object picked from a list.
+            o = picked((uintptr_t)std::strtoull(selector.c_str() + 7, nullptr, 10));
+            return o && is_a(class_of(o), k) ? o : 0;
+        }
         if (selector.starts_with("named:")) {
             for (auto x : instances(k, 1024, true)) {
                 if (obj_name((void*)x) != selector.substr(6)) continue;

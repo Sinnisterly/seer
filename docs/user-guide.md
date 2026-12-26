@@ -14,7 +14,7 @@ In game, the top left shows "Ctrl+F8 opens the web dashboard - Ready". It says *
 
 ## Uninstalling
 
-Close the game. In the game's folder, delete the DLL you added, under whatever name you gave it. Then delete the files Seer wrote: `seer.ini`, `seer.log`, `seer.prev.log`, `mod_offsets.json`, any `mod_offsets(date_time).json`, `mod_features.json`, `mod_menu.json`, the `dump` folder, and any `.bak` or `.broken.*` copies of these. An exported menu DLL also writes `seer_player.json`. If you replaced a file that was already there, put your backup back.
+Close the game. In the game's folder, delete the DLL you added, under whatever name you gave it. Then delete the files Seer wrote: `seer.ini`, `seer.log`, `seer.prev.log`, `mod_offsets.json`, any `mod_offsets(date_time).json`, `mod_features.json`, `mod_menu.json`, `seer_menu.json`, the `mod_menu_files` and `dump` folders, and any `.bak` or `.broken.*` copies of these. An exported menu DLL also writes `seer_player.json`. If you replaced a file that was already there, put your backup back.
 
 If the game's folder was not writable, those files are in `%AppData%\Seer\` instead. Seer also keeps one small record per game in `%AppData%\Seer\games\`. Press **Forget this game** on Start here to delete it, or delete the folder. .NET and Godot C# games also leave a copy of the C# bridge in `%TEMP%\Seer\`.
 
@@ -88,6 +88,8 @@ For any game, even with no names to go on.
 
 Lay out an in-game menu from tabs and rows. The preview on the right works for real.
 
+Press **Add** under the list to put a row in. The list holds **Feature** and **All features**, the ready-made pieces, and the layout rows below. A feature that calls a function or sets a value once shows a **Run** button in the menu.
+
 | Row | Does |
 | --- | --- |
 | Feature | One of your features, with its own control |
@@ -96,6 +98,8 @@ Lay out an in-game menu from tabs and rows. The preview on the right works for r
 | Subtab | A page inside a tab. Rows above the first subtab show on every page |
 | Heading, Text, Line | Labels and spacing |
 | Reset | A button that puts every value in the menu back to what it was when you saved the feature. It never turns a feature on or off. Players click it twice |
+
+Each row in the list on the left is one line. Open it to change it or remove it, one row at a time. To move a row, drag it, or press Alt and an arrow key on it.
 
 **Show as** picks the control for a feature. A value starts as a slider, or as a dropdown when it has named choices. You can also pick minus and plus buttons, a number box, or only the checkbox. **Help text** shows in small print under the row.
 
@@ -111,6 +115,70 @@ While a player types in the menu, Seer's hotkeys pause so that letters do not se
 - The browser asks before you close or reload the tab with unsaved menu changes.
 
 ![Menu Builder](screenshots/24-menu-builder.png)
+
+### Ready-made pieces
+
+Press **Add** under the list in Menu Builder. **Ready-made pieces** are bigger parts for a menu. Each one opens a short setup that asks what it needs. In the menu, a piece is one folded row. Click it, or press Enter on it, to open it.
+
+ESP, Radar, Aim assist and saved spots need Seer to know where things are in the game. That works in Unity (Mono and IL2CPP), Unreal 4 and 5, Godot 4.1 or later with GDScript, and Godot C#. It does not work in Unreal 3, older Godot versions, native games or .NET games that are not Unity or Godot. A piece that cannot work says why.
+
+Make at least one feature before you add **Items**.
+
+#### Items
+
+A list of items the player can pick from, such as every potion in the game. Picking one and pressing **Use** runs one of your features with that item.
+
+1. Make a feature that calls a function and asks the player for its value (**Let the player change this**).
+2. Press **Add**, then **Items**, and choose that feature.
+3. Say where the list comes from: **Names I type** (one `Name = value` per line), **A list in the game**, **Every object of one kind** or **The choices of a setting**. Seer shows the first rows it finds. If they look wrong, type the names of the parts to use under **More options**.
+
+Items with pictures show as tiles, others as a list with one item on each line. A list with more than 12 items has its own search box. Pictures come from the game in Unity and Godot. Seer cannot read item pictures in Unreal games, so those show as a plain list. Which lists Seer can read depends on the engine.
+
+#### Teleport
+
+The player presses **Save this spot** to keep the place where they stand, and **Go** to jump back to it. **Go back** returns to where they were before the last jump. The x removes a spot after asking. Spots are saved for each map, on the player's PC, up to 200. A spot from another map does not work.
+
+#### ESP and Radar
+
+ESP draws over things in the world, such as enemies or loot. Press **Add**, then **ESP**, then search for a kind of object and give it a name and a color. You can add up to 8 kinds. Choose what to show: a box, the name, the distance, a health bar, and a line from your screen to it. The health bar needs the name of the value that holds health on that kind of object.
+
+**Radar** shows the same things as an ESP piece on a small round map, so add ESP first.
+
+The list updates about 10 times a second and holds at most 200 objects. Only Seer's own menu draws ESP and radar. In a game where Seer uses the game's own UI, the menu says so instead.
+
+#### Aim assist
+
+Turns your view toward a kind of object near the middle of the screen. Press **Add**, then **Aim assist**, pick the kinds of object, and set:
+
+- the key (the right mouse button by default), and whether you hold it or press it to turn aiming on and off
+- where to aim: head, chest or middle
+- the circle around the middle of the screen it works in, the smoothness and the distance
+
+Some games, mostly in Unity, also need you to say which value turns the view. Try the next one if the view does not move.
+
+Aim assist is for single player games only. It does not aim at a kind of object whose class, or a class it is built on, has "player" in its name. It turns itself off when Seer can tell that other players are connected. Seer cannot see every kind of networking, so do not rely on that. It does not aim while the menu is open.
+
+#### Do it to every one
+
+In **Make a feature**, open **More options** and tick **Every one of these**. The feature then works on every object of that kind, such as every enemy, up to 500. Tick **Leave the player out** to skip your own character. Native and byte patch features cannot do this.
+
+The other boxes under **More options**:
+
+- **Ask first**: the player has to confirm before it runs. On a hotkey, press it twice within 3 seconds.
+- **Repeat every N seconds** (0.1 to 3600), for features that call a function or set a value once. It becomes a switch.
+- **Turn off after N seconds** (1 to 3600).
+
+### What players get in every menu
+
+- **Search.** One box at the top finds features, pieces and items in item lists on every page.
+- **Favorites.** A star appears on the row you point at. Starred features also show on a Favorites page.
+- **Pins.** A pin appears next to the star. Pinned features stay on screen in a small panel when the menu is closed.
+- **Profiles.** The Profiles page saves which features are on and their values under a name, and loads them again. Up to 20.
+- **Notices.** Short messages show when a hotkey switches something or something fails. Switch them off on the Profiles page.
+- **Keyboard.** Arrows move between rows, Enter or Space presses, Left and Right change a slider, and Escape closes the menu.
+
+Favorites, pins, profiles and spots are stored on the player's PC. They are not part of the menu you share. The star, pin, search and notices need Seer's own menu. The simpler menu drawn by the game's own UI does not have all of them.
+
 
 ### Change how it looks
 

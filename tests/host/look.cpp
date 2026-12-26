@@ -2,7 +2,11 @@
 //   seer_look_test <menu.json> <out.png> [width height scale] [hover x y]
 //   seer_look_test --test <menu.json>    checks a few pixels
 // Pictures are read from mod_menu_files next to this program, as the menu reads them.
+#include <functional>
+#include <map>
+#include <memory>
 #include "rows.hpp"
+#include "loathe/engine.hpp"
 #include "loathe/paths.hpp"
 #include "imgui_impl_dx11.h"
 
@@ -20,6 +24,8 @@ extern "C" HRESULT WINAPI loathe_D3DCompile(LPCVOID src, SIZE_T size, LPCSTR nam
 {
     return D3DCompile(src, size, name, defines, inc, entry, target, f1, f2, code, errors);
 }
+
+namespace loathe::engines { void add(std::unique_ptr<Engine>); }
 
 namespace {
 int failures = 0;
@@ -39,8 +45,14 @@ struct Shot
 ID3D11Device* dev = nullptr;
 ID3D11DeviceContext* ctx = nullptr;
 
+// Drawn after the menu each frame, and where each named control ended up.
+std::function<void(loathe::overlay::Rows&)> extra;
+std::map<std::string, ImRect> spots_of;
+std::vector<std::string> todo;  // what the next render clicks, one after another; "type:x" types
+
 Shot render(const json& m, int w, int h, float scale, ImVec2 mouse = ImVec2(-1000, -1000))
 {
+    spots_of.clear();
     Shot shot;
     shot.w = w;
     shot.h = h;
@@ -68,14 +80,34 @@ Shot render(const json& m, int w, int h, float scale, ImVec2 mouse = ImVec2(-100
         loathe::overlay::Rows rows;
         rows.act = [](json) {};
         rows.base_scale = scale;
+        rows.probe = [](const std::string& name) { spots_of[name] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()); };
         // Enough frames for the menu to measure itself and finish fading in.
-        for (int i = 0; i < 40; i++) {
+        const int steps = (int)todo.size() * 9;
+        ImVec2 pointer = mouse;
+        for (int i = 0; i < 45 + steps; i++) {
             if (rows.prepare(m, (float)h)) ImGui_ImplDX11_InvalidateDeviceObjects();
             ImGui_ImplDX11_NewFrame();
             io.DeltaTime = 1.f / 30;
-            io.AddMousePosEvent(mouse.x, mouse.y);
+            const int at = i - 10, step = at >= 0 && at < steps ? at % 9 : -1;
+            pointer = mouse;
+            if (step >= 0) {
+                const std::string& what = todo[at / 9];
+                const bool typed = what.starts_with("type:");
+                if (typed && step == 0) io.AddInputCharactersUTF8(what.c_str() + 5);
+                if (!typed) {
+                    CHECK(spots_of.count(what) || step > 0);
+                    if (spots_of.count(what)) pointer = ImVec2(spots_of[what].Min.x + 12, spots_of[what].GetCenter().y);
+                    if (step == 2) io.AddMouseButtonEvent(0, true);
+                    if (step == 4) io.AddMouseButtonEvent(0, false);
+                }
+                if (spots_of.count(what) && !typed) io.AddMousePosEvent(pointer.x, pointer.y);
+            } else {
+                io.AddMousePosEvent(mouse.x, mouse.y);
+            }
+            if (!todo.empty()) Sleep(5);  // pictures arrive on their own thread
             ImGui::NewFrame();
             rows.window(m, 1000 + i * 33);
+            if (extra) extra(rows);
             ImGui::Render();
         }
         if (const ImGuiWindow* win = ImGui::FindWindowByName("###loathe_menu")) shot.menu = win->Rect();
@@ -83,6 +115,7 @@ Shot render(const json& m, int w, int h, float scale, ImVec2 mouse = ImVec2(-100
         ctx->ClearRenderTargetView(rtv, kClear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     }
+    todo.clear();
     ctx->CopyResource(staging, target);
     D3D11_MAPPED_SUBRESOURCE map{};
     shot.pixels.resize((size_t)w * h);
@@ -209,6 +242,204 @@ void test(json m)
     CHECK(s.menu.Min.x >= 0 && s.menu.Min.y >= 0 && s.menu.Max.x <= 800 && s.menu.Max.y <= 450);
     std::filesystem::remove(folder / L"look_test_red.png");
 }
+
+// How many pixels in the box are about this color (RGBA bytes).
+int inked(const Shot& s, ImRect r, uint32_t color)
+{
+    int n = 0;
+    for (int y = std::max(0, (int)r.Min.y); y < std::min(s.h, (int)r.Max.y + 1); y++)
+        for (int x = std::max(0, (int)r.Min.x); x < std::min(s.w, (int)r.Max.x + 1); x++)
+            n += channel_gap(s.at((float)x, (float)y), color) < 24;
+    return n;
+}
+
+void shot(const Shot& s, const char* name)
+{
+    char folder[MAX_PATH]{};
+    if (GetEnvironmentVariableA("SEER_SHOTS", folder, MAX_PATH)) CHECK(save_png(std::filesystem::path(folder) / name, s.pixels.data(), s.w, s.h));
+}
+
+// The ready-made pieces: a star, a grid, an ESP box and the radar with a made up world.
+// Hands the list its pictures.
+struct PictureEngine : loathe::Engine
+{
+    std::string id() const override { return "look"; }
+    std::string label() const override { return "Look"; }
+    json tree(const json&) override { return {}; }
+    json inspect(const json&) override { return {}; }
+    json set(const json&) override { return {}; }
+    json invoke(const json&) override { return {}; }
+    json classes(const json&) override { return {}; }
+    json class_info(const json&) override { return {}; }
+    json picture(const json& a) override
+    {
+        static const char* const png[] = { "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAZ0lEQVR42u3XwREAEAxEUdWl/wL0QgMMiUR22Mw4/3ciSuEYpoq00UmJhmO0YVfIafwI4RU3IbzjKkRUfBuRCoiOLxF/A27FpwgCCEgH8B6AAPA1hFhIIFYyiKUUYi2H+JjAfM2enQ6PjrTs/68wdwAAAABJRU5ErkJggg==",
+            "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAZ0lEQVR42u3XwREAEAxEUdUpTLHaoAGGRCI7bGac/zsRKXEUk0ttoxMSdcdIw6aQ0/gRwiquQljHRQiv+DYiFOAdXyL+BtyKTxEEEBAO4D0AAeBrCLGQQKxkEEspxFoO8TGB+Zo9Ox201Fs7zS8B+QAAAABJRU5ErkJggg==",
+            "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAZ0lEQVR42u3XwREAEAxEUTWpXU3aoAGGRCI7bGac/zsRKXEUU0tuoxMSdcdIw6aQ0/gRwiquQljHRQiv+DYiFOAdXyL+BtyKTxEEEBAO4D0AAeBrCLGQQKxkEEspxFoO8TGB+Zo9Ox2V0qJ7KDe+4AAAAABJRU5ErkJggg==" };
+        return { { "png", png[a["value"].get<int>() % 3] } };
+    }
+};
+
+void pieces(const json& base)
+{
+    auto row = [](const char* id, const char* text, bool favorite) {
+        return json{ { "type", "feature" }, { "id", id }, { "text", text }, { "enabled", true }, { "available", true }, { "control", "none" },
+                     { "favorite", favorite }, { "pinned", favorite }, { "hotkey", "" }, { "inputs", json::array() } };
+    };
+    auto button = [&](const char* id, const char* text) {
+        json r = row(id, text, false);
+        r["button"] = true;
+        return r;
+    };
+    auto slider = [&](const char* id, const char* text) {
+        json r = row(id, text, false);
+        r.update({ { "control", "slider" }, { "value", 40 }, { "min", 0 }, { "max", 100 }, { "step", 1 } });
+        return r;
+    };
+    json names = json::array({ "Potion", "Elixir of the mountain king and all of his many distant relatives, extra large bottle",
+                               "Bomb", "Ancient Sword of the Northern Watch" });
+    for (int i = 4; i < 5000; i++) names.push_back("Item number " + std::to_string(i));
+    json rows = json::array();
+    for (int i = 0; i < 5000; i++) rows.push_back({ { "name", names[i] }, { "value", i } });
+    const json amount = json::array({ { { "index", 1 }, { "name", "Amount" }, { "kind", "number" }, { "value", 5 } } });
+    const json grid = { { "type", "grid" }, { "key", "0/6" }, { "title", "" }, { "columns", 3 }, { "rows", rows }, { "source", { { "kind", "typed" } } },
+                        { "feature", "give" }, { "inputs", amount } };
+    const json spots = { { "type", "spots" }, { "available", true }, { "back", true }, { "spots", json::array({
+        { { "index", 0 }, { "name", "Boss door" }, { "map", "Cave" } }, { { "index", 1 }, { "name", "Shop" }, { "map", "" } } }) } };
+    const json groups = json::array({ { { "index", 0 }, { "color", "#ff0000" }, { "label", "Enemy" } } });
+    const json radar = { { "type", "radar" }, { "id", "r" }, { "on", true }, { "available", true }, { "corner", "tr" }, { "size", 200 }, { "range", 50 }, { "groups", groups } };
+    const json esp = { { "type", "esp" }, { "id", "e" }, { "on", true }, { "available", true }, { "range", 100 }, { "groups", groups },
+                       { "show", { { "box", true }, { "name", true }, { "distance", true }, { "health", true }, { "line", true } } } };
+    const json aim = { { "type", "aim" }, { "id", "m" }, { "on", false }, { "available", true }, { "range", 100 }, { "key", "Mouse4" }, { "groups", groups } };
+    json m = base;
+    m["accent"] = "#00ff00";
+    m["width"] = 420;
+    m["profiles"] = json::array({ "Boss fight", "Exploring" });
+    json reset = { { "type", "reset" }, { "text", "Reset to defaults" } };
+    m["tabs"] = json::array({ { { "name", "Main" }, { "items", json::array({ row("god", "God mode", true), row("jump", "Jump", false),
+        slider("speed", "Speed"), button("heal", "Heal the whole party"), reset, spots, grid, esp, radar, aim }) } } });
+    m["notices"] = json::array({ { { "text", "God mode on" }, { "kind", "good" } } });
+    const json whole = loathe::overlay::with_own_pages(m);
+    CHECK(whole["tabs"].size() == 3 && whole["tabs"][1]["name"] == "Favorites" && whole["tabs"][2]["name"] == "Profiles");
+    const uint32_t green = 0xFF00FF00, red = 0xFF0000FF;
+
+    // Text on the accent is black or white, whichever reads better.
+    using loathe::overlay::hex;
+    using loathe::overlay::on_color;
+    CHECK(on_color(hex("#00ff00")).x == 0 && on_color(hex("#8b0000")).x == 1 && on_color(hex("#ffffff")).x == 0);
+
+    // Everything folded, nothing but names and one control.
+    Shot s = render(whole, 640, 900, 1);
+    CHECK(spots_of.count("piece:spots") && spots_of.count("piece:grid:0/6") && !spots_of.count("tile:0") && !spots_of.count("spot:save"));
+    CHECK(inked(s, spots_of["god:star"], green) == 0);
+    shot(s, "menu-rest.png");
+    // The star shows, lit, under the mouse.
+    s = render(whole, 640, 900, 1, spots_of["god"].GetCenter());
+    CHECK(inked(s, spots_of["god:star"], green) > 10);
+    shot(s, "menu-hover.png");
+
+    static loathe::world::Frame world_frame;
+    world_frame.camera.ok = true;
+    world_frame.camera.right[0] = world_frame.camera.up[1] = world_frame.camera.forward[2] = 1;
+    world_frame.up[0] = world_frame.up[2] = 0;
+    world_frame.up[1] = 1;
+    world_frame.things = { { 1, 0, { 3, 0, 10 }, 2, 50, 100, "Skeleton" } };
+    extra = [&](loathe::overlay::Rows& r) {
+        r.hud(whole, true, 2000);
+        loathe::overlay::WorldPaint p;
+        p.dl = ImGui::GetBackgroundDrawList();
+        p.font = ImGui::GetFont();
+        p.back = IM_COL32(20, 20, 20, 255);
+        p.line = IM_COL32(150, 160, 170, 255);
+        p.text = IM_COL32(255, 255, 255, 255);
+        p.accent = IM_COL32(0, 255, 0, 255);
+        p.probe = r.probe;
+        const ImVec2 screen = ImGui::GetIO().DisplaySize;
+        loathe::overlay::draw_esp(p, esp, world_frame, screen);
+        loathe::overlay::draw_radar(p, radar, world_frame, screen);
+    };
+    todo = { "piece:spots", "piece:e", "piece:m" };
+    s = render(whole, 1280, 900, 1);
+    CHECK(spots_of.count("spot:save") && spots_of.count("spot:back") && spots_of.count("e:value") && spots_of.count("m:value"));
+    CHECK(inked(s, ImRect(640, 0, 1280, 900), red) > 50);  // the ESP box, its line and the radar dot
+    CHECK(spots_of.count("esp:1") && spots_of.count("radar:1"));
+    // The box's color shows on all four sides, dark on both sides of it.
+    {
+        auto at = [&](int x, int y) { return s.pixels[(size_t)y * s.w + x]; };
+        int top = 0;
+        while (top < 899 && at(874, top) != red) ++top;
+        int left = 640, right = 1279, bottom = 899;
+        const int mid = top + 60;
+        while (left < 1279 && at(left, mid) != red) ++left;
+        while (right > 640 && at(right, mid) != red) --right;
+        while (bottom > top && at(874 - 20, bottom) != red) --bottom;
+        CHECK(right - left > 20 && bottom - top > 80 && at(left, mid) == red && at(right, mid) == red && at(874 - 20, bottom) == red);
+        CHECK(at(left - 1, mid) != red && at(left + 1, mid) != red && at(left - 1, mid) == at(left + 1, mid));
+    }
+    shot(s, "menu-teleport-esp.png");
+    extra = nullptr;
+
+    todo = { "piece:grid:0/6", "tile:3" };
+    s = render(whole, 640, 900, 1);
+    int shown = 0;
+    for (auto& [name, r] : spots_of) shown += name.starts_with("tile:");
+    CHECK(shown > 0 && shown < 40 && spots_of.count("grid:run:0/6") && spots_of.count("grid:search:0/6"));  // only the ones in sight
+    shot(s, "menu-items.png");
+
+    loathe::engines::add(std::make_unique<PictureEngine>());
+    json pictured = whole;
+    pictured["tabs"][0]["items"][6]["source"] = { { "kind", "objects" }, { "engine", "look" } };
+    todo = { "piece:grid:0/6", "tile:1" };
+    s = render(pictured, 640, 900, 1);
+    CHECK(spots_of.count("grid:run:0/6") && spots_of["tile:1"].Min.y == spots_of["tile:0"].Min.y);  // tiles
+    shot(s, "menu-tiles.png");
+
+    todo = { "search", "type:o" };
+    s = render(whole, 640, 900, 1);
+    CHECK(spots_of.count("tile:0") && spots_of.count("god"));
+    shot(s, "menu-search.png");
+
+    json own = whole;
+    own["tabs"] = json::array({ whole["tabs"][2], whole["tabs"][1] });
+    todo = { "piece:profiles" };
+    s = render(own, 640, 600, 1, ImVec2(0, 0));
+    CHECK(spots_of.count("profile:save") && spots_of.count("notifications"));
+    shot(s, "menu-profiles.png");
+
+    // The quick panel and a notice stay with the menu closed.
+    json closed = whole;
+    extra = [&](loathe::overlay::Rows& r) { r.hud(closed, false, 2000); };
+    json nothing = closed;
+    nothing["tabs"] = json::array({ { { "name", "Main" }, { "items", json::array() } } });
+    s = render(nothing, 1280, 720, 1);  // the window itself is beside the point here
+    CHECK(spots_of.count("quick:god") && spots_of.count("notice"));
+    extra = nullptr;
+
+    // Every layout at a small size.
+    for (const char* pages : { "top", "bottom", "left", "right" })
+        for (int columns : { 1, 2 }) {
+            json tiny = whole;
+            tiny["width"] = 640;
+            tiny["look"]["layout"]["pages"] = pages;
+            tiny["look"]["layout"]["columns"] = columns;
+            tiny["look"]["layout"]["details"] = columns == 2 && std::string(pages) == "top";
+            tiny["look"]["layout"]["split"] = columns == 2 && std::string(pages) == "top";
+            s = render(tiny, 800, 450, 1);
+            CHECK(s.menu.Max.x <= 800 && s.menu.Max.y <= 450 && spots_of.count("search"));
+            if (std::string(pages) == "left" && columns == 2) {
+                tiny["width"] = 760;
+                shot(render(tiny, 1000, 760, 1), "menu-small-left-2col.png");
+            }
+        }
+
+    json light = whole;
+    light["look"]["colors"] = { { "text", "#1b1f24" }, { "dim", "#5d6570" }, { "row", "#000000" }, { "field", "#ffffff" }, { "line", "#c3c9d1" } };
+    light["look"]["background"] = { { "kind", "color" }, { "color", "#f3f4f6" } };
+    light["accent"] = "#1668d6";
+    todo = { "piece:spots" };
+    shot(render(light, 640, 900, 1), "menu-light.png");
+
+}
 }
 
 int main(int argc, char** argv)
@@ -227,6 +458,7 @@ int main(int argc, char** argv)
     const json m = json::parse(std::ifstream(argv[checking ? 2 : 1]));
     if (checking) {
         test(m);
+        pieces(m);
         std::printf("%d failures\n", failures);
     } else {
         const int w = argc > 4 ? std::atoi(argv[3]) : 1920, h = argc > 4 ? std::atoi(argv[4]) : 1080;

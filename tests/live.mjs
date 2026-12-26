@@ -3,19 +3,24 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { copyFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 
-export async function play(exe, dll, args = [], { as = "version.dll", env = {} } = {}) {
+// hidden: on its own Windows desktop, for a game that would otherwise take over the screen.
+export async function play(exe, dll, args = [], { as = "version.dll", env = {}, hidden = false, start = 15 } = {}) {
   const dir = dirname(exe), link = join(dir, "seer-test-link.txt");
   for (const f of [link, join(dir, "seer.log"), join(dir, "mod_features.json")]) rmSync(f, { force: true });
   copyFileSync(dll, join(dir, as));
-  const game = spawn(exe, args, { cwd: dir, stdio: "ignore", env: { SEER_GAMES_DIR: join(dir, "seer-games"), ...process.env, ...env } });
+  const [run, runArgs] = hidden
+    ? ["powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", fileURLToPath(new URL("hidden.ps1", import.meta.url)), "-Exe", exe, "-Arguments", args.join(" ")]]
+    : [exe, args];
+  const game = spawn(run, runArgs, { cwd: hidden ? import.meta.dirname : dir, stdio: "ignore", env: { SEER_GAMES_DIR: join(dir, "seer-games"), ...process.env, ...env } });
   let ended = null;
   game.on("exit", (code) => { ended = code; });
   const log = () => (existsSync(join(dir, "seer.log")) ? readFileSync(join(dir, "seer.log"), "utf8") : "");
   try {
     let url = "";
-    for (let i = 0; i < 150 && !url; i++) {
+    for (let i = 0; i < start * 10 && !url; i++) {
       if (ended !== null) throw new Error(`The game ended with ${ended} before Seer was ready\n${log()}`);
       await sleep(100);
       if (existsSync(link)) url = readFileSync(link, "utf8").trim();

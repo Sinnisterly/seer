@@ -316,6 +316,8 @@ Var Var::blank(int type)
 
 Var from_json(const json& v, int type)
 {
+    // A row picked from a list.
+    if (v.is_object() && v.contains("object") && v["object"].is_number_integer()) return Var::instance(v["object"].get<uint64_t>());
     if (!parts((Type)type).empty()) return from_json(v, Var::blank(type));
     const std::string s = v.is_string() ? util::trim(v.get<std::string>()) : v.is_null() ? "" : v.dump();
     auto bad = [&]() -> std::runtime_error { return std::runtime_error("\"" + s + "\" is not a " + (type == Bool ? "true or false value" : "number") + "."); };

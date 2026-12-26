@@ -193,7 +193,7 @@ struct Window
         frame.refresh("desktop");
         HWND front = GetForegroundWindow();
         // Made as soon as there is something to show, and on screen while the game is in front.
-        if (!g || !(frame.hint_shown() || frame.menu_shown()) || !open(g) || IsIconic(g) || (front != g && front != wnd)) {
+        if (!g || !(frame.hint_shown() || frame.menu_shown() || frame.hud_shown()) || !open(g) || IsIconic(g) || (front != g && front != wnd)) {
             hide();
             return false;
         }
@@ -213,9 +213,20 @@ struct Window
         if (rows.prepare(frame.menu, (float)height)) ImGui_ImplDX11_InvalidateDeviceObjects();
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
+        // The window only has the keyboard while a box is typed in, so the menu's keys are read here.
+        if (!typing) {
+            static const std::pair<ImGuiKey, int> kKeys[] = { { ImGuiKey_UpArrow, VK_UP }, { ImGuiKey_DownArrow, VK_DOWN }, { ImGuiKey_LeftArrow, VK_LEFT },
+                { ImGuiKey_RightArrow, VK_RIGHT }, { ImGuiKey_Enter, VK_RETURN }, { ImGuiKey_Space, VK_SPACE }, { ImGuiKey_Escape, VK_ESCAPE } };
+            for (auto& [key, vk] : kKeys) io.AddKeyEvent(key, frame.menu_shown() && front == game && (GetAsyncKeyState(vk) & 0x8000));
+        }
         io.MouseDrawCursor = frame.menu_shown() && io.WantCaptureMouse;
         ImGui::NewFrame();
         draw_hint(frame.hint);
+        try {
+            rows.hud(frame.menu, frame.menu_shown(), GetTickCount64());
+        } catch (const std::exception& e) {
+            log::debug("Menu", "{}", e.what());
+        }
         if (frame.menu_shown()) {
             try {
                 rows.window(frame.menu, GetTickCount64());

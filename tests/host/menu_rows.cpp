@@ -307,6 +307,172 @@ void placing()
 }
 }
 
+void press(ImGuiKey key)
+{
+    auto& io = ImGui::GetIO();
+    io.AddKeyEvent(key, true);
+    frames();
+    io.AddKeyEvent(key, false);
+    frames();
+}
+
+// Wanders with the arrows (always the same way) until the ring is on the named control.
+bool walk_to(const std::string& name)
+{
+    unsigned seed = 1;
+    for (int i = 0; i < 1500; i++) {
+        if (rows->focused_name == name) return true;
+        seed = seed * 1103515245u + 12345u;
+        const ImGuiKey keys[] = { ImGuiKey_UpArrow, ImGuiKey_DownArrow, ImGuiKey_LeftArrow, ImGuiKey_RightArrow };
+        press(keys[seed >> 16 & 3]);
+    }
+    std::printf("  never reached %s, stopped at %s\n", name.c_str(), rows->focused_name.c_str());
+    return false;
+}
+
+void keyboard()
+{
+    press(ImGuiKey_Enter);
+    CHECK(take().empty());  // no ring yet, so Enter does nothing
+    CHECK(walk_to("search"));
+    press(ImGuiKey_Enter);
+    frames();
+    CHECK(ImGui::GetIO().WantTextInput);
+    press(ImGuiKey_DownArrow);
+    CHECK(rows->focused_name == "search");  // the box keeps the keys
+    take();
+    press(ImGuiKey_Escape);
+    CHECK(!ImGui::GetIO().WantTextInput && take().empty());  // leaves the box, the menu stays
+    press(ImGuiKey_Escape);
+    CHECK(sent_only({ { "op", "close" } }));
+
+    CHECK(walk_to("speed:star"));
+    take();  // wandering over sliders changes them
+    press(ImGuiKey_Enter);
+    CHECK(sent_only({ { "op", "favorite" }, { "id", "speed" }, { "on", true } }));
+    press(ImGuiKey_RightArrow);
+    CHECK(rows->focused_name == "speed:pin");
+    CHECK(walk_to("jumps:plus"));
+    take();
+    press(ImGuiKey_Space);
+    auto sent_now = take();
+    CHECK(sent_now.size() == 1 && sent_now[0]["op"] == "value" && sent_now[0]["id"] == "jumps");
+}
+
+// Moves the mouse onto a control and leaves it there.
+void point(const std::string& key)
+{
+    ImGui::GetIO().AddMousePosEvent(at[key].GetCenter().x, at[key].GetCenter().y);
+    frames();
+}
+
+void away()
+{
+    ImGui::GetIO().AddMousePosEvent(-1000, -1000);
+    frames();
+}
+
+// Pieces fold, stars hide, one search finds everything, the item list and Remove.
+void pieces(const json& base)
+{
+    auto feature = [](const char* id, const char* text, bool button) {
+        return json{ { "type", "feature" }, { "id", id }, { "text", text }, { "enabled", false }, { "available", true }, { "button", button },
+                     { "control", "none" }, { "favorite", false }, { "pinned", false }, { "hotkey", "" }, { "inputs", json::array() } };
+    };
+    auto list = [](const char* key, const char* title, int count, const char* word) {
+        json rows = json::array();
+        for (int i = 0; i < count; i++) rows.push_back({ { "name", std::string(word) + " " + std::to_string(i) }, { "value", i } });
+        return json{ { "type", "grid" }, { "key", key }, { "title", title }, { "columns", 3 }, { "feature", "give" }, { "available", true },
+                     { "source", { { "kind", "typed" } } }, { "rows", rows },
+                     { "inputs", json::array({ { { "index", 1 }, { "name", "Amount" }, { "kind", "number" }, { "value", 1 } } }) } };
+    };
+    json m = base;
+    m.erase("credit");
+    m["width"] = 460;
+    m["look"]["layout"].update({ { "pages", "top" }, { "columns", 1 }, { "details", false }, { "split", false }, { "height", 1500 } });
+    m["tabs"] = json::array({
+        { { "name", "Main" }, { "items", json::array({ feature("a", "Fly", false), feature("act", "Heal", true), list("0/2", "", 20, "Potion"),
+              { { "type", "spots" }, { "available", true }, { "back", false }, { "spots", json::array({ { { "index", 0 }, { "name", "Door" }, { "map", "Cave" } } }) } },
+              { { "type", "esp" }, { "id", "e" }, { "on", false }, { "available", true }, { "range", 100 } } }) } },
+        { { "name", "More" }, { "items", json::array({ list("1/0", "Animals", 3, "Zebra") }) } } });
+    menu = loathe::overlay::with_own_pages(m);
+    now += 10000;
+    fresh();
+    ImGui::GetIO().AddMousePosEvent(-1000, -1000);
+    frames();
+
+    // Folded at first; a click and Enter open.
+    CHECK(drawn("piece:grid:0/2") && drawn("piece:spots") && drawn("piece:e") && drawn("world:e"));
+    CHECK(!drawn("tile:0") && !drawn("spot:save") && !drawn("e:value") && !drawn("grid:search:0/2"));
+    click("piece:e");
+    CHECK(drawn("e:value") && take().empty());
+    click("world:e");
+    CHECK(sent_only({ { "op", "enabled" }, { "id", "e" }, { "on", true } }));
+    click("piece:spots");
+    CHECK(drawn("spot:save") && !drawn("spot:back") && drawn("spot:go:0"));
+    click("piece:spots");
+    CHECK(!drawn("spot:save"));
+    CHECK(walk_to("piece:spots"));
+    take();
+    press(ImGuiKey_Enter);
+    CHECK(drawn("spot:save") && take().empty());
+
+    // Remove asks first.
+    click("spot:remove:0");
+    CHECK(take().empty() && drawn("confirm:yes") && !drawn("spot:go:0"));
+    click("confirm:no");
+    CHECK(take().empty() && drawn("spot:go:0"));
+    click("spot:remove:0");
+    click("confirm:yes");
+    CHECK(sent_only({ { "op", "spot.remove" }, { "index", 0 } }));
+
+    // Star and pin: under the mouse or the ring only, and they move nothing.
+    fresh();
+    away();
+    CHECK(!drawn("a:marks") && !drawn("act:marks"));
+    const ImRect name_control = at["a"], star_at = at["a:star"], below = at["act"];
+    point("a");
+    CHECK(drawn("a:marks") && !drawn("act:marks"));
+    CHECK(at["a"].Min.x == name_control.Min.x && at["act"].Min.y == below.Min.y && at["a:star"].Min.x == star_at.Min.x);
+    CHECK(star_at.Max.x <= name_control.Min.x && at["a:pin"].Max.x <= name_control.Min.x);
+    away();
+    CHECK(!drawn("a:marks"));
+    CHECK(walk_to("act"));
+    frames();
+    CHECK(drawn("act:marks") && !drawn("a:marks"));
+    take();
+    press(ImGuiKey_LeftArrow);
+    CHECK(rows->focused_name == "act:pin");
+
+    // Items: a plain list without pictures, its own search above 12 rows, Use on the picked line.
+    fresh();
+    click("piece:grid:0/2");
+    CHECK(drawn("grid:search:0/2") && !drawn("grid:run:0/2") && !drawn("give:input:1"));
+    CHECK(at["tile:1"].Min.y >= at["tile:0"].Max.y && at["tile:0"].GetWidth() > 300);  // no tiles, whatever columns says
+    click("tile:2", .2f);
+    CHECK(drawn("grid:run:0/2") && drawn("give:input:1"));
+    CHECK(at["grid:run:0/2"].GetCenter().y > at["tile:2"].Min.y && at["grid:run:0/2"].GetCenter().y < at["tile:2"].Max.y);
+    take();
+    click("grid:run:0/2");
+    CHECK(sent_only({ { "op", "grid.run" }, { "item", "0/2" }, { "row", 2 }, { "name", "Potion 2" } }));
+
+    // The search at the top finds an item in a folded list on another page, and opens it on the match.
+    fresh();
+    type("search", "zebra 1");
+    CHECK(drawn("piece:grid:1/0") && drawn("tile:1") && !drawn("tile:0") && !drawn("grid:search:1/0") && !drawn("piece:spots"));
+    take();
+    click("tile:1", .2f);
+    click("grid:run:1/0");
+    CHECK(sent_only({ { "op", "grid.run" }, { "item", "1/0" }, { "row", 1 }, { "name", "Zebra 1" } }));
+    fresh();
+    type("search", "teleport");
+    CHECK(drawn("piece:spots") && !drawn("piece:grid:0/2") && !drawn("a"));
+    fresh();
+    click("tab:1");
+    click("piece:grid:1/0");
+    CHECK(drawn("tile:0") && !drawn("grid:search:1/0"));  // 3 rows
+}
+
 int main(int argc, char** argv)
 {
     const json source = json::parse(std::ifstream(argc > 1 ? argv[1] : "menu_rows.json"));
@@ -323,12 +489,19 @@ int main(int argc, char** argv)
         const int before = failures;
         menu = source;
         menu["width"] = l.width;
-        menu["look"]["layout"].update({ { "pages", l.pages }, { "columns", l.columns }, { "details", l.details }, { "split", l.split }, { "height", 0 } });
+        menu["look"]["layout"].update({ { "pages", l.pages }, { "columns", l.columns }, { "details", l.details }, { "split", l.split }, { "height", 1200 } });  // tall enough that nothing scrolls out of reach
         now += 10000;
         fresh();
         controls(l.details);
         if (failures != before) std::printf("  in layout %s, %d columns, details %d, split %d\n", l.pages, l.columns, l.details, l.split);
     }
+
+    menu = source;
+    menu["look"]["layout"]["height"] = 1200;
+    now += 10000;
+    fresh();
+    keyboard();
+    pieces(source);
 
     menu = source;
     menu.erase("look");  // older data draws with the defaults

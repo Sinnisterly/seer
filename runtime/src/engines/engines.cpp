@@ -1,6 +1,7 @@
 #include "engines/factories.hpp"
 #include "core/internal.hpp"
 #include "self/self.hpp"
+#include "loathe/world.hpp"
 #include "loathe/game.hpp"
 #include "loathe/log.hpp"
 #include "loathe/util.hpp"
@@ -79,6 +80,12 @@ void start()
     }
 }
 
+void add(std::unique_ptr<Engine> e)
+{
+    std::lock_guard lock(g_mutex);
+    g_engines.push_back(std::move(e));
+}
+
 Engine* get(const std::string& id)
 {
     std::lock_guard lock(g_mutex);
@@ -105,6 +112,7 @@ std::vector<Engine*> all()
 
 void stop()
 {
+    world::stop();
     std::lock_guard lock(g_mutex);
     g_engines.clear();
 }

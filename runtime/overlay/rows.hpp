@@ -4,11 +4,17 @@
 #pragma once
 #include "loathe/menu.hpp"
 #include "skin.hpp"
+#include "self/pieces.hpp"
+#include "world_draw.hpp"
 
 #include <cstdio>
 #include <functional>
+#include <set>
 
 namespace loathe::overlay {
+
+inline json with_own_pages(json m);
+inline bool has_hud(const json& m);
 
 // What to draw, refreshed from the menu module a few times a second (not every frame).
 struct Frame
@@ -27,7 +33,7 @@ struct Frame
         if (latest != rev) {
             rev = latest;
             mine = menu::renderer() == renderer;  // another renderer may have taken over
-            menu = mine && menu::layout().value("enabled", false) ? menu::resolved() : json();
+            menu = mine && menu::layout().value("enabled", false) ? with_own_pages(menu::resolved()) : json();
             visible = mine && menu::visible();
             hint_at = 0;
         }
@@ -38,6 +44,7 @@ struct Frame
     }
     bool hint_shown() const { return hint.is_object() && hint.value("visible", false); }
     bool menu_shown() const { return visible && menu.is_object(); }
+    bool hud_shown() const { return has_hud(menu); }
 };
 
 inline void draw_hint(const json& h)
@@ -80,6 +87,9 @@ struct Rows
                 if (const std::string icon = t.value("icon", ""); icon.starts_with("file:")) wanted[icon.substr(5)] = std::max(wanted[icon.substr(5)], 64);
             if (!look_.image.empty()) wanted[look_.image] = 1024;
         }
+        // Item pictures the grid asked for while drawing.
+        for (auto& name : icons_)
+            if (wanted.size() < 128) wanted[name] = 64;
         return atlas.build(look_, scale_of(menu ? place_of(m) : json(), screen_h), wanted);
     }
 
@@ -92,19 +102,13 @@ struct Rows
         read_look(m.value("look", json()));
         json place = place_of(m);
         if (grip_) place["scale"] = grip_scale_;
-        s_ = scale_of(place, screen.y);
+        metrics(m, screen);
         const json& tabs = m.at("tabs");
         tab_ = std::clamp(tab_, 0, std::max(0, (int)tabs.size() - 1));
-        accent_ = hex(m.value("accent", ""));
         body_ = atlas.body ? atlas.body : ImGui::GetFont();
         title_ = atlas.title ? atlas.title : body_;
         small_ = atlas.small_font ? atlas.small_font : body_;
-        fs_ = std::round(look_.size * s_);
-        small_size_ = std::round(fs_ * .85f);
-        key_size_ = std::round(fs_ * .75f);
-        title_size_ = std::round(fs_ * 1.35f);
-        rr_ = std::min(look_.corners, 10.f) * .8f * s_;
-
+        keys(m);
         const Plan p = arrange(m, screen);
         const ImVec2 at = origin(place, screen, p.size);
         ImGui::SetNextWindowPos(at);
@@ -126,9 +130,32 @@ struct Rows
             grip(place, at, p.size);
         }
         ImGui::End();
+        ring();
         pop_style();
         ImGui::PopStyleVar(3);
         typing();
+    }
+
+    // Sizes, fonts and the accent for this screen.
+    void metrics(const json& m, ImVec2 screen)
+    {
+        json place = place_of(m);
+        if (grip_) place["scale"] = grip_scale_;
+        s_ = scale_of(place, screen.y);
+        accent_ = hex(m.value("accent", ""));
+        body_ = atlas.body ? atlas.body : ImGui::GetFont();
+        title_ = atlas.title ? atlas.title : body_;
+        small_ = atlas.small_font ? atlas.small_font : body_;
+        fs_ = std::round(look_.size * s_);
+        small_size_ = std::round(fs_ * .85f);
+        key_size_ = std::round(fs_ * .75f);
+        title_size_ = std::round(fs_ * 1.35f);
+        rr_ = std::min(look_.corners, 10.f) * .8f * s_;
+        // Every row and piece is spaced by these, and nothing else.
+        px_ = std::round(12 * s_);
+        py_ = std::round(8 * s_);
+        gap_ = std::round(6 * s_);
+        control_ = std::round(fs_ * 1.45f);
     }
 
     // What a control shows: what the player set, until the runtime's copy catches up.
@@ -171,6 +198,7 @@ private:
     ImFont *body_ = nullptr, *title_ = nullptr, *small_ = nullptr;
     float s_ = 1, fs_ = 17, small_size_ = 14, title_size_ = 23, rr_ = 6, fade_ = 0, off_ = 1;
     float pad_ = 0, key_size_ = 13;  // pad_: inside each part, only when they are separate panels
+    float px_ = 12, py_ = 8, gap_ = 6, control_ = 25;  // row padding, the gap inside a row, a control's height
     float content_h_ = -1, side_h_ = 0, details_h_ = 0;
     int tab_ = 0;
     std::map<std::string, bool> open_;       // sections the player opened or folded
@@ -293,11 +321,7 @@ private:
     // ---- drawing helpers ----
 
     ImU32 col(ImVec4 c, float a = 1) const { return ImGui::ColorConvertFloat4ToU32(ImVec4(c.x, c.y, c.z, c.w * a * fade_ * off_)); }
-    // Black or white, whichever reads on the accent.
-    ImVec4 on_accent() const
-    {
-        return accent_.x * .299f + accent_.y * .587f + accent_.z * .114f > .6f ? ImVec4(.06f, .07f, .09f, 1) : ImVec4(1, 1, 1, 1);
-    }
+    ImVec4 on_accent() const { return on_color(accent_); }
 
     ImVec2 measure(ImFont* f, float size, const std::string& t, float wrap = 0) const
     {
@@ -317,15 +341,15 @@ private:
         write_fit(f, size, ImVec2(at.x + std::max(1.f, std::round(.6f * s_)), at.y), width, color, t);
     }
 
-    // One line, ending in ".." when it does not fit.
+    // One line, ending in "..." when it does not fit.
     void write_fit(ImFont* f, float size, ImVec2 at, float width, ImU32 color, std::string t) const
     {
         if (measure(f, size, t).x > width + .5f) {
-            while (!t.empty() && measure(f, size, t + "..").x > width) {
+            while (!t.empty() && measure(f, size, t + "...").x > width) {
                 while (!t.empty() && (t.back() & 0xC0) == 0x80) t.pop_back();
                 if (!t.empty()) t.pop_back();
             }
-            t += "..";
+            t += "...";
         }
         write(f, size, at, color, t);
     }
@@ -336,11 +360,110 @@ private:
         ImGui::GetWindowDrawList()->AddRect(r.Min, r.Max, color, rounding, 0, std::max(1.f, std::round(width * s_)));
     }
 
-    // An invisible button where something is drawn.
-    bool hit(const char* id, const ImRect& r) const
+    // An invisible button where something is drawn. The keyboard reaches it too.
+    // adjust: Left and Right change its value (side_) instead of moving the focus.
+    bool hit(const char* id, const ImRect& r, bool adjust = false)
     {
+        focused_ = std::strcmp(id, "##move") && std::strcmp(id, "##size") && keys_on(ImGui::GetID(id), r, adjust);
         ImGui::SetCursorScreenPos(r.Min);
-        return ImGui::InvisibleButton(id, ImVec2(std::max(1.f, r.GetWidth()), std::max(1.f, r.GetHeight())));
+        const bool clicked = ImGui::InvisibleButton(id, ImVec2(std::max(1.f, r.GetWidth()), std::max(1.f, r.GetHeight())));
+        return clicked || (focused_ && press_);
+    }
+
+    // ---- the keyboard ----
+
+    struct Key { ImGuiID id; ImRect r, clip; bool adjust, popup; };
+
+    // Lists a control for the arrow keys. True when it has the focus.
+    bool keys_on(ImGuiID id, const ImRect& r, bool adjust)
+    {
+        if (ImGui::GetCurrentContext()->CurrentItemFlags & ImGuiItemFlags_Disabled) return false;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        items_.push_back({ id, r, ImRect(dl->GetClipRectMin(), dl->GetClipRectMax()), adjust,
+            (ImGui::GetCurrentWindow()->Flags & ImGuiWindowFlags_Popup) != 0 });
+        if (!ring_ || id != focus_) return false;
+        if (scroll_ && (r.Min.y < dl->GetClipRectMin().y || r.Max.y > dl->GetClipRectMax().y)) ImGui::SetScrollFromPosY(r.GetCenter().y - ImGui::GetWindowPos().y, .5f);
+        scroll_ = false;
+        return true;
+    }
+
+    // Reads this frame's keys against what the last frame drew.
+    void keys(const json& m)
+    {
+        const ImGuiIO& io = ImGui::GetIO();
+        std::vector<Key> drawn;
+        drawn.swap(items_);
+        press_ = false;
+        side_ = 0;
+        // Coming back after a while (the menu was closed) starts without a ring.
+        if (now_ - keys_at_ > 500 || io.MouseClicked[0]) ring_ = false;
+        keys_at_ = now_;
+        // While a box is being typed in, the keys are its own, and so is the Escape or Enter that leaves it.
+        const bool text = io.WantTextInput, was = text_;
+        text_ = text;
+        if (text || was) return;
+        const bool popup = std::any_of(drawn.begin(), drawn.end(), [](const Key& k) { return k.popup; });
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            if (popup) escape_popup_ = true;
+            else act({ { "op", "close" } });
+            return;
+        }
+        if (ring_) ImGui::SetNextFrameWantCaptureKeyboard(true);  // the game must not move along
+        const bool up = ImGui::IsKeyPressed(ImGuiKey_UpArrow), down = ImGui::IsKeyPressed(ImGuiKey_DownArrow);
+        const bool left = ImGui::IsKeyPressed(ImGuiKey_LeftArrow), right = ImGui::IsKeyPressed(ImGuiKey_RightArrow);
+        if (popup) std::erase_if(drawn, [](const Key& k) { return !k.popup; });
+        auto at = std::find_if(drawn.begin(), drawn.end(), [&](const Key& k) { return k.id == focus_; });
+        if (up || down || left || right) {
+            if (!ring_ || at == drawn.end()) {
+                // The first arrow only shows where the focus is.
+                if (!drawn.empty()) focus_ = at == drawn.end() ? drawn.front().id : at->id, ring_ = scroll_ = true;
+                return;
+            }
+            if ((left || right) && at->adjust) {
+                side_ = right ? 1 : -1;
+                return;
+            }
+            const ImVec2 from = at->r.GetCenter();
+            const Key* best = nullptr;
+            float best_score = FLT_MAX;
+            for (const Key& k : drawn) {
+                if (k.id == focus_) continue;
+                const ImVec2 to = k.r.GetCenter();
+                const float low = std::min(at->r.GetHeight(), k.r.GetHeight()) / 2;
+                const float x_gap = std::max({ 0.f, k.r.Min.x - at->r.Max.x, at->r.Min.x - k.r.Max.x });
+                float score;
+                if (up || down) {
+                    const float dy = down ? to.y - from.y : from.y - to.y;
+                    if (dy <= low) continue;
+                    score = dy + x_gap * 2 + std::fabs(to.x - from.x) * .01f;
+                } else {
+                    const float dx = right ? to.x - from.x : from.x - to.x;
+                    if (dx <= 0 || std::fabs(to.y - from.y) > std::max(at->r.GetHeight(), k.r.GetHeight()) / 2) continue;
+                    score = dx;
+                }
+                if (score < best_score) best = &k, best_score = score;
+            }
+            if (best) focus_ = best->id, scroll_ = true;
+        }
+        press_ = ring_ && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) || ImGui::IsKeyPressed(ImGuiKey_Space, false));
+    }
+
+    // The accent ring around the focused control, over everything, cut off where its panel ends.
+    void ring() const
+    {
+        if (!ring_) return;
+        for (const Key& k : items_) {
+            if (k.id != focus_) continue;
+            ImDrawList* dl = ImGui::GetForegroundDrawList();
+            const float out = std::round(2 * s_) + 1;
+            ImRect clip = k.clip;
+            clip.Expand(out);
+            dl->PushClipRect(clip.Min, clip.Max);
+            dl->AddRect(ImVec2(k.r.Min.x - out, k.r.Min.y - out), ImVec2(k.r.Max.x + out, k.r.Max.y + out), ImGui::ColorConvertFloat4ToU32(accent_),
+                rr_ + out, 0, std::max(2.f, std::round(2 * s_)));
+            dl->PopClipRect();
+            return;
+        }
     }
 
     // Moves toward target a little each frame, for hover and switch motion.
@@ -591,7 +714,22 @@ private:
             ImGui::SetWindowFontScale(fs_ / body_->FontSize);
             const ImVec2 start = ImGui::GetCursorScreenPos();
             float y = start.y;
-            if (tabs.empty()) {
+            const float w0 = ImGui::GetContentRegionAvail().x;
+            if (!tabs.empty()) {
+                const float h = std::round(fs_ * 1.45f);
+                search_box("##search", "Search", search_, ImRect(start.x, y, start.x + w0, y + h));
+                mark("search");
+                y += h + std::round(look_.spacing * s_);
+            }
+            if (!search_.empty()) {
+                const auto hits = found(tabs);
+                if (hits.empty()) {
+                    write(body_, fs_, ImVec2(start.x, y), col(look_.dim), "Nothing matches.");
+                    y += fs_;
+                } else {
+                    run(hits, start.x, y, w0);
+                }
+            } else if (tabs.empty()) {
                 const std::string t = "Nothing here yet. Build the menu in the dashboard.";
                 const float w = ImGui::GetContentRegionAvail().x;
                 write(body_, fs_, ImVec2(start.x, y), col(look_.dim), t, w);
@@ -615,7 +753,12 @@ private:
     {
         auto is_subtab = [](const json& it) { return it.value("type", "") == "subtab"; };
         auto first = std::find_if(items.begin(), items.end(), is_subtab);
-        run(items.begin(), first, x, y, w);
+        auto list = [](json::const_iterator a, json::const_iterator b) {
+            std::vector<const json*> out;
+            for (; a != b; ++a) out.push_back(&*a);
+            return out;
+        };
+        run(list(items.begin(), first), x, y, w);
         if (first == items.end()) return;
 
         const std::string page_id = std::to_string(tab_);
@@ -647,14 +790,14 @@ private:
         }
         y += h + std::round(look_.spacing * s_);
         ImGui::PushID((int)on + 2000);
-        run(subs[on] + 1, on + 1 < subs.size() ? subs[on + 1] : items.end(), x, y, w);
+        run(list(subs[on] + 1, on + 1 < subs.size() ? subs[on + 1] : items.end()), x, y, w);
         ImGui::PopID();
     }
 
     // What one cell of the grid drew, waiting for its neighbour so both get the same height.
     struct Cell { float x, height; std::string id; bool dim, box; };
 
-    void run(json::const_iterator from, json::const_iterator to, float x, float& y, float w)
+    void run(const std::vector<const json*>& list, float x, float& y, float w)
     {
         const float gap = std::round(look_.spacing * s_);
         const int columns = look_.columns == 2 && w >= 300 * s_ ? 2 : 1;
@@ -684,7 +827,8 @@ private:
             cells.clear();
         };
         bool open = true;
-        for (auto it = from; it != to; ++it) {
+        for (size_t n = 0; n < list.size(); n++) {
+            const json* const it = list[n];
             const std::string type = it->value("type", "");
             if (type == "section") {
                 flush();
@@ -692,17 +836,27 @@ private:
                 y += gap;
             } else if (!open) {
                 continue;
+            } else if (type == "grid" || type == "spots" || type == "esp" || type == "radar" || type == "aim" || type == "profiles") {
+                flush();
+                ImGui::PushID((int)n + 3000);
+                split.SetCurrentChannel(dl, 1);
+                const float h = type == "grid" ? grid(*it, x, y, w) : type == "spots" ? spots(*it, x, y, w) : type == "profiles" ? profiles(*it, x, y, w) : world_row(*it, x, y, w);
+                split.SetCurrentChannel(dl, 0);
+                rect(ImRect(x, y, x + w, y + h), col(look_.row, look_.row_opacity), rr_);
+                split.SetCurrentChannel(dl, 1);
+                ImGui::PopID();
+                y += h + gap;
             } else if (type == "header" || type == "separator") {
                 flush();
                 span(*it, type, x, y, w);
                 y += gap;
             } else {
                 const std::string id = it->value("id", "");
-                const bool box = type != "text" && type != "reset";
-                if (box && id.empty()) continue;
+                const bool box = type != "text";
+                if (box && id.empty() && type != "reset") continue;
                 const float cx = x + cells.size() * (cw + gap);
                 float bottom = y;
-                if (box) bottom += row(*it, id, cx, y, cw);
+                if (box && type != "reset") bottom += row(*it, id, cx, y, cw);
                 else span(*it, type, cx, bottom, cw);
                 cells.push_back({ cx, bottom - y, id, !it->value("available", true), box });
                 if ((int)cells.size() == columns) flush();
@@ -723,11 +877,9 @@ private:
         const float hot = ease("h", ImGui::IsItemHovered() ? 1.f : 0.f);
         ImGui::PopID();
         if (hot > 0) rect(r, col(accent_, .08f * hot), rr_);
-        const float cy = std::round((r.Min.y + r.Max.y) / 2), cx = r.Min.x + 7 * s_, a = 4.5f * s_;
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        if (open->second) dl->AddTriangleFilled(ImVec2(cx - a, cy - a * .5f), ImVec2(cx + a, cy - a * .5f), ImVec2(cx, cy + a * .7f), col(accent_));
-        else dl->AddTriangleFilled(ImVec2(cx - a * .5f, cy - a), ImVec2(cx + a * .7f, cy), ImVec2(cx - a * .5f, cy + a), col(accent_));
-        bold(body_, fs_, ImVec2(r.Min.x + 20 * s_, cy - fs_ / 2), w - 24 * s_, col(accent_), it.value("text", ""));
+        const float cy = std::round((r.Min.y + r.Max.y) / 2);
+        arrow(ImVec2(r.Max.x - px_ - 5 * s_, cy), open->second, col(accent_));
+        bold(body_, fs_, ImVec2(r.Min.x + px_, cy - fs_ / 2), w - px_ * 2 - fs_, col(accent_), it.value("text", ""));
         rect(ImRect(r.Min.x, r.Max.y - std::max(1.f, std::round(s_)), r.Max.x, r.Max.y), col(look_.line), 0);
         y = r.Max.y;
         return open->second;
@@ -767,15 +919,17 @@ private:
             rect(ImRect(x, y, x + w, y + line), col(look_.line), 0);
             y += line + 2 * s_;
         } else {
+            // A row like any other: the name, and a button that asks to be clicked twice.
             const bool armed = reset_at_ && now_ - reset_at_ < 3000;
-            const std::string label = armed ? "Click again to reset" : text.empty() ? "Reset" : text;
-            const ImRect r(x, y, x + std::min(w, measure(body_, fs_, label).x + 28 * s_), y + std::round(fs_ * 1.9f));
-            if (button("##reset", r, label, armed)) {
+            const float bw = std::round(fs_ * 4), right = x + w - px_;
+            const ImRect r(right - bw, y + py_, right, y + py_ + control_);
+            write_fit(body_, fs_, ImVec2(x + px_, y + py_ + (control_ - fs_) / 2), r.Min.x - gap_ - x - px_, col(look_.text), text.empty() ? "Reset" : text);
+            if (button("##reset", r, armed ? "Sure?" : "Reset", armed)) {
                 if (armed) act({ { "op", "reset" } });
                 reset_at_ = armed ? 0 : now_;
             }
             mark("reset");
-            y = r.Max.y;
+            y = r.Max.y + py_;
         }
     }
 
@@ -790,24 +944,26 @@ private:
         rect(ImRect(kx, r.Min.y + in, kx + k, r.Min.y + in + k), col(ImLerp(look_.dim, on_accent(), t)), std::min(rr_, k / 2));
     }
 
-    // One row with a box. Left to right: name, hotkey, the value's control, the switch.
+    // One row with a box: the name on the left, then hotkey, the value's control and the switch or
+    // button. Star and pin show under the mouse or the ring, in front of those, and move nothing.
     float row(const json& it, const std::string& id, float x, float y, float w)
     {
-        const float s = s_, px = std::round(12 * s), py = std::round(8 * s), gap = std::round(8 * s);
-        const float control = std::round(fs_ * 1.45f);
+        const float s = s_, px = px_, py = py_, gap = gap_, control = control_;
+        const float mark_w = std::round(fs_ * 1.1f);
         const float left = x + px, right = x + w - px, inner = right - left;
         const bool available = it.value("available", true);
         const bool action = it.value("button", false) || it.value("isAction", false);
         const std::string text = it.value("text", ""), key = it.value("hotkey", ""), kind = it.value("control", "none");
+        const size_t first = items_.size();
 
         ImGui::PushID(id.c_str());
         off_ = available ? 1.f : .55f;
         ImGui::BeginDisabled(!available);
 
-        const float switch_w = action ? 0 : std::round(fs_ * 2.3f), switch_h = std::round(fs_ * 1.3f);
+        const float switch_w = std::round(fs_ * (action ? 4.f : 2.3f)), switch_h = std::round(fs_ * 1.3f);
         const float cap_h = std::round(key_size_ + 6 * s);
         const float key_w = key.empty() ? 0 : key_cap_width(key, cap_h);
-        const float ends = (switch_w > 0 ? switch_w + gap : 0) + (key_w > 0 ? key_w + gap : 0);
+        const float ends = switch_w + gap + (key_w > 0 ? key_w + gap : 0);
         // A narrow row gives the value's control a full line of its own.
         const bool beside = kind != "none" && inner >= fs_ * 23;
         float value_w = 0;
@@ -815,56 +971,107 @@ private:
         else if (beside) value_w = std::round(fs_ * (kind == "dropdown" ? 9.f : 8.f));
         const float name_w = std::max(fs_ * 3, inner - ends - (beside ? value_w + gap : 0));
 
-        const float run_w = std::min(name_w, std::round(measure(body_, fs_, text).x + 28 * s));
-        const float name_h = action ? control : measure(body_, fs_, text, name_w).y;
-        const float line = std::max(control, name_h);
+        const ImVec2 name = measure(body_, fs_, text, name_w);
+        const float line = std::max(control, name.y);
         const float mid = y + py + line / 2;
-        const ImRect main = action ? ImRect(left, std::round(mid - control / 2), left + run_w, std::round(mid - control / 2) + control)
-                                   : ImRect(right - switch_w, std::round(mid - switch_h / 2), right, std::round(mid - switch_h / 2) + switch_h);
+        const float main_h = action ? control : switch_h;
+        const ImRect main(right - switch_w, std::round(mid - main_h / 2), right, std::round(mid - main_h / 2) + main_h);
         if (action) {
-            if (button("##run", main, text, false)) act({ { "op", "trigger" }, { "id", id } });
+            if (button("##run", main, "Run", false)) ask_or(it.value("ask", false), id, { { "op", "trigger" }, { "id", id } });
         } else {
-            write(body_, fs_, ImVec2(left, mid - name_h / 2), col(look_.text), text, name_w);
-            bool on = it.value("enabled", false);
-            if (hit("##on", main)) act({ { "op", "enabled" }, { "id", id }, { "on", !on } });
+            const bool on = it.value("enabled", false);
+            if (hit("##on", main)) ask_or(!on && it.value("ask", false), id, { { "op", "enabled" }, { "id", id }, { "on", !on } });
             toggle(main, on);
         }
         mark(id);
         tooltip(it.value("tip", ""));
 
-        float edge = action ? right : main.Min.x - gap;
+        float edge = main.Min.x - gap;
         if (beside) {
             value(it, id, ImRect(edge - value_w, std::round(mid - control / 2), edge, std::round(mid - control / 2) + control));
             edge -= value_w + gap;
         }
-        if (key_w > 0) key_cap(ImVec2(edge - key_w, std::round(mid - cap_h / 2)), key, cap_h);
+        if (key_w > 0) {
+            key_cap(ImVec2(edge - key_w, std::round(mid - cap_h / 2)), key, cap_h);
+            edge -= key_w + gap;
+        }
         float cy = y + py + line;
         if (kind != "none" && !beside) {
-            cy += gap / 2;
+            cy += gap;
             value(it, id, ImRect(left, cy, right, cy + control));
             cy += control;
         }
 
         int index = 0;
         for (auto& in : it.value("inputs", json::array())) {
-            cy += gap / 2;
+            cy += gap;
             input(in, id, index++, left + px, right, cy, control);
             cy += control;
         }
 
+        if (confirm_ == id && now_ <= confirm_until_) {
+            cy += gap;
+            cy += confirm_row(id, left, right, cy, control);
+        }
+
         const std::string help = it.value("help", "");
         if (!help.empty() && !look_.details) {
-            cy += 4 * s;
+            cy += gap;
             cy += note("help:" + id, help, ImVec2(left, cy), inner, col(look_.dim));
         }
         ImGui::EndDisabled();
         off_ = 1;
         if (!available) {
-            cy += 4 * s;
+            cy += gap;
             cy += note("reason:" + id, it.value("reason", "Not available."), ImVec2(left, cy), inner, col(look_.text));
         }
+        const float height = std::max(std::round(fs_ * 2.1f), cy + py - y);
+
+        // Star and pin work even for a row that cannot be used.
+        float room = name_w;
+        bool show = false;
+        {
+            const bool fav = it.value("favorite", false), pin = it.value("pinned", false);
+            const ImRect at(edge - mark_w * 2, std::round(mid - mark_w / 2), edge - mark_w, std::round(mid - mark_w / 2) + mark_w);
+            const ImRect next(at.Max.x, at.Min.y, at.Max.x + mark_w, at.Max.y);
+            if (hit("##fav", at)) act({ { "op", "favorite" }, { "id", id }, { "on", !fav } });
+            const bool fav_over = ImGui::IsItemHovered();
+            mark(id + ":star");
+            tooltip(fav ? "Remove from Favorites" : "Add to Favorites");
+            if (hit("##pin", next)) act({ { "op", "pin" }, { "id", id }, { "on", !pin } });
+            const bool pin_over = ImGui::IsItemHovered();
+            mark(id + ":pin");
+            tooltip(pin ? "Take off the quick panel" : "Pin: keep on screen when the menu is closed");
+            show = under(first, ImRect(x, y, x + w, y + height));
+            if (show) {
+                star(at, fav, false, fav_over);
+                star(next, pin, true, pin_over);
+                if (probe) probe(id + ":marks");
+                room = std::min(name_w, at.Min.x - gap - left);
+            }
+        }
+        const ImU32 ink = col(look_.text, available ? 1.f : .55f);
+        const ImVec2 where(left, mid - name.y / 2);
+        if (show && name.x > room) write_fit(body_, fs_, ImVec2(left, mid - fs_ / 2), room, ink, text);
+        else write(body_, fs_, where, ink, text, name_w);
         ImGui::PopID();
-        return std::max(std::round(fs_ * 2.1f), cy + py - y);
+        return height;
+    }
+
+    // The mouse or the keyboard ring is on this row. first: items_.size() before its controls.
+    bool under(size_t first, const ImRect& r) const
+    {
+        if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseHoveringRect(r.Min, r.Max)) return true;
+        return ring_ && std::any_of(items_.begin() + first, items_.end(), [&](const Key& k) { return k.id == focus_; });
+    }
+
+    // Right when folded, down when open.
+    void arrow(ImVec2 c, bool open, ImU32 color) const
+    {
+        const float a = 4.5f * s_;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        if (open) dl->AddTriangleFilled(ImVec2(c.x - a, c.y - a * .5f), ImVec2(c.x + a, c.y - a * .5f), ImVec2(c.x, c.y + a * .7f), color);
+        else dl->AddTriangleFilled(ImVec2(c.x - a * .5f, c.y - a), ImVec2(c.x + a * .7f, c.y), ImVec2(c.x - a * .5f, c.y + a), color);
     }
 
     float note(const std::string& name, const std::string& text, ImVec2 at, float w, ImU32 color)
@@ -907,8 +1114,10 @@ private:
             const float mid = std::max(std::round(fs_ * 3), measure(body_, fs_, t).x);
             const ImRect more(r.Max.x - b, r.Min.y, r.Max.x, r.Max.y), less(more.Min.x - gap * 2 - mid - b, r.Min.y, more.Min.x - gap * 2 - mid, r.Max.y);
             if (step_button("##less", less, false)) set(id, -1, number(std::max(lo, v - step)));
+            if (focused_ && side_) set(id, -1, number(std::clamp(v + side_ * step, lo, hi)));
             mark(id + ":minus");
             if (step_button("##more", more, true)) set(id, -1, number(std::min(hi, v + step)));
+            if (focused_ && side_) set(id, -1, number(std::clamp(v + side_ * step, lo, hi)));
             mark(id + ":plus");
             centered(ImRect(less.Max.x, r.Min.y, more.Min.x, r.Max.y), t);
         } else if (kind == "number") {
@@ -925,7 +1134,7 @@ private:
 
     bool step_button(const char* id, const ImRect& r, bool plus)
     {
-        const bool pressed = hit(id, r);
+        const bool pressed = hit(id, r, true);
         rect(r, col(look_.field), rr_);
         outline(r, col(ImGui::IsItemHovered() ? accent_ : look_.line), rr_);
         const ImVec2 c = r.GetCenter();
@@ -936,7 +1145,7 @@ private:
         return pressed;
     }
 
-    void slider(const std::string& id, const ImRect& r, double v, double lo, double hi, double step)
+    void slider(const std::string& id, const ImRect& r, double v, double lo, double hi, double step, const char* unit = "")
     {
         const bool whole = std::floor(step) == step && std::floor(lo) == lo && std::floor(v) == v;
         const ImRect number_at(r.Max.x - std::round(fs_ * 3), r.Min.y, r.Max.x, r.Max.y), track(r.Min.x, r.Min.y, number_at.Min.x - 8 * s_, r.Max.y);
@@ -950,8 +1159,9 @@ private:
             if (ImGui::IsItemDeactivated()) edit_.clear();
             return;
         }
-        hit("##v", track);
+        hit("##v", track, true);
         mark(id + ":value");
+        if (focused_ && side_) set(id, -1, number(std::clamp(v + side_ * step, lo, hi)));
         const float knob = std::round(10 * s_);
         const ImGuiIO& io = ImGui::GetIO();
         if (ImGui::IsItemActivated() && io.KeyCtrl) {
@@ -983,13 +1193,16 @@ private:
             while (text[n - 1] == '0') text[--n] = 0;
             if (text[n - 1] == '.') text[--n] = 0;
         }
+        std::snprintf(text + std::strlen(text), sizeof text - std::strlen(text), "%s", unit);
         const float tw = std::min(measure(body_, fs_, text).x, number_at.GetWidth());
         write_fit(body_, fs_, ImVec2(number_at.Max.x - tw, r.Min.y + (r.GetHeight() - fs_) / 2), tw, col(look_.text), text);
     }
 
     // ImGui's text input, at the menu's size.
-    void text_frame(const ImRect& r) const
+    void text_frame(const ImRect& r)
     {
+        focused_ = keys_on(ImGui::GetID("##box"), r, false);
+        if (focused_ && press_) ImGui::SetKeyboardFocusHere();
         ImGui::SetCursorScreenPos(r.Min);
         ImGui::SetNextItemWidth(r.GetWidth());
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(std::round(8 * s_), std::max(0.f, (r.GetHeight() - ImGui::GetFontSize()) / 2)));
@@ -1006,7 +1219,15 @@ private:
 
     void choose(const json& row, const std::string& id, int index, const json& current, const ImRect& r)
     {
-        const bool pressed = hit("##c", r);
+        const bool pressed = hit("##c", r, true);
+        if (focused_ && side_) {
+            const json all = row.value("choices", json::array());
+            for (int i = 0; i < (int)all.size(); i++)
+                if (all[i].value("value", json(0)) == current) {
+                    set(id, index, all[std::clamp(i + side_, 0, (int)all.size() - 1)].value("value", json(0)));
+                    break;
+                }
+        }
         mark(index < 0 ? id + ":value" : id + ":input:" + std::to_string(index));
         const bool hot = ImGui::IsItemHovered();
         rect(r, col(look_.field), rr_);
@@ -1030,6 +1251,7 @@ private:
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 1);
         if (ImGui::BeginPopup("##list", ImGuiWindowFlags_NoMove)) {
+            if (escape_popup_) ImGui::CloseCurrentPopup(), escape_popup_ = false;
             const ImVec2 o = ImGui::GetCursorScreenPos();
             const float w = ImGui::GetContentRegionAvail().x;
             int i = 0;
@@ -1209,8 +1431,43 @@ private:
 
     static double real(const json& v) { return v.is_number() ? v.get<double>() : v.is_boolean() ? double(v.get<bool>()) : 0.0; }
 
-    void mark(const std::string& name) const
+public:
+    // Drawn in pieces.hpp.
+    void hud(const json& m, bool menu_open, ULONGLONG now);
+    bool search_box(const char* id, const char* hint, std::string& value, const ImRect& r);
+    std::vector<const json*> found(const json& tabs) const;
+    void star(const ImRect& r, bool on, bool is_pin, bool over);
+    void ask_or(bool ask, const std::string& key, json action);
+    float confirm_row(const std::string& key, float left, float right, float y, float control, const char* question = "Are you sure?");
+    bool fold(const std::string& key, const std::string& name, float x, float& cy, float w, const json* switched = nullptr, bool forced = false);
+    void saved_line(const std::string& key, const std::string& name, const char* label, const json& go, json remove, const std::string& mark_go,
+        const std::string& mark_remove, float left, float right, float y);
+    void write_two(ImVec2 at, float width, ImU32 color, const std::string& t, bool centered_lines) const;
+    float grid(const json& it, float x, float y, float w);
+    float spots(const json& it, float x, float y, float w);
+    float world_row(const json& it, float x, float y, float w);
+    float profiles(const json& it, float x, float y, float w);
+
+    std::vector<Key> items_;
+    ImGuiID focus_ = 0;
+    ULONGLONG keys_at_ = 0;
+    int side_ = 0;
+    bool ring_ = false, scroll_ = false, press_ = false, focused_ = false, text_ = false, escape_popup_ = false;
+
+    std::string search_, profile_name_, confirm_;
+    json confirm_action_;
+    ULONGLONG confirm_until_ = 0;
+    std::map<std::string, std::string> grid_search_;
+    std::map<std::string, int> grid_pick_;
+    std::set<std::string> pictured_;  // item lists that have had a picture, so they show tiles
+    bool ask_focus_ = false;          // the ring moves to Cancel when an x starts asking
+    std::set<std::string> icons_;
+
+    std::string focused_name;  // tests: the control the ring is on
+
+    void mark(const std::string& name)
     {
+        if (ring_ && focused_) focused_name = name;
         if (probe) probe(name);
     }
 
@@ -1224,3 +1481,5 @@ private:
     }
 };
 }
+
+#include "pieces.hpp"

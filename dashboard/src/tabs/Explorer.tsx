@@ -291,7 +291,6 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
     goTo(eng as EngineId, ref, r.title, r.member);
   };
 
-  // The row only names the function. The open object's row has its parameters, so use that.
   const featureFrom = async (eng: string, r: UsedRow) => {
     try {
       const at = await t.request<{ id: string }>("explorer.locate", { engine: eng, ...classRef(r), member: r.member });

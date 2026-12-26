@@ -92,6 +92,8 @@ namespace Loathe.Bridge
                 case "menu.update": return Overlay.Update(a);
                 case "menu.poll": return Overlay.Poll();
 #endif
+                case "world.camera": case "world.things": case "world.player": case "world.move":
+                case "world.look": case "world.rows": case "world.picture": case "world.bases": case "world.others": return World.Run(op, a);
                 case "dump": return Dumper.Run(a);
                 case "types": return Dumper.Types(a);
                 case "usedby": return UsedBy.Find(a);

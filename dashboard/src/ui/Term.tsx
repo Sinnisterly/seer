@@ -17,6 +17,8 @@ export const glossary: Record<string, string> = {
   bridge: "The C# helper Seer loads into Unity games so it can see objects by name.",
   dump: "A set of text files that list everything Seer could find in the game, for reading or for other tools.",
   int32: "A whole number, like 100 or -5. Most counters (gold, ammo) use this.",
+  esp: "Markers drawn over the game that show where things are, even behind walls.",
+  radar: "A small round map in a corner of the screen. You are in the middle and dots show where things are.",
   float: "A number with decimals, like 87.5. Health, speed and timers usually use this.",
 };
 

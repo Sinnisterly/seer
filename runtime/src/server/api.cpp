@@ -16,6 +16,7 @@
 #include "loathe/symbols.hpp"
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
+#include "loathe/world.hpp"
 #include "self/look.hpp"
 #include "self/self.hpp"
 #include "server/sha1.hpp"
@@ -357,6 +358,10 @@ std::map<std::string, Handler>& table()
             for (auto* e : engines::all()) out.push_back({ { "id", e->id() }, { "label", e->label() }, { "ready", e->ready() }, { "info", static_cast<const Engine*>(e)->info() } });
             return out;
         };
+        h["world.status"] = [](const json&) { return world::status(); };
+        h["world.preview"] = [](const json& a) { return world::preview(a.value("groups", json::array())); };
+        h["list.rows"] = [](const json& a) { return world::list_rows(a); };
+        h["list.icon"] = [](const json& a) { return world::list_icon(a); };
         h["explorer.tree"] = [](const json& a) { return engine_arg(a)->tree(a); };
         h["explorer.inspect"] = [](const json& a) {
             Engine* e = engine_arg(a);

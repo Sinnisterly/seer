@@ -11,6 +11,8 @@
 
 namespace loathe {
 
+namespace world { struct Camera; }
+
 namespace types {
 struct Type;  // src/core/types.hpp
 using Sink = std::function<void(const Type&)>;
@@ -76,6 +78,26 @@ public:
     virtual json menu(const json& /*args*/) { return nullptr; }
     // A session-only identity for a live managed target. Empty means absent, null means unsupported.
     virtual json ref_owner(const json&) { return nullptr; }
+    // The world layer (loathe/world.hpp). False or null is "not supported"; a {note} answer is a
+    // plain reason for the player. All are called off the game thread; the engine hops to it itself.
+    virtual bool world_camera(world::Camera&) { return false; }
+    // {groups} -> {things:[{key,group,pos,height,health?,health_max?,name}], note?}. The object list is
+    // refreshed at most twice a second; positions are read on every call. At most 200 things.
+    virtual json world_things(const json& /*groups*/) { return nullptr; }
+    // -> {pos?:[x,y,z], map, flat?, units_per_meter, up?:[x,y,z], note?, look?}
+    virtual json world_player() { return nullptr; }
+    virtual bool world_move(const double /*pos*/[3], std::string& why) { why = "This game does not let Seer move the player."; return false; }
+    // Turn the view toward a point. smooth: 1 jumps there, higher is slower. look: {yaw ref, pitch ref} or null.
+    virtual bool world_look(const double /*point*/[3], double /*smooth*/, const json& /*look*/, std::string& why) { why = "This game does not let Seer aim."; return false; }
+    // How many other players are connected (bots not counted), -1 when this engine cannot tell.
+    virtual int world_others() { return -1; }
+    // Names of the base classes of a class ref, nearest first.
+    virtual json class_bases(const json& /*ref*/) { return json::array(); }
+    // Every row of a game list: {source} -> {rows:[{name,value,icon?}], note?}. value may be {object:key};
+    // a feature then targets that object with ref.instance = "object:<key>".
+    virtual json rows(const json& /*args*/) { return nullptr; }
+    // {source, value} -> {png: base64} at most 128x128, or {note}.
+    virtual json picture(const json& /*args*/) { return nullptr; }
 };
 
 namespace engines {
@@ -84,6 +106,7 @@ Engine* primary();  // the game engine if there is one, else native
 Engine* get(const std::string& id);
 std::vector<Engine*> all();
 void stop();
+void add(std::unique_ptr<Engine>);  // for tests: a stand-in engine, without start()
 }
 
 }

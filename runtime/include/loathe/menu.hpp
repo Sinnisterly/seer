@@ -21,6 +21,8 @@ json resolved();                // layout with live feature state filled in: wha
 uint64_t revision();            // changes whenever resolved() does
 bool visible();
 void set_visible(bool on);
+// A short message at the edge of the screen. kind: "info", "good" or "bad".
+void notify(const std::string& text, const std::string& kind = "info");
 // Your mod draws the menu itself, inside its own window. Stops the standalone window.
 void claim(const std::string& menu_name);
 // A click from any renderer: {op:"trigger"|"enabled"|"value"|"hotkey", id, on?, value?, hotkey?},

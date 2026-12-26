@@ -5,11 +5,13 @@
 #include "godot_hint.hpp"
 #include "engines/factories.hpp"
 #include "engines/godot_api.hpp"
+#include "loathe/world.hpp"
 #include "loathe/files.hpp"
 #include "loathe/log.hpp"
 #include "core/main_thread.hpp"
 #include "self/self.hpp"
 
+#include <chrono>
 #include <windows.h>
 
 #include <atomic>
@@ -426,6 +428,405 @@ public:
         }, 8000);
     }
 
+    // ---- the world layer ------------------------------------------------------
+
+    bool world_camera(world::Camera& c) override
+    {
+        if (!ready()) return false;
+        return world_try(json(false), [&]() -> json { return read_camera(c); }).get<bool>();
+    }
+
+    json world_things(const json& groups) override
+    {
+        if (!ready()) return nullptr;
+        return world_try(json(), [&]() -> json {
+            const auto started = std::chrono::steady_clock::now();
+            const auto spent = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(); };
+            const auto want = groups.dump();
+            if (want != m_world_want) {
+                m_world_want = want;
+                m_things.clear();
+                start_list();
+            } else if (m_walk.empty() && GetTickCount64() - m_world_listed >= 500) start_list();
+            if (!m_walk.empty()) {
+                continue_list(groups, spent);
+                m_refreshing += spent();
+                // The first list shows as it fills; later ones replace the old one when complete.
+                if (m_things.empty() || m_walk.empty()) m_things = m_next;
+                if (m_walk.empty()) {
+                    m_world_listed = GetTickCount64();
+                    m_refresh_ms = m_refreshing;
+                }
+            }
+            world::Camera cam;
+            const bool seen = read_camera(cam);
+            std::vector<std::pair<double, json>> nearest;
+            for (auto& t : m_things) {
+                Var n = Var::instance(t.id);
+                double pos[3];
+                if (!n || !position(n, pos)) continue;
+                double d = 0;
+                if (seen && !cam.ortho) {
+                    for (int i = 0; i < 3; i++) d += (pos[i] - cam.pos[i]) * (pos[i] - cam.pos[i]);
+                    if (t.range > 0 && d > t.range * t.range) continue;
+                }
+                json o{ { "key", t.id }, { "group", t.group }, { "pos", { pos[0], pos[1], pos[2] } }, { "height", 0 }, { "name", t.name } };
+                double v = 0;
+                if (number_of(n, t.health, v)) o["health"] = v;
+                if (number_of(n, t.health_max, v)) o["health_max"] = v;
+                nearest.emplace_back(d, std::move(o));
+            }
+            if (nearest.size() > 200)
+                std::partial_sort(nearest.begin(), nearest.begin() + 200, nearest.end(), [](auto& a, auto& b) { return a.first < b.first; });
+            json things = json::array();
+            for (size_t i = 0; i < nearest.size() && i < 200; i++) things.push_back(std::move(nearest[i].second));
+            return { { "things", std::move(things) }, { "cost", { { "read", spent() }, { "refresh", m_refresh_ms } } } };
+        });
+    }
+
+    json world_player() override
+    {
+        if (!ready()) return nullptr;
+        return world_try(json(), [&]() -> json {
+            const bool flat = !root().call("get_camera_3d");
+            json r{ { "map", "" }, { "flat", flat }, { "units_per_meter", flat ? 100.0 : 1.0 }, { "up", { 0, flat ? -1 : 1, 0 } } };
+            if (Var scene = tree().call("get_current_scene")) r["map"] = scene.call("get_scene_file_path").str();
+            double pos[3];
+            if (Var p = player(); p && position(p, pos)) r["pos"] = { pos[0], pos[1], pos[2] };
+            return r;
+        });
+    }
+
+    bool world_move(const double pos[3], std::string& why) override
+    {
+        const bool ok = ready() && world_try(json(false), [&]() -> json {
+            Var p = player();
+            if (!p) return false;
+            const bool flat = p.call("is_class", { Var::of(std::string("Node2D")) }).truth();
+            p.call("set_global_position", { vector(pos, flat ? godot::Vector2 : godot::Vector3) });
+            return true;
+        }).get<bool>();
+        if (!ok) why = "Seer cannot find the player right now.";
+        return ok;
+    }
+
+    bool world_look(const double point[3], double smooth, const json&, std::string& why) override
+    {
+        const bool ok = ready() && world_try(json(false), [&]() -> json {
+            Var cam = root().call("get_camera_3d");
+            if (!cam) return false;
+            const Var at = cam.call("get_global_position"), rot = cam.call("get_global_rotation");
+            const double x = point[0] - at.named("x").num(), y = point[1] - at.named("y").num(), z = point[2] - at.named("z").num();
+            constexpr double turn = 2 * 3.14159265358979323846;
+            const double pitch = rot.named("x").num(), yaw = rot.named("y").num();
+            double by = std::atan2(-x, -z) - yaw;
+            by -= turn * std::floor((by + turn / 2) / turn);
+            const double to[3]{ pitch + (std::atan2(y, std::sqrt(x * x + z * z)) - pitch) / smooth, yaw + by / smooth, rot.named("z").num() };
+            cam.call("set_global_rotation", { vector(to, godot::Vector3) });
+            return true;
+        }).get<bool>();
+        if (!ok) why = "Aiming needs a 3D camera.";
+        return ok;
+    }
+
+    int world_others() override
+    {
+        if (!ready()) return -1;
+        return world_try(json(-1), [&]() -> json {
+            Var t = tree();
+            Var api = t ? t.call("get_multiplayer") : Var();
+            if (!api) return -1;
+            Var peer = api.call("get_multiplayer_peer");
+            if (!peer || peer.call("is_class", { Var::of(std::string("OfflineMultiplayerPeer")) }).truth()) return 0;
+            return api.call("get_peers").call("size").i64();
+        }).get<int>();
+    }
+
+    json class_bases(const json& ref) override
+    {
+        if (!ready()) return json::array();
+        const std::string path = ref.value("script", "");
+        return world_try(json::array(), [&]() -> json {
+            json out = json::array();
+            const auto all = scripts();
+            auto it = all.find(path);
+            if (it == all.end()) return out;
+            for (Var s = it->second.script.call("get_base_script"); s && out.size() < 32; s = s.call("get_base_script"))
+                out.push_back(script_name(s, s.call("get_path").str()));
+            out.push_back(it->second.script.call("get_instance_base_type").str());
+            return out;
+        });
+    }
+
+    json rows(const json& args) override
+    {
+        if (!ready()) return nullptr;
+        const json source = args.value("source", json::object());
+        const json ref = source.value("ref", json::object());
+        const std::string kind = source.value("kind", "");
+        return world_try(json(), [&]() -> json {
+            json out = json::array();
+            std::string note;
+            if (kind == "enum") {
+                const auto all = scripts();
+                auto it = all.find(ref.value("script", ""));
+                Var values = it == all.end() ? Var() : it->second.script.call("get_script_constant_map").key(Var::of(ref.value("property", "")));
+                if (values.type() == godot::Dictionary) {
+                    const Var keys = values.call("keys");
+                    for (int64_t i = 0, n = keys.call("size").i64(); i < n && i < 5000; i++)
+                        out.push_back({ { "name", keys.at(i).str() }, { "value", values.key(keys.at(i)).i64() } });
+                } else note = "That list of choices is not in the scene right now.";
+            } else if (kind == "objects") {
+                const std::string script = ref.value("script", "");
+                Var self = source.value("skip_player", false) ? player() : Var();
+                const uint64_t skip = self ? (uint64_t)self.call("get_instance_id").i64() : 0;
+                each_node([&](const Var& n) {
+                    const auto id = (uint64_t)n.call("get_instance_id").i64();
+                    if (id != skip && !script.empty() && script_path(n) == script) out.push_back({ { "name", n.call("get_name").str() }, { "value", { { "object", id } } } });
+                    return out.size() < 5000;
+                });
+            } else if (kind == "game") {
+                Var owner = find(ref);
+                Var list = owner ? walk_path(owner, split_path(ref.value("property", ""))) : Var();
+                if (list.type() == godot::Dictionary) {
+                    const Var keys = list.call("keys");
+                    for (int64_t i = 0, n = keys.call("size").i64(); i < n && i < 5000; i++) add_row(out, list.key(keys.at(i)), keys.at(i), source);
+                } else if (list.type() >= godot::Array) {
+                    for (int64_t i = 0, n = list.call("size").i64(); i < n && i < 5000; i++) add_row(out, list.at(i), Var(), source);
+                } else note = "The list is not there right now. Some lists fill only after a save is loaded.";
+            }
+            return { { "rows", std::move(out) }, { "note", note } };
+        });
+    }
+
+    json picture(const json& args) override
+    {
+        const json source = args.value("source", json::object());
+        const json value = args.value("value", json());
+        const std::string key = source.dump() + value.dump();
+        if (source.value("icon", "").empty()) return { { "note", "No picture." } };
+        if (!m_world_icons.count(key)) rows({ { "source", source } });
+        const json none{ { "note", "This picture cannot be read." } };
+        return !ready() ? none : world_try(none, [&]() -> json {
+            auto it = m_world_icons.find(key);
+            Var texture = it == m_world_icons.end() ? Var() : Var::instance(it->second);
+            if (!texture || !texture.call("is_class", { Var::of(std::string("Texture2D")) }).truth()) return none;
+            Var image = texture.call("get_image");
+            if (!image) return none;
+            if (image.call("is_compressed").truth()) image.call("decompress");
+            const double w = image.call("get_width").num(), h = image.call("get_height").num();
+            if (w <= 0 || h <= 0) return none;
+            const double k = std::min(1.0, 128 / std::max(w, h));
+            image.call("resize", { Var::of(std::max<int64_t>(1, int64_t(w * k))), Var::of(std::max<int64_t>(1, int64_t(h * k))) });
+            const Var png = image.call("save_png_to_buffer");
+            Var marshalls = Var::singleton("Marshalls");
+            if (!marshalls || png.nil()) return none;
+            return { { "png", marshalls.call("raw_to_base64", { png }).str() } };
+        });
+    }
+
+private:
+    struct WorldThing
+    {
+        uint64_t id = 0;
+        int group = 0;
+        double range = 0;
+        std::string name;
+        std::vector<std::string> health, health_max;
+    };
+    // Main thread only.
+    std::vector<WorldThing> m_things, m_next;
+    std::vector<uint64_t> m_walk;  // nodes still to visit
+    uint64_t m_skip = 0;
+    double m_refresh_ms = 0, m_refreshing = 0;
+    std::string m_world_want;
+    uint64_t m_world_listed = 0, m_player_searched = 0, m_player = 0;
+    std::unordered_map<std::string, uint64_t> m_world_icons;  // source + value -> Texture2D
+
+    // One busy or loading game drops this answer only.
+    template <class F> static json world_try(const json& fallback, F&& f)
+    {
+        try {
+            return on_main(f, 500);
+        } catch (const std::exception&) {
+            return fallback;
+        }
+    }
+
+    static Var vector(const double v[3], int type)
+    {
+        Var out = Var::blank(type);
+        out.set_named("x", Var::of(v[0]));
+        out.set_named("y", Var::of(v[1]));
+        if (type == godot::Vector3) out.set_named("z", Var::of(v[2]));
+        return out;
+    }
+
+    static bool position(const Var& n, double out[3])
+    {
+        const Var p = n.call("get_global_position");
+        if (p.type() != godot::Vector2 && p.type() != godot::Vector3) return false;
+        out[0] = p.named("x").num();
+        out[1] = p.named("y").num();
+        out[2] = p.type() == godot::Vector3 ? p.named("z").num() : 0;
+        return true;
+    }
+
+    static bool read_camera(world::Camera& c)
+    {
+        Var view = root();
+        const Var size = view.call("get_visible_rect").named("size");
+        const double w = size.named("x").num(), h = size.named("y").num();
+        if (!(w > 0 && h > 0)) return false;
+        auto put = [](double out[3], const Var& v, double sign = 1) {
+            const double x = v.named("x").num(), y = v.named("y").num(), z = v.named("z").num(), n = std::sqrt(x * x + y * y + z * z) * sign;
+            if (n == 0) return false;
+            out[0] = x / n, out[1] = y / n, out[2] = z / n;
+            return true;
+        };
+        if (Var cam = view.call("get_camera_3d")) {
+            const Var at = cam.call("get_global_transform"), basis = at.named("basis"), origin = at.named("origin");
+            if (!put(c.right, basis.named("x")) || !put(c.up, basis.named("y")) || !put(c.forward, basis.named("z"), -1)) return false;
+            c.pos[0] = origin.named("x").num(), c.pos[1] = origin.named("y").num(), c.pos[2] = origin.named("z").num();
+            const bool keep_width = cam.call("get_keep_aspect_mode").i64() == 0;
+            c.ortho = cam.call("get_projection").i64() == 1;
+            c.fov_y = cam.call("get_fov").num();
+            constexpr double rad = 3.14159265358979323846 / 180;
+            if (keep_width) c.fov_y = 2 * std::atan(std::tan(c.fov_y * rad / 2) * h / w) / rad;
+            c.ortho_height = c.ortho ? cam.call("get_size").num() * (keep_width ? h / w : 1) : 0;
+            return c.ok = true;
+        }
+        // 2D: the canvas transform maps the world to the screen.
+        const Var t = view.call("get_canvas_transform");
+        const Var x = t.named("x"), y = t.named("y"), o = t.named("origin");
+        const double ax = x.named("x").num(), ay = x.named("y").num(), bx = y.named("x").num(), by = y.named("y").num();
+        const double det = ax * by - bx * ay, scale = std::sqrt(bx * bx + by * by), across = std::sqrt(ax * ax + ay * ay);
+        if (det == 0 || scale == 0 || across == 0) return false;
+        const double dx = w / 2 - o.named("x").num(), dy = h / 2 - o.named("y").num();
+        c.pos[0] = (by * dx - bx * dy) / det, c.pos[1] = (ax * dy - ay * dx) / det, c.pos[2] = -1;
+        // The screen's right and up, written in world directions.
+        const double length = std::sqrt(by * by + ay * ay), rise = std::sqrt(bx * bx + ax * ax), sign = det > 0 ? 1 : -1;
+        c.right[0] = sign * by / length, c.right[1] = -sign * ay / length, c.right[2] = 0;
+        c.up[0] = sign * bx / rise, c.up[1] = -sign * ax / rise, c.up[2] = 0;
+        c.forward[0] = c.forward[1] = 0, c.forward[2] = 1;
+        c.ortho = true;
+        c.ortho_height = h / scale;
+        return c.ok = true;
+    }
+
+    // The node in a "player" group, or the first whose script is named like a player.
+    Var player()
+    {
+        if (m_player)
+            if (Var p = Var::instance(m_player)) return p;
+        m_player = 0;
+        // The search walks the whole scene, so a game without a findable player is not searched often.
+        if (m_player_searched && GetTickCount64() - m_player_searched < 10000) return Var();
+        m_player_searched = GetTickCount64();
+        Var t = tree();
+        if (!t) return Var();
+        for (const char* group : { "player", "Player", "players" })
+            if (Var p = t.call("get_first_node_in_group", { Var::of(std::string(group), godot::StringName) }); p && placed(p)) {
+                m_player = (uint64_t)p.call("get_instance_id").i64();
+                return p;
+            }
+        Var hit;
+        each_node([&](const Var& n) {
+            const auto path = util::lower(script_path(n));
+            const auto file = path.substr(path.find_last_of('/') + 1);
+            if ((file.rfind("player.", 0) != 0 && file.rfind("player_controller.", 0) != 0 && file.rfind("playercontroller.", 0) != 0) || !placed(n)) return true;
+            hit = n;
+            return false;
+        });
+        if (hit) m_player = (uint64_t)hit.call("get_instance_id").i64();
+        return hit;
+    }
+
+    static bool placed(const Var& n)
+    {
+        return n.call("is_class", { Var::of(std::string("Node3D")) }).truth() || n.call("is_class", { Var::of(std::string("Node2D")) }).truth();
+    }
+
+    void start_list()
+    {
+        m_next.clear();
+        m_walk.clear();
+        m_refreshing = 0;
+        Var self = player();
+        m_skip = self ? (uint64_t)self.call("get_instance_id").i64() : 0;
+        if (Var t = tree()) m_walk.push_back((uint64_t)t.call("get_root").call("get_instance_id").i64());
+    }
+
+    // Walks the scene for at most 2 ms; the next read goes on from there.
+    template <class Spent> void continue_list(const json& groups, const Spent& spent)
+    {
+        if (!groups.is_array()) m_walk.clear();
+        while (!m_walk.empty() && spent() < 2) {
+            Var n = Var::instance(m_walk.back());
+            m_walk.pop_back();
+            if (!n) continue;
+            for (int64_t i = n.call("get_child_count").i64(); i-- > 0;)
+                m_walk.push_back((uint64_t)n.call("get_child", { Var::of(i) }).call("get_instance_id").i64());
+            const auto path = script_path(n);
+            if (path.empty() || m_next.size() >= 1000) continue;
+            for (size_t g = 0; g < groups.size() && g < 8; g++) {
+                const json& group = groups[g];
+                if (group.value("ref", json::object()).value("script", "") != path) continue;
+                if (!placed(n) || !n.call("is_visible_in_tree").truth()) break;
+                WorldThing t;
+                t.id = (uint64_t)n.call("get_instance_id").i64();
+                if (t.id == m_skip) break;
+                t.group = (int)g;
+                t.name = n.call("get_name").str();
+                t.range = group.contains("range") && group["range"].is_number() ? group["range"].get<double>() : 0;
+                for (auto [key, into] : { std::pair{ "health", &t.health }, std::pair{ "health_max", &t.health_max } })
+                    if (group.contains(key) && group[key].is_object()) *into = split_path(group[key].value("property", ""));
+                m_next.push_back(std::move(t));
+                break;
+            }
+        }
+    }
+
+    static bool number_of(const Var& n, const std::vector<std::string>& path, double& out)
+    {
+        if (path.empty()) return false;
+        const Var v = walk_path(n, path);
+        if (v.type() != godot::Int && v.type() != godot::Float) return false;
+        out = v.num();
+        return std::isfinite(out);
+    }
+
+    void add_row(json& rows, const Var& element, const Var& key, const json& source)
+    {
+        auto member = [&](const char* which) {
+            std::string path = source.value(which, "");
+            std::replace(path.begin(), path.end(), '.', ':');
+            return path.empty() ? Var() : walk_path(element, split_path(path));
+        };
+        auto simple = [](const Var& v) -> json {
+            switch (v.type()) {
+            case godot::Int: return v.i64();
+            case godot::Float: return v.num();
+            case godot::String:
+            case godot::StringName: return v.str();
+            case godot::Object: return v ? json{ { "object", (uint64_t)v.call("get_instance_id").i64() } } : json();
+            default: return json();
+            }
+        };
+        json value = source.value("value", "").empty() ? simple(key.nil() ? element : key) : simple(member("value"));
+        if (value.is_null()) return;
+        const Var label = member("name");
+        std::string name = !label.nil() ? label.str() : !key.nil() ? key.str() : element.str();
+        json row{ { "name", name }, { "value", value } };
+        if (Var icon = member("icon"); icon.type() == godot::Object && icon) {
+            if (m_world_icons.size() > 10000) m_world_icons.clear();
+            m_world_icons[source.dump() + value.dump()] = (uint64_t)icon.call("get_instance_id").i64();
+            row["icon"] = true;
+        }
+        rows.push_back(std::move(row));
+    }
+
+public:
     std::string class_id(const json& type) override
     {
         const std::string module = type.value("module", ""), full = type.value("full", "");
@@ -866,6 +1267,11 @@ private:
     Var find(const json& ref)
     {
         std::string path = ref.value("node", ""), script = ref.value("script", "");
+        if (const auto how = ref.value("instance", ""); how.rfind("object:", 0) == 0) {
+            // One node picked from a list.
+            Var n = Var::instance(std::strtoull(how.c_str() + 7, nullptr, 10));
+            return n && (script.empty() || script_path(n) == script) ? n : Var();
+        }
         Var r = root();
         if (!path.empty()) {
             Var n = r.call("get_node_or_null", { Var::of(path, godot::NodePath) });

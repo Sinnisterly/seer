@@ -137,7 +137,7 @@ Rows g_rows;
 
 void refresh() { g_frame.refresh("imgui"); }
 
-bool anything_to_draw() { return g_frame.hint_shown() || g_frame.menu_shown(); }
+bool anything_to_draw() { return g_frame.hint_shown() || g_frame.menu_shown() || g_frame.hud_shown(); }
 
 LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l)
 {
@@ -226,6 +226,7 @@ void begin_frame()
         ImGui::NewFrame();
     }
     draw_hint(g_frame.hint);
+    g_rows.hud(g_frame.menu, g_frame.menu_shown(), GetTickCount64());
     if (g_frame.menu_shown()) g_rows.window(g_frame.menu, GetTickCount64());
     if (test_fail() == 2) *static_cast<volatile int*>(nullptr) = 1;
     ImGui::Render();

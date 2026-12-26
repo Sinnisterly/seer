@@ -45,6 +45,14 @@ export function resolve(items: MenuItem[], feats: FeatureView[], defs: FeatureDe
       const f = feats.find((x) => x.id === it.id);
       if (f) add(f, it);
       else out.push({ type: "feature", id: it.id, text: it.text || it.id || "(pick a feature)", available: false, reason: unavailable(it.id ? "this feature was deleted" : "pick a feature") });
+    } else if (it.type === "grid") {
+      const f = feats.find((x) => x.id === it.feature);
+      const why = !f ? (it.feature ? "this feature was deleted" : "pick a feature") : f.available === false ? f.reason ?? "" : null;
+      out.push({
+        type: "grid", key: String(i), id: it.feature, source: it.source, input: it.input ?? 0, title: it.title, columns: it.columns ?? 3,
+        rows: it.source?.kind === "typed" ? it.source.rows : undefined, available: why === null, reason: why === null ? "" : unavailable(why),
+        inputs: inputsOf(defs.find((d) => d.id === it.feature)).filter((_, n) => n !== (it.input ?? 0)),
+      });
     } else if (it.type === "section") out.push({ type: "section", key: String(i), text: it.text || "Section", folded: !!it.folded });
     else if (it.type === "subtab") out.push({ type: "subtab", key: String(i), text: it.text || "Page" });
     else out.push(it);
@@ -93,6 +101,21 @@ export function moveItem<T extends MenuItem>(items: T[], i: number, dir: -1 | 1)
   }
   if (to < 0 || to > rest.length) return null;
   return { items: [...rest.slice(0, to), ...block, ...rest.slice(to)], to, count: block.length };
+}
+
+/** A row dragged onto another one: the same moves as the arrows, repeated until it is there. */
+export function dragItem<T extends MenuItem>(items: T[], from: number, onto: number): { items: T[]; to: number; count: number } | null {
+  const dir = onto > from ? 1 : -1, target = items[onto];
+  const first = from === onto || !target ? null : moveItem(items, from, dir);
+  // A section or page cannot be dropped on one of its own rows.
+  if (!first || (dir > 0 && onto < from + first.count)) return null;
+  let moved = first;
+  while (dir > 0 ? moved.to < moved.items.indexOf(target) : moved.to > moved.items.indexOf(target)) {
+    const next = moveItem(moved.items, moved.to, dir);
+    if (!next) break;
+    moved = next;
+  }
+  return moved;
 }
 
 export function indented(items: MenuItem[]): boolean[] {

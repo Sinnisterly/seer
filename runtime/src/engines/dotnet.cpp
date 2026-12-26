@@ -6,6 +6,7 @@
 #include "core/internal.hpp"
 #include "core/main_thread.hpp"
 #include "engines/bridge_file.hpp"
+#include "engines/bridge_world.hpp"
 #include "engines/common.hpp"
 #include "engines/factories.hpp"
 #include "loathe/guard.hpp"
@@ -41,7 +42,7 @@ using FreeFn = void(__stdcall*)(char*);
 
 const char* kSection = "dotnet";
 
-class DotnetEngine : public Engine
+class DotnetEngine : public BridgeWorld
 {
 public:
     explicit DotnetEngine(std::string label) : m_label(std::move(label))
@@ -74,6 +75,7 @@ public:
         if (a.value("op", "") == "cursor") return call("cursor", a);
         return call(a.value("op", "update") == "poll" ? "menu.poll" : "menu.update", a);
     }
+    json bridge(const std::string& op, const json& args) override { return call(op, args); }
     json tree(const json& a) override { return call("tree", a); }
     json inspect(const json& a) override { return call("inspect", a); }
     json set(const json& a) override { return call("set", a); }

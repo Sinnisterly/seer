@@ -1,9 +1,11 @@
 // Menu Builder: lay out an in-game menu from your features, choose how it looks, see it
 // in a preview drawn like the game's, then send it to the game.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { FeatureDef, FeatureView, Hint, MenuItem, MenuItemType, MenuLayout, MenuStatus, OpenMode, OpenResult, ResolvedMenu, UndoInfo } from "../protocol";
-import { indented, moveItem, resolve, stylesFor } from "../lib/menu";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { FeatureDef, FeatureView, Hint, MenuItem, MenuItemType, MenuLayout, MenuStatus, OpenMode, OpenResult, ResolvedMenu, UndoInfo, WorldStatus } from "../protocol";
+import { indented, dragItem, moveItem, resolve, stylesFor } from "../lib/menu";
 import { MenuPreview } from "./MenuPreview";
+import { PieceDialog } from "./PieceDialog";
+import { isPiece, newPiece, pieceKinds, withPlayerState, worldBlock, type PieceType } from "../lib/pieces";
 import { MenuLookEditor, Upload, useSavedFiles, type SavedFiles } from "./MenuLookEditor";
 import { usedFiles, useMenuFiles } from "../lib/menuFiles";
 import { MENU_ICONS, svgPath } from "../lib/menuIcons";
@@ -81,6 +83,118 @@ function IconPicker({ value, saved, onChange }: { value: string; saved: SavedFil
   );
 }
 
+// One line for each row of the menu. Its settings and Remove are inside it.
+export function BuilderRow({ it, indent, open, onToggle, feats, defs, blocked, set, onEdit, up, down, onMove, onDrag, onDrop, onRemove }: {
+  it: MenuItem & { k: number }; indent?: boolean; open: boolean; onToggle: () => void; feats: FeatureView[]; defs: FeatureDef[]; blocked: string;
+  set: (patch: Partial<MenuItem>) => void; onEdit: () => void; up: boolean; down: boolean; onMove: (dir: -1 | 1, focus: "row" | "up" | "down") => void;
+  onDrag: () => void; onDrop: () => void; onRemove: (said: string) => void;
+}) {
+  const kind = [...itemKinds, ...pieceKinds].find((x) => x.type === it.type)?.label ?? it.type;
+  const feat = it.type === "feature" ? feats.find((f) => f.id === it.id) : undefined;
+  const styles = feat ? stylesFor(feat, !!defs.find((d) => d.id === feat.id)?.choices?.length) : [];
+  const marker = it.type === "section" || it.type === "subtab";
+  const named = it.type === "text" || it.type === "header" || marker || it.type === "reset";
+  const name = it.type === "feature" ? feat?.name ?? (it.id ? `${it.id} (deleted)` : "Pick a feature")
+    : isPiece(it.type) ? it.title || kind
+    : it.type === "all-features" ? `${feats.length} features`
+    : it.text ?? "";
+  return (
+    <li className={`item-row${indent ? " indent" : ""}${marker ? " marker" : ""}`} onDragOver={(e) => { if (e.dataTransfer.types.includes(ROW)) e.preventDefault(); }}
+      onDrop={(e) => { if (e.dataTransfer.types.includes(ROW)) { e.preventDefault(); onDrop(); } }}>
+      <button type="button" className="item-head" draggable data-focus={`${it.k}-row`} aria-expanded={open} onClick={onToggle}
+        onDragStart={(e) => { e.dataTransfer.setData(ROW, String(it.k)); e.dataTransfer.effectAllowed = "move"; onDrag(); }}
+        onKeyDown={(e) => { if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); onMove(e.key === "ArrowUp" ? -1 : 1, "row"); } }}>
+        <span className="item-kind">{kind}</span>
+        <span className="grow ellipsis">{name}</span>
+        <span className="faint" aria-hidden="true">{open ? "\u25BE" : "\u25B8"}</span>
+      </button>
+      {open && (
+        <div className="item-more">
+          {it.type === "feature" && (
+            <label className="grow"><span>Feature</span>
+              <select className="select sm grow" value={it.id ?? ""} onChange={(e) => {
+                const next = feats.find((f) => f.id === e.target.value);
+                // A style the new feature cannot use goes back to the usual one.
+                set({ id: e.target.value, style: next && stylesFor(next).some((s) => s.value === it.style) ? it.style : undefined });
+              }}>
+                <option value="">Pick a feature</option>
+                {feats.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                {it.id && !feats.some((f) => f.id === it.id) && <option value={it.id}>{it.id} (deleted)</option>}
+              </select>
+            </label>
+          )}
+          {named && (
+            <label className="grow"><span>{it.type === "text" || it.type === "header" ? "Text" : `${kind} name`}</span>
+              <input className="input sm grow" value={it.text ?? ""} maxLength={120} onChange={(e) => set({ text: e.target.value })} />
+            </label>
+          )}
+          {it.type === "section" && <label className="item-check"><input type="checkbox" checked={!!it.folded} onChange={(e) => set({ folded: e.target.checked })} /> Starts folded</label>}
+          {styles.length > 1 && (
+            <label><span>Show as</span>
+              <select className="select sm" value={it.style ?? ""} onChange={(e) => set({ style: e.target.value || undefined })}>
+                {styles.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+              </select>
+            </label>
+          )}
+          {feat && (
+            <label className="grow"><span>Help text</span>
+              <input className="input sm grow" value={it.help ?? ""} maxLength={200} placeholder="Optional line under the row" onChange={(e) => set({ help: e.target.value })} />
+            </label>
+          )}
+          {feat && it.style === "dropdown" && !defs.find((d) => d.id === feat.id)?.choices?.length && (
+            <p className="faint">This dropdown has no choices yet, so it shows a number box. To add them, open Features, press Edit on "{feat.name}", and add choices.</p>
+          )}
+          {blocked && <p>Not available in this game: {blocked}</p>}
+          <div className="row item-actions">
+            {isPiece(it.type) && <button type="button" className="btn sm" aria-label={`Edit ${it.title || kind}`} onClick={onEdit}>Edit</button>}
+            <IconBtn icon="up" tip="Move up" focusKey={`${it.k}-up`} disabled={!up} onClick={() => onMove(-1, "up")} />
+            <IconBtn icon="down" tip="Move down" focusKey={`${it.k}-down`} disabled={!down} onClick={() => onMove(1, "down")} />
+            <span className="grow" />
+            <button type="button" className="btn sm ghost" title={marker ? "Its rows stay in the menu" : undefined}
+              onClick={() => onRemove(marker ? `${kind} removed. Its rows stay in the menu.` : "Removed")}><Icon name="x" size={12} /> Remove</button>
+          </div>
+        </div>
+      )}
+    </li>
+  );
+}
+
+// The one button that adds a row. A popover, so Escape and a click outside close it.
+export function AddMenu({ world, onRow, onPiece }: { world: WorldStatus | null; onRow: (type: MenuItemType) => void; onPiece: (type: PieceType) => void }) {
+  const id = useId();
+  const button = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  // Below the button, or above it when there is more room there.
+  const place = () => {
+    const pop = list.current!, at = button.current!.getBoundingClientRect();
+    const below = innerHeight - at.bottom - 12, above = at.top - 12, up = below < pop.scrollHeight && above > below;
+    Object.assign(pop.style, { left: `${at.left}px`, top: up ? "auto" : `${at.bottom + 4}px`, bottom: up ? `${innerHeight - at.top + 4}px` : "auto", maxHeight: `${up ? above : below}px` });
+    pop.querySelector("button")?.focus();
+  };
+  const entry = (label: string, add: () => void, words?: string, why?: string) => (
+    // aria-disabled keeps it focusable, so the reason can be read.
+    <button key={label} type="button" className="add-entry" aria-disabled={!!why} onClick={() => { if (why) return; list.current?.hidePopover(); add(); }}>
+      <span>{label}</span>{(why || words) && <small>{why ? `Not available in this game: ${why}` : words}</small>}
+    </button>
+  );
+  const row = (type: MenuItemType) => entry(itemKinds.find((k) => k.type === type)!.label, () => onRow(type));
+  return (
+    <>
+      <button ref={button} type="button" className="btn sm add-button" popoverTarget={id}><Icon name="plus" size={12} /> Add</button>
+      <div ref={list} id={id} popover="auto" className="add-list" role="group" aria-label="Add a row" onToggle={(e) => { if (e.newState === "open") place(); }}>
+        {row("feature")}
+        {row("all-features")}
+        <h4>Ready-made pieces</h4>
+        {pieceKinds.map((k) => entry(k.label, () => onPiece(k.type), k.tip, worldBlock(k.type, world)))}
+        <h4>Layout</h4>
+        {(["section", "subtab", "header", "text", "separator", "reset"] as const).map(row)}
+      </div>
+    </>
+  );
+}
+
+const ROW = "application/x-seer-row";
+
 export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
   const { t, settings } = useStore();
   const toast = useToast();
@@ -104,25 +218,36 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
   const [fileVersion, setFileVersion] = useState(0);
   const saved = useSavedFiles(() => setFileVersion((v) => v + 1));
   const files = useMenuFiles(usedFiles(layout?.look, tabs), fileVersion);
+  const [world, setWorld] = useState<WorldStatus | null>(null);
+  const [live, setLive] = useState<ResolvedMenu | null>(null);
+  // The piece being set up: k is the row being edited, or none for a new one.
+  const [piece, setPiece] = useState<{ item: MenuItem; k?: number } | null>(null);
   const refocus = useRef<string | null>(null);
   const listRef = useRef<HTMLOListElement>(null);
+  // The one open row of the list, and the row being dragged.
+  const [openRow, setOpenRow] = useState<number | null>(null);
+  const dragged = useRef<number | null>(null);
 
   const loadFeats = useCallback(() => t.request<{ features: FeatureView[]; defs: FeatureDef[] }>("features.list").then((r) => { setFeats(r.features); setDefs(r.defs); }).catch(() => {}), [t]);
   const loadStatus = useCallback(() => t.request<{ status: MenuStatus; hint: Hint }>("menu.status").then((r) => { setStatus(r.status); setHint(r.hint); }).catch(() => {}), [t]);
   const loadUndo = useCallback(() => t.request<{ undo?: UndoInfo | null }>("menu.get").then((r) => { setUndo(r.undo ?? null); return r.undo ?? null; }).catch(() => null), [t]);
+  const loadLive = useCallback(() => t.request<{ menu: ResolvedMenu }>("menu.resolved").then((r) => setLive(r.menu)).catch(() => {}), [t]);
+  const loadWorld = useCallback(() => t.request<WorldStatus>("world.status").then(setWorld).catch(() => {}), [t]);
   // A reload after a reconnect leaves unsaved edits alone.
   const unsaved = useRef(dirty);
   unsaved.current = dirty;
   useLoad(() => {
     t.request<{ layout: MenuLayout; status: MenuStatus; hint: Hint; undo?: UndoInfo | null }>("menu.get").then((r) => { setUndo(r.undo ?? null); if (!unsaved.current) { setLayout(r.layout); setTabs(withKeys(r.layout)); } setStatus(r.status); setHint(r.hint); }).catch(() => {});
     loadFeats();
-  }, [t, loadFeats]);
+    loadLive();
+    loadWorld();
+  }, [t, loadFeats, loadLive, loadWorld]);
   useEffect(() => {
     if (dirty && layout) { drafts.set(t, { layout, tabs, tab }); addEventListener("beforeunload", warnUnsaved); }
     else { drafts.delete(t); removeEventListener("beforeunload", warnUnsaved); }
   }, [t, dirty, layout, tabs, tab]);
   useEvent("features", () => { loadFeats(); if (undo) loadUndo(); });
-  useEvent("menu", loadStatus);
+  useEvent("menu", () => { loadStatus(); loadLive(); });
   useEffect(() => { const id = setInterval(loadStatus, 3000); return () => clearInterval(id); }, [loadStatus]);
 
   // React moves the existing row when its key moves, which can drop focus. Put
@@ -145,6 +270,17 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
   const indents = indented(current?.items ?? []);
   const setItems = (fn: (items: EItem[]) => EItem[]) => editTabs((ts) => ts.map((x, i) => (i === ct ? { ...x, items: fn(x.items) } : x)));
 
+  const drop = (onto: number) => {
+    const from = current?.items.findIndex((x) => x.k === dragged.current) ?? -1;
+    dragged.current = null;
+    const moved = current && from >= 0 ? dragItem(current.items, from, onto) : null;
+    if (!moved) return;
+    setItems(() => moved.items);
+    setAnnounce(`Moved to position ${moved.to + 1} of ${moved.items.length}`);
+  };
+  // A new row opens, so its settings are there to fill in.
+  const addRow = (item: MenuItem) => { const k = seq++; setItems((items) => [...items, { ...item, k }]); setOpenRow(k); };
+
   const move = (idx: number, dir: -1 | 1, focusKey: string) => {
     const moved = current && moveItem(current.items, idx, dir);
     if (!moved) return;
@@ -154,11 +290,18 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
     setAnnounce(`Moved ${rows ? `with its ${rows} ${rows === 1 ? "row" : "rows"} ` : ""}to position ${moved.to + 1} of ${current.items.length}`);
   };
 
-  const preview = useMemo(() => tabs.map((x) => ({ name: x.name, icon: x.icon, items: resolve(x.items, feats, defs) })), [tabs, feats, defs]);
+  const preview = useMemo(() => {
+    const saved = live?.tabs.flatMap((x) => x.items) ?? [];
+    return tabs.map((x) => ({ name: x.name, icon: x.icon, items: withPlayerState(resolve(x.items, feats, defs), saved).map((it) => {
+      const why = worldBlock(it.type, world);
+      return why ? { ...it, available: false, reason: `Not available: ${why}` } : it;
+    }) }));
+  }, [tabs, feats, defs, live, world]);
   const act = async (a: Record<string, unknown>) => {
     try {
       await t.request("menu.act", a);
       loadFeats();
+      loadLive();
     } catch (e) {
       toast("error", "The game did not take it", errText(e));
     }
@@ -227,6 +370,14 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
     else runUndo();
   };
 
+  const openPiece = (item: MenuItem, k?: number) => { loadWorld(); setPiece({ item, k }); };
+  const savePiece = (item: MenuItem) => {
+    const k = piece?.k;
+    setItems((items) => (k === undefined ? [...items, { ...item, k: seq++ }] : items.map((x) => (x.k === k ? { ...item, k } : x))));
+    setPiece(null);
+  };
+  const allItems = tabs.flatMap((x) => x.items);
+
   const popOut = () => {
     const u = new URL(location.href);
     u.searchParams.set("view", "menu");
@@ -259,6 +410,7 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
         footer={<><button className="btn" onClick={() => setAskUndo(false)}>Keep it</button><button className="btn danger" onClick={runUndo}>Undo and lose those changes</button></>}>
         <p style={{ margin: 0 }}>You changed the menu or one of its new features after opening it. Undo puts your menu back the way it was before, so those changes are lost.</p>
       </Dialog>
+      <PieceDialog item={piece?.item ?? null} adding={piece?.k === undefined} items={allItems} feats={feats} defs={defs} world={world} onSave={savePiece} onClose={() => setPiece(null)} />
       {undo && (
         <div className="banner-inline undo-bar" role="note">
           <span className="grow">You opened <bdi className="theirs">{undo.title || "a menu"}</bdi>. Undo puts your menu back the way it was before.</span>
@@ -305,64 +457,21 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
                 <IconPicker value={current.icon ?? ""} saved={saved} onChange={(icon) => editTabs((ts) => ts.map((x, i) => (i === ct ? { ...x, icon } : x)))} />
                 <ol className="item-list" ref={listRef} aria-label={`Items in ${current.name}`}>
                   {current.items.map((it, i) => {
-                    const kind = itemKinds.find((x) => x.type === it.type)?.label;
                     const set = (patch: Partial<MenuItem>) => setItems((items) => items.map((x) => (x.k === it.k ? { ...x, ...patch } : x)));
-                    const feat = it.type === "feature" ? feats.find((f) => f.id === it.id) : undefined;
-                    const styles = feat ? stylesFor(feat, !!defs.find((d) => d.id === feat.id)?.choices?.length) : [];
-                    const marker = it.type === "section" || it.type === "subtab";
                     return (
-                      <li key={it.k} className={`item-row${indents[i] ? " indent" : ""}${marker ? " marker" : ""}`}>
-                        <span className="item-kind">{kind}</span>
-                        {it.type === "feature" && (
-                          <select className="select sm grow" aria-label="Feature" value={it.id ?? ""} onChange={(e) => {
-                            const next = feats.find((f) => f.id === e.target.value);
-                            // A style the new feature cannot use goes back to the usual one.
-                            set({ id: e.target.value, style: next && stylesFor(next).some((s) => s.value === it.style) ? it.style : undefined });
-                          }}>
-                            <option value="">Pick a feature</option>
-                            {feats.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-                            {it.id && !feats.some((f) => f.id === it.id) && <option value={it.id}>{it.id} (deleted)</option>}
-                          </select>
-                        )}
-                        {(it.type === "text" || it.type === "header" || marker || it.type === "reset") && (
-                          <input className="input sm grow" aria-label={it.type === "text" || it.type === "header" ? "Text" : `${kind} name`} value={it.text ?? ""} maxLength={120} onChange={(e) => set({ text: e.target.value })} />
-                        )}
-                        {it.type === "section" && <label className="item-check"><input type="checkbox" checked={!!it.folded} onChange={(e) => set({ folded: e.target.checked })} /> Starts folded</label>}
-                        {(it.type === "separator" || it.type === "all-features") && <span className="grow faint">{it.type === "all-features" ? `${feats.length} features` : ""}</span>}
-                        <IconBtn icon="up" tip="Move up" focusKey={`${it.k}-up`} disabled={!moveItem(current.items, i, -1)} onClick={() => move(i, -1, `${it.k}-up`)} />
-                        <IconBtn icon="down" tip="Move down" focusKey={`${it.k}-down`} disabled={!moveItem(current.items, i, 1)} onClick={() => move(i, 1, `${it.k}-down`)} />
-                        <IconBtn icon="x" danger tip={marker ? `Remove ${kind!.toLowerCase()}, keep its rows` : "Remove"} onClick={() => { setItems((items) => items.filter((x) => x.k !== it.k)); setAnnounce(marker ? `${kind} removed. Its rows stay in the menu.` : "Removed"); }} />
-                        {feat && (
-                          <div className="item-more">
-                            {styles.length > 1 && (
-                              <label><span>Show as</span>
-                                <select className="select sm" value={it.style ?? ""} onChange={(e) => set({ style: e.target.value || undefined })}>
-                                  {styles.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
-                                </select>
-                              </label>
-                            )}
-                            <label className="grow"><span>Help text</span>
-                              <input className="input sm grow" value={it.help ?? ""} maxLength={200} placeholder="Optional line under the row" onChange={(e) => set({ help: e.target.value })} />
-                            </label>
-                            {it.style === "dropdown" && !defs.find((d) => d.id === feat.id)?.choices?.length && (
-                              <p className="faint">This dropdown has no choices yet, so it shows a number box. To add them, open Features, press Edit on "{feat.name}", and add choices.</p>
-                            )}
-                          </div>
-                        )}
-                      </li>
+                      <BuilderRow key={it.k} it={it} indent={indents[i]} open={openRow === it.k} onToggle={() => setOpenRow(openRow === it.k ? null : it.k)}
+                        feats={feats} defs={defs} blocked={worldBlock(it.type, world)} set={set} onEdit={() => openPiece(it, it.k)}
+                        up={!!moveItem(current.items, i, -1)} down={!!moveItem(current.items, i, 1)} onMove={(dir, focus) => move(i, dir, `${it.k}-${focus}`)}
+                        onDrag={() => { dragged.current = it.k; }} onDrop={() => drop(i)}
+                        onRemove={(said) => { setItems((items) => items.filter((x) => x.k !== it.k)); setAnnounce(said); }} />
                     );
                   })}
                 </ol>
+                {current.items.length > 1 && <p className="faint">Open a row to change it. Drag a row, or press Alt and an arrow key on it, to move it.</p>}
                 {current.items.length === 0 && <p className="faint">No items yet. Add some below.</p>}
-                <div className="row" style={{ marginTop: 10, flexWrap: "wrap", gap: 6 }}>
-                  {itemKinds.map((k) => (
-                    <Tip key={k.type} content={k.tip}>
-                      <button className="btn sm" onClick={() => setItems((items) => [...items, { k: seq++, type: k.type, ...(k.type === "feature" ? { id: feats[0]?.id ?? "" } : newItem[k.type]) }])}>
-                        <Icon name="plus" size={12} /> {k.label}
-                      </button>
-                    </Tip>
-                  ))}
-                </div>
+                <AddMenu world={world}
+                  onRow={(type) => addRow({ type, ...(type === "feature" ? { id: feats[0]?.id ?? "" } : newItem[type]) })}
+                  onPiece={(type) => openPiece(newPiece(type, allItems.find((x) => x.type === "esp")?.id))} />
                 {feats.length === 0 && <p className="faint" style={{ marginBottom: 0 }}>You have no features yet. <button className="link" onClick={goFeatures}>Make one first</button>.</p>}
               </>
             )}
@@ -376,7 +485,7 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
             <Seg label="Behind the menu" value={behind} onChange={setBehind} options={[{ value: "checker", label: "Checkered" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
           </div>
           <div className={`card-body preview-stage ${behind}`}>
-            <MenuPreview title={layout.title} hotkey={layout.hotkey} accent={layout.accent || settings?.accent || ""} width={layout.width} look={layout.look} files={files} tabs={preview} onAct={act} />
+            <MenuPreview notices={live?.notices} title={layout.title} hotkey={layout.hotkey} accent={layout.accent || settings?.accent || ""} width={layout.width} look={layout.look} files={files} tabs={preview} onAct={act} />
           </div>
         </section>
       </div>

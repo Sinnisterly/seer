@@ -243,6 +243,8 @@ namespace Loathe.Bridge
 
         public static object Convert(object v, Type t)
         {
+            var picked = v as Dictionary<string, object>;
+            if (picked != null && picked.ContainsKey("object")) return World.Argument(picked, t);
             if (t == typeof(string)) return v == null ? null : System.Convert.ToString(v, CultureInfo.InvariantCulture);
             if (v == null)
             {

@@ -2,6 +2,7 @@
 // font atlas (so no graphics API needs code of its own), backgrounds and icons.
 #pragma once
 #include "self/look.hpp"
+#include "self/pieces.hpp"
 #include "loathe/log.hpp"
 #include "icons.hpp"
 
@@ -30,6 +31,14 @@ inline ImVec4 hex(const std::string& s, float a = 1.f)
     if (s.size() != 7 || s[0] != '#') return ImVec4(0.996f, 0.059f, 0.141f, a);
     unsigned v = strtoul(s.c_str() + 1, nullptr, 16);
     return ImVec4(((v >> 16) & 255) / 255.f, ((v >> 8) & 255) / 255.f, (v & 255) / 255.f, a);
+}
+
+// Black or white text on a color: whichever has more contrast by WCAG relative luminance.
+inline ImVec4 on_color(ImVec4 c)
+{
+    auto linear = [](float v) { return v <= .03928f ? v / 12.92f : std::pow((v + .055f) / 1.055f, 2.4f); };
+    const float l = .2126f * linear(c.x) + .7152f * linear(c.y) + .0722f * linear(c.z);
+    return (l + .05f) / .05f >= 1.05f / (l + .05f) ? ImVec4(0, 0, 0, 1) : ImVec4(1, 1, 1, 1);
 }
 
 // The menu's "look" with every key filled in.
@@ -151,7 +160,7 @@ struct Atlas
         for (auto& [name, max] : wanted) {
             std::vector<uint32_t> p;
             try {
-                p = decode_picture(self::file_bytes(name), max, pictures_[name]);
+                p = decode_picture(name.starts_with("mem:") ? self::icon_bytes(name) : self::file_bytes(name), max, pictures_[name]);
             } catch (const std::exception&) {
             }
             if (darken)

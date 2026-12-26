@@ -6,6 +6,7 @@ import { makeGodot, makeUnity, makeUnreal, sim, type MockEngine } from "./engine
 import * as M from "./memory";
 import { fromUrl, SelfFind, type MockOptions } from "./selffind";
 import { Step6 } from "./step6";
+import { MockPieces } from "./pieces";
 import type { TypeRef } from "../protocol";
 
 type Emit = (event: string, data: unknown) => void;
@@ -99,13 +100,16 @@ export class MockBackend {
   private timer: ReturnType<typeof setInterval>;
   private self: SelfFind;
   private step6: Step6;
+  private newer: MockPieces;
   private tick = 0;
 
   constructor(private emit: Emit, options?: MockOptions) {
     this.engines = { unity: makeUnity(), unreal: makeUnreal(), godot: makeGodot(), native: this.makeNative() };
     this.step6 = new Step6(this.engines, () => this.features.map((f) => f.def), options ?? fromUrl());
+    this.newer = new MockPieces((options ?? fromUrl()).world === "no");
     this.self = new SelfFind({
       options,
+      pieces: this.newer,
       emit: (ev, d) => this.emit(ev, d),
       engines: this.engines,
       features: () => this.features.map((f) => this.view(f)),
@@ -645,7 +649,7 @@ export class MockBackend {
         return { ok: true };
       }
       default: {
-        const r = this.step6.handle(op, a) ?? this.self.handle(op, a);
+        const r = this.step6.handle(op, a) ?? this.newer.handle(op, a) ?? this.self.handle(op, a);
         if (r !== undefined) return r;
         throw new Error("unknown request " + op);
       }

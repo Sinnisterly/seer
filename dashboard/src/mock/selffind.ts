@@ -1,6 +1,7 @@
 // Mock answers for the self-finding ops: game info, search, discover, the value
 // scanner, the in-game menu and the dumper. Kept apart from backend.ts so the
 // shapes are easy to compare with runtime/src/self/*.cpp.
+import type { MockPieces } from "./pieces";
 import { fillLook } from "../lib/menuLooks";
 import type { FeatureDef, FeatureView, GameHistory, Json, MenuTab, DumpChanges } from "../protocol";
 import type { MockEngine } from "./engines";
@@ -14,18 +15,19 @@ type Args = Record<string, Json>;
 type Emit = (event: string, data: unknown) => void;
 
 // Which situation the mock pretends to be in. In a browser: ?history=new and ?menu=1.
-export interface MockOptions extends Step6Options { history?: GameHistory["state"]; mainMenu?: boolean; engine?: string; changes?: DumpChanges["state"]; failed?: boolean }
+export interface MockOptions extends Step6Options { history?: GameHistory["state"]; mainMenu?: boolean; engine?: string; world?: "no"; changes?: DumpChanges["state"]; failed?: boolean }
 
 export function fromUrl(): MockOptions {
   const q = new URLSearchParams(globalThis.location?.search ?? "");
   return {
     history: (q.get("history") as GameHistory["state"] | null) ?? undefined, mainMenu: q.has("menu"),
-    engine: q.get("engine") ?? undefined, list: q.get("list") ?? undefined, usedby: q.get("usedby") ?? undefined, versions: q.get("versions") ?? undefined, changes: (q.get("changes") as DumpChanges["state"] | null) ?? undefined, failed: q.has("failed"),
+    engine: q.get("engine") ?? undefined, world: q.get("world") === "no" ? "no" : undefined, list: q.get("list") ?? undefined, usedby: q.get("usedby") ?? undefined, versions: q.get("versions") ?? undefined, changes: (q.get("changes") as DumpChanges["state"] | null) ?? undefined, failed: q.has("failed"),
   };
 }
 
 interface Hooks {
   options?: MockOptions;
+  pieces: MockPieces;
   emit: Emit;
   engines: Record<string, MockEngine>;
   features: () => FeatureView[];
@@ -153,7 +155,10 @@ export class SelfFind {
         if (a.op === "close") this.visible = false;
         else if (a.op === "input") this.h.input(a);
         else if (a.op === "reset") this.h.reset();
-        else if (a.op !== "typing" && a.op !== "place") this.h.act(a);   // the mock has no hotkeys to hold back
+        else if (a.op !== "typing" && a.op !== "place") {   // the mock has no hotkeys to hold back
+          if (!this.h.pieces.act(a, (id) => this.h.features().find((f) => f.id === id)?.name)) this.h.act(a);
+          this.h.emit("menu", { revision: Date.now() });
+        }
         return { ok: true };
       case "menu.files": return { files: this.savedFiles(), gameFonts: ["Data/Fonts/GameSans.ttf"] };
       case "menu.file.get": {
@@ -366,10 +371,10 @@ export class SelfFind {
 
   private resolved() {
     const feats = this.h.features(), defs = this.h.defs();
-    const tabs = (this.layout.tabs as unknown as MenuTab[]).map((t) => ({ name: t.name, icon: t.icon ?? "", items: resolve(t.items, feats, defs) }));
+    const tabs = (this.layout.tabs as unknown as MenuTab[]).map((t) => ({ name: t.name, icon: t.icon ?? "", items: this.h.pieces.decorate(resolve(t.items, feats, defs)) }));
     return {
       title: this.layout.title, hotkey: this.layout.hotkey, accent: this.layout.accent || "#FE0F24", width: this.layout.width,
-      look: fillLook(this.layout.look), place: { x: -1, y: -1, scale: 1 }, tabs,
+      look: fillLook(this.layout.look), place: { x: -1, y: -1, scale: 1 }, tabs, notices: this.h.pieces.messages,
     };
   }
 
