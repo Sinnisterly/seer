@@ -62,6 +62,7 @@ namespace Loathe.Bridge
             // Objects in the scenes (main thread).
             var objects = Pump.Run(() => SearchObjects(ql)) as List<object>;
             if (objects != null) results.AddRange(objects);
+            if (J.Str(a, "only") == "objects") return J.Obj("results", results, "query", q);
 
             // Classes and members (any thread).
             // Values (fields and properties) get their own budget so a long list of methods cannot push them out.

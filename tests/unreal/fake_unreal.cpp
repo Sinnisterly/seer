@@ -53,6 +53,15 @@ static volatile U g_world, g_cached_world, g_twin_world;
 template <int N> __declspec(noinline) void UseWorld() { if (g_world == N) OutputDebugStringA("world"); }
 template <int N> __declspec(noinline) void UseTwin() { if (g_twin_world == N) OutputDebugStringA("twin"); }
 
+// Native functions with known callers, for "used by": a thunk calls its real function and a helper.
+static volatile int g_ran;
+__declspec(noinline) void Helper() { g_ran = g_ran + 1; }
+__declspec(noinline) void RealOne() { g_ran = g_ran + 2; }
+__declspec(noinline) void RealTwo() { RealOne(); g_ran = g_ran + 3; }
+__declspec(noinline) void PlainCaller() { RealOne(); g_ran = g_ran + 4; }
+__declspec(noinline) void ExecOne() { Helper(); RealOne(); g_ran = g_ran + 5; }
+__declspec(noinline) void ExecTwo() { Helper(); RealTwo(); g_ran = g_ran + 6; }
+
 // ---- names ----------------------------------------------------------------
 
 alignas(16) static uint8_t g_name_pool[0x10 + 8 * 64];  // FNamePool: lock, CurrentBlock, CurrentByteCursor, Blocks
@@ -337,7 +346,7 @@ static void world()
     at<U>(prop(weapon, "ByteProperty", "Mode", b + 0x1E, 1), F.own) = weapon_enum;
 
     U pawn = make_class("Pawn", "Actor", g_engine);
-    prop(pawn, "FloatProperty", "Health", b + 0x40, 4);
+    U health = prop(pawn, "FloatProperty", "Health", b + 0x40, 4);
     prop(pawn, "Int64Property", "Gold", b + 0x48, 8);
     refers(prop(pawn, "StructProperty", "Stats", b + 0x50, 8), stats);
     refers(prop(pawn, "StructProperty", "Location", b + 0x58, 3 * w), vector);
@@ -351,7 +360,8 @@ static void world()
     at<U>(ammo, F.own + 8) = new_property("IntProperty", "AmmoById", ammo, 4, 4);
     prop(pawn, "StrProperty", "Title", b + 0xE0, 16);
     refers(prop(pawn, "ObjectProperty", "Weapon", b + 0xF0, 8), weapon);
-    bits(prop(pawn, "BoolProperty", "bGodMode", b + 0xF8, 1), 1);
+    U god_mode = prop(pawn, "BoolProperty", "bGodMode", b + 0xF8, 1);
+    bits(god_mode, 1);
     U unlocked = prop(pawn, "SetProperty", "Unlocked", b + 0x100, 80);
     at<U>(unlocked, F.own) = new_property("IntProperty", "Unlocked", unlocked, 0, 4);
 
@@ -421,6 +431,27 @@ static void world()
 
     kind = prop(function(hero_cheats, "GiveGodWeapon", 0x04020400), "EnumProperty", "Kind", 0, 1, Parm);
     at<U>(kind, F.own + 8) = weapon_enum;
+    // Blueprint code that names properties and functions, and one damaged Script array.
+    auto script = [&](const char* name, std::vector<std::pair<int, U>> code, int extra = 0) {
+        U f = function(C["BP_Hero_C"], name, 0x08000000), data = alloc(128);
+        int n = 0;
+        for (auto [op, pointer] : code) {
+            at<uint8_t>(data, n++) = (uint8_t)op;
+            if (pointer) at<U>(data, n) = pointer, n += sizeof(U);
+        }
+        at<uint8_t>(data, n++) = 0x53;  // EX_EndOfScript
+        at<U>(f, F.size + 8) = data, at<int>(f, F.size + 16) = n + extra, at<int>(f, F.size + 20) = n;
+    };
+    script("UseWrite", { { 0x0F, health }, { 0x01, health } });
+    script("UseRead", { { 0x01, health } });
+    script("UseBool", { { 0x14, 0 }, { 0x01, god_mode } });
+    script("UseCall", { { 0x1C, g_set_health }, { 0x16, 0 } });
+    script("Damaged", { { 0x01, health } }, 64);
+    make_class("Relay", "Object", g_engine), C.erase("Relay");  // an engine class of the same name, which loses to the game's
+    U relay = make_class("Relay", "Object", g_game);
+    U one = function(relay, "RelayOne", 0x04020401), two = function(relay, "RelayTwo", 0x04020401);
+    at<U>(one, F.func_flags + Func) = (U)&ExecOne, at<U>(two, F.func_flags + Func) = (U)&ExecTwo;
+    PlainCaller();
     make_class("WidgetBlueprintGeneratedClass", "Class", g_engine);
     U hud = alloc(0x300);
     add(hud, C["WidgetBlueprintGeneratedClass"], "HudWidget_C", package("/Game/Hud"));

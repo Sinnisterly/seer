@@ -1,5 +1,6 @@
 // Native explorer: modules, targets, registered structs and raw addresses.
 #include "core/internal.hpp"
+#include "engines/common.hpp"
 #include "engines/factories.hpp"
 #include "loathe/image.hpp"
 #include "loathe/memory.hpp"
@@ -9,13 +10,76 @@
 #include "loathe/util.hpp"
 #include "self/self.hpp"
 
+#include <windows.h>
+
 #include <cmath>
 #include <format>
+#include <map>
+#include <set>
 #include <stdexcept>
 
 namespace loathe::engines {
 
 namespace {
+
+// Names for function starts: an offset target, an export, a virtual table slot, else module+offset.
+std::map<uintptr_t, std::string> function_names(const Image& img, const std::set<uintptr_t>& funcs)
+{
+    std::map<uintptr_t, std::string> out;
+    auto name = [&](uintptr_t at, const std::string& text) { if (funcs.contains(at) && !text.empty()) out.emplace(at, text); };
+    for (auto& t : targets::list()) name(t.address, t.name);
+
+    const uintptr_t base = img.base();
+    const auto pe = base + val_at<int32_t>(base + 0x3C);
+    const auto dir = val_at<IMAGE_DATA_DIRECTORY>(pe + offsetof(IMAGE_NT_HEADERS, OptionalHeader.DataDirectory));
+    if (const auto ex = val_at<IMAGE_EXPORT_DIRECTORY>(base + dir.VirtualAddress); dir.VirtualAddress)
+        for (DWORD i = 0; i < ex.NumberOfNames && i < 0x10000; i++) {
+            const auto ordinal = val_at<uint16_t>(base + ex.AddressOfNameOrdinals + i * 2);
+            const auto at = base + val_at<uint32_t>(base + ex.AddressOfFunctions + ordinal * 4);
+            if (funcs.contains(at)) name(at, mem::read_cstr(base + val_at<uint32_t>(base + ex.AddressOfNames + i * 4), 256));
+        }
+
+    constexpr uintptr_t P = sizeof(void*);
+    std::map<uintptr_t, uintptr_t> slots;  // function -> one pointer to it in the program's data
+    for (auto& r : img.data()) {
+        if (!mem::readable(r.begin, r.end - r.begin)) continue;
+        for (uintptr_t at = r.begin; at + P <= r.end; at += P)
+            if (const auto v = *reinterpret_cast<const uintptr_t*>(at); funcs.contains(v) && !out.contains(v)) slots.emplace(v, at);
+    }
+    for (auto& [func, slot] : slots)
+        for (uintptr_t k = 0, table = slot; k < 64 && img.contains(table - P); k++, table -= P) {
+            const auto meta = ptr_at(table - P);
+            if (!img.contains(meta) || img.in_code(meta)) continue;
+            if (const auto cls = img.rtti_name(reinterpret_cast<uintptr_t>(&table)); !cls.empty()) {
+                name(func, std::format("{}::virtual_{}", cls, k));
+                break;
+            }
+        }
+    for (uintptr_t f : funcs) out.emplace(f, place(f));
+    return out;
+}
+
+// func_of, and for a small function with no unwind entry the start after the padding before it.
+std::optional<uintptr_t> start_of(const Image& img, uintptr_t at)
+{
+    if (auto f = img.func_of(at)) return f;
+    for (uintptr_t p = at & ~uintptr_t(0xF); p > at - 0x1000 && img.in_code(p); p -= 0x10)
+        if (const auto before = val_at<uint8_t>(p - 1); before == 0xCC || before == 0x90 || before == 0xC3) return p;
+    return std::nullopt;
+}
+
+// {id: "0x..", "Game.exe+0x1E40" or "tgt:<target>"}, or {address} or {module, rva}.
+uintptr_t asked_address(const json& a)
+{
+    std::string id = a.value("id", a.value("address", ""));
+    if (id.rfind("tgt:", 0) == 0) return targets::address(id.substr(4));
+    std::string module = a.value("module", ""), offset = a.value("rva", "");
+    if (const auto plus = id.rfind('+'); plus != std::string::npos) module = id.substr(0, plus), offset = id.substr(plus + 1);
+    if (module.empty()) return (uintptr_t)util::parse_hex(id).value_or(0);
+    const auto m = scan::module(module);
+    const auto rva = util::parse_hex(offset);
+    return m && rva && *rva < m->size ? m->base + (uintptr_t)*rva : 0;
+}
 
 class NativeEngine : public Engine
 {
@@ -87,6 +151,48 @@ public:
             return { { "title", s->name }, { "type", "struct" }, { "sections", json::array({ { { "name", "Fields" }, { "members", rows } } }) } };
         }
         throw std::runtime_error("pick a module, target or struct");
+    }
+
+    json used_by(const json& a) override
+    {
+        uintptr_t at = asked_address(a);
+        if (!at) throw std::runtime_error("Give a function or an address, such as Game.exe+0x1E40.");
+        const auto module = module_at(at);
+        const auto img = module ? Image::open(*module) : nullptr;
+        if (!img)
+            return { { "ready", true }, { "rows", json::array() }, { "more", 0 }, { "code", false },
+                     { "note", "That address is not inside a program file, so no code can name it directly." } };
+
+        const bool code = img->in_code(at), from = a.value("dir", "") == "from";
+        std::string note;
+        if (code)
+            if (const auto start = start_of(*img, at); start && *start != at) {
+                at = *start;
+                note = "That address is inside " + place(at) + ", so this is about the whole function. ";
+            }
+        std::vector<std::pair<uintptr_t, const char*>> found;
+        if (from) {
+            if (code)
+                for (auto f : calls_from(*img, at)) found.emplace_back(f, "calls");
+            note += code ? "Only direct calls show. Calls through a pointer or a virtual table cannot be seen."
+                         : "Only a function uses other things, and this address is data.";
+        } else {
+            std::set<uintptr_t> seen;
+            if (code)
+                for (auto f : img->callers(at, 1000)) seen.insert(f), found.emplace_back(f, "calls");
+            for (auto ref : img->code_refs(at, 1000))
+                if (const auto f = start_of(*img, ref); f && seen.insert(*f).second) found.emplace_back(*f, "uses");
+            note += code ? "Seer looked for code that calls or names this function. Calls through a pointer or a virtual table cannot be seen."
+                         : "Seer looked for code that names this address directly. Code that reaches it through a pointer does not show.";
+        }
+        const size_t more = found.size() > 300 ? found.size() - 300 : 0;
+        found.resize(found.size() - more);
+        std::set<uintptr_t> funcs;
+        for (auto& [f, how] : found) funcs.insert(f);
+        const auto names = function_names(*img, funcs);
+        json rows = json::array();
+        for (auto& [f, how] : found) rows.push_back({ { "how", how }, { "id", util::hex(f) }, { "title", names.at(f) } });
+        return { { "ready", true }, { "rows", rows }, { "more", more }, { "code", true }, { "note", note } };
     }
 
     json set(const json&) override { throw std::runtime_error("use the memory view to edit native values"); }

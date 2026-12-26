@@ -178,6 +178,20 @@ std::vector<Insn> Image::decode_range(uintptr_t a, uintptr_t b, size_t max) cons
     return out;
 }
 
+std::vector<Image::Branch> Image::branches(uintptr_t a, uintptr_t b) const
+{
+    std::vector<Branch> out;
+    std::vector<uint8_t> code(std::min<size_t>(b > a ? b - a : 0, 1 << 16));
+    if (code.empty() || !mem::read(a, code.data(), code.size())) return out;
+    ZydisDecodedInstruction ins;
+    for (size_t i = 0; i < code.size() && ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&decoder(), nullptr, code.data() + i, code.size() - i, &ins)); i += ins.length) {
+        const bool call = ins.meta.category == ZYDIS_CATEGORY_CALL;
+        if ((call || ins.meta.category == ZYDIS_CATEGORY_UNCOND_BR || ins.meta.category == ZYDIS_CATEGORY_COND_BR) && ins.raw.imm[0].is_relative)
+            out.push_back({ static_cast<uintptr_t>(a + i + ins.length + ins.raw.imm[0].value.s), call });
+    }
+    return out;
+}
+
 std::optional<uintptr_t> Image::func_of(uintptr_t a) const
 {
     if (!contains(a)) return std::nullopt;
@@ -215,26 +229,36 @@ std::optional<uintptr_t> Image::func_of(uintptr_t a) const
 
 std::optional<uintptr_t> Image::func_end(uintptr_t start) const
 {
+    uintptr_t next_func = UINTPTR_MAX;
 #if defined(_WIN64)
     if (m_pdata) {
         auto rf = static_cast<const RUNTIME_FUNCTION*>(m_pdata);
         uint32_t r = rva(start);
         auto it = std::lower_bound(rf, rf + m_pdata_count, r, [](const RUNTIME_FUNCTION& f, uint32_t v) { return f.BeginAddress < v; });
         if (it != rf + m_pdata_count && it->BeginAddress == r) return m_mod.base + it->EndAddress;
+        // A small function without an entry of its own still ends before the next one that has one.
+        if (it != rf + m_pdata_count) next_func = m_mod.base + it->BeginAddress;
     }
 #endif
-    // Decode until a ret followed by padding.
-    uintptr_t a = start;
-    for (int n = 0; n < 8192; n++) {
-        auto i = decode(a);
-        if (!i) return std::nullopt;
-        a += i->len;
-        if (i->is_ret) {
-            uint8_t next = 0;
-            if (!mem::read(a, &next, 1) || next == 0xCC || next == 0x90) return a;
-        }
+    // Decode until a ret followed by padding, or a jump followed by int3, which is how a tail call ends one.
+    std::vector<uint8_t> code(1 << 15);
+    while (!mem::read(start, code.data(), code.size())) {  // near the end of a mapping: read what we can
+        if (code.size() == 1) return std::nullopt;
+        code.resize(code.size() / 2);
     }
-    return a;
+    ZydisDecodedInstruction ins;
+    size_t i = 0;
+    for (int n = 0; n < 8192 && i < code.size(); n++) {
+        if (start + i >= next_func) return next_func;
+        if (!ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&decoder(), nullptr, code.data() + i, code.size() - i, &ins))) return std::nullopt;
+        i += ins.length;
+        const bool ret = ins.meta.category == ZYDIS_CATEGORY_RET, jump = ins.meta.category == ZYDIS_CATEGORY_UNCOND_BR;
+        if (!ret && !jump) continue;
+        uint8_t next = 0xCC;
+        mem::read(start + i, &next, 1);
+        if (next == 0xCC || (ret && next == 0x90)) return start + i;
+    }
+    return start + i;
 }
 
 std::vector<uintptr_t> Image::find_string(const std::string& s, bool wide_too) const

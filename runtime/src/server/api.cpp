@@ -178,6 +178,23 @@ Engine* engine_arg(const json& a)
     return e;
 }
 
+// A row from the saved list names its type instead of a live id. Adds the id the game has for
+// it now. Without required, a type the game has not loaded is left without one.
+json live_args(Engine& e, json a, bool required = true)
+{
+    const auto type = a.find("type");
+    if (type == a.end() || a.contains("id")) return a;
+    if (!type->is_object()) throw Fail("type must be an object");
+    std::string name;
+    for (const char* key : { "name", "full" })
+        if (auto it = type->find(key); it != type->end() && it->is_string()) name = it->get<std::string>();
+    if (name.empty()) throw Fail("type needs a name");
+    const std::string id = e.class_id(*type);
+    if (!id.empty()) a["id"] = id;
+    else if (required) throw Fail(std::format("The game has not loaded {} right now.", name));
+    return a;
+}
+
 // ---------- watches ----------
 
 struct Watch
@@ -341,16 +358,25 @@ std::map<std::string, Handler>& table()
             return out;
         };
         h["explorer.tree"] = [](const json& a) { return engine_arg(a)->tree(a); };
-        h["explorer.inspect"] = [](const json& a) { return engine_arg(a)->inspect(a); };
+        h["explorer.inspect"] = [](const json& a) {
+            Engine* e = engine_arg(a);
+            return e->inspect(live_args(*e, a));
+        };
         h["explorer.set"] = [](const json& a) { return engine_arg(a)->set(a); };
         h["explorer.invoke"] = [](const json& a) { return engine_arg(a)->invoke(a); };
         h["explorer.classes"] = [](const json& a) { return engine_arg(a)->classes(a); };
-        h["explorer.class"] = [](const json& a) { return engine_arg(a)->class_info(a); };
-        h["explorer.search"] = [](const json& a) {
+        h["explorer.class"] = [](const json& a) {
             Engine* e = engine_arg(a);
-            json r = e->search(a);
-            return r.is_null() ? self::search_generic(*e, a) : r;
+            return e->class_info(live_args(*e, a));
         };
+        h["explorer.search"] = [](const json& a) { return self::explorer_search(*engine_arg(a), a); };
+
+        // ---- the search list and saved versions ----
+        h["types.status"] = [](const json& a) { return self::types_status(*engine_arg(a)); };
+        h["types.build"] = [](const json& a) { return self::types_build(*engine_arg(a), a); };
+        h["versions.list"] = [](const json& a) { return self::versions_list(a.contains("engine") ? *engine_arg(a) : *engines::primary()); };
+        h["versions.compare"] = [](const json& a) { return self::versions_compare(a.contains("engine") ? *engine_arg(a) : *engines::primary(), a); };
+        h["versions.changes"] = [](const json& a) { return self::versions_changes(a); };
 
         // Discover rows carry an engine ref. These read and change it without the Explorer.
         h["ref.read"] = [](const json& a) {
@@ -386,11 +412,16 @@ std::map<std::string, Handler>& table()
             }
             return json{ { "values", out } };
         };
+        h["explorer.usedby"] = [](const json& a) {
+            Engine* e = engine_arg(a);
+            return self::explorer_used_by(*e, live_args(*e, a, false));
+        };
         h["explorer.locate"] = [](const json& a) {
             Engine* e = engines::get(a.value("engine", "native"));
             if (!e) throw Fail("that engine is not running");
-            json r = e->locate(a);
-            return r.is_null() ? json{ { "id", a.value("id", "") }, { "name", a.value("member", "") }, { "live", false } } : r;
+            const json args = live_args(*e, a);
+            json r = e->locate(args);
+            return r.is_null() ? json{ { "id", args.value("id", "") }, { "name", args.value("member", "") }, { "live", false } } : r;
         };
         h["ref.call"] = [](const json& a) {
             json r = a.value("ref", json::object());

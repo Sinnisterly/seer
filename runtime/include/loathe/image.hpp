@@ -43,6 +43,9 @@ public:
 
     std::optional<Insn> decode(uintptr_t a) const;
     std::vector<Insn> decode_range(uintptr_t a, uintptr_t b, size_t max = 4096) const;
+    // Where the direct calls and jumps in a range go. Much faster than decode_range, for reading a whole game.
+    struct Branch { uintptr_t target; bool is_call; };
+    std::vector<Branch> branches(uintptr_t a, uintptr_t b) const;
 
     std::optional<uintptr_t> func_of(uintptr_t a) const;     // start of the function holding a
     std::optional<uintptr_t> func_end(uintptr_t start) const;

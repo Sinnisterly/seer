@@ -3,6 +3,7 @@
 #include "core/internal.hpp"
 #include "core/types.hpp"
 #include "core/unity_close.hpp"
+#include "loathe/image.hpp"
 #include "loathe/json.hpp"
 #include "loathe/memory.hpp"
 #include "loathe/targets.hpp"
@@ -70,6 +71,33 @@ inline int64_t jnum(const json& j, const char* key, int64_t fallback)
 inline uintptr_t ptr_at(uintptr_t a) { return a ? mem::read_ptr(a).value_or(0) : 0; }
 
 template <class T> T val_at(uintptr_t a, T fallback = T{}) { return mem::read<T>(a).value_or(fallback); }
+
+// Where a function goes: its direct calls, and the jumps that leave it (tail calls).
+inline std::vector<uintptr_t> calls_from(const Image& img, uintptr_t func)
+{
+    std::vector<uintptr_t> out;
+    const auto end = img.func_end(func);
+    if (!end) return out;
+    for (auto& [target, is_call] : img.branches(func, *end))
+        if (img.in_code(target) && (is_call || target < func || target >= *end) && std::find(out.begin(), out.end(), target) == out.end())
+            out.push_back(target);
+    return out;
+}
+
+// The loaded module that holds an address.
+inline std::optional<scan::Module> module_at(uintptr_t a)
+{
+    for (auto& m : scan::modules())
+        if (a >= m.base && a - m.base < m.size) return m;
+    return std::nullopt;
+}
+
+// "Game.exe+0x1E40", or the plain address outside every module.
+inline std::string place(uintptr_t a)
+{
+    const auto m = module_at(a);
+    return m ? m->name + "+" + util::hex(a - m->base) : util::hex(a);
+}
 
 template <class T> json read_json(uintptr_t addr)
 {

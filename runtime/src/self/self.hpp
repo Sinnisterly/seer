@@ -3,8 +3,10 @@
 // in it without names (value scanner) or write everything out (dumper).
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "loathe/engine.hpp"
 #include "loathe/json.hpp"
@@ -54,6 +56,25 @@ bool dump_write(const std::string& rel, const std::string& text);
 // IL2CPP global-metadata.dat: checks the file next to the game, tries simple verified fixes,
 // then looks for a clean copy in memory. Writes what it finds to dump/il2cpp/.
 json dump_il2cpp_metadata();
+
+// ---- saved type lists (changes.cpp) ----
+// Each throws std::runtime_error with a message for the user.
+std::mutex& lists_mutex();  // held while a list file is renamed, removed or read
+json versions_list(const Engine& e);
+json versions_compare(const Engine& e, const json& args);  // {from, to}
+json versions_changes(const json& args);                   // {key, what?, query?, offset?, limit?}
+// Names of the user's features and bindings that use a class, or one of its members.
+std::vector<std::string> used_in(const std::string& full, const std::string& name, const std::string& ns, const std::string& path,
+                                 const std::string& member);
+
+// ---- the search list (typelist.cpp) ----
+std::mutex& type_mutex();  // held by a dump, or while a list is made: never both
+json types_status(Engine& e);
+json types_build(Engine& e, const json& args);  // {refresh?}
+void types_stop();
+json explorer_search(Engine& e, const json& args);
+// args as explorer.usedby, with id filled in when the game has the type.
+json explorer_used_by(Engine& e, const json& args);
 
 // ---- in-game menu and status hint (menu.cpp) ----
 // Who draws the menu: "imgui", "desktop", "unity", "godot", "in-tab" or "none", and why.

@@ -58,12 +58,13 @@ function pickRef(engine: EngineId, insp: Inspection, m: Member): Picked | null {
     };
   }
   if (engine === "unreal") {
-    if (m.kind === "method") return { engine, label: `${insp.type}.${m.name}`, ref: { engine: "unreal", class: insp.type, function: m.name }, valueType: "float", isMethod: true,
+    const page = insp.type === "class", cls = page ? insp.title : insp.type;
+    if (m.kind === "method") return { engine, label: `${cls}.${m.name}`, ref: { engine: "unreal", class: cls, function: m.name }, valueType: "float", isMethod: true,
       boolArg: Array.isArray(m.params) && m.params.length === 1 && m.params[0].startsWith("bool") };
     if (!m.offset) return null;
-    const entry: Record<string, Json> = { class: insp.type, property: m.name, type: m.type };
-    if (insp.title) entry.object = insp.title;
-    return { engine, label: `${insp.type}.${m.name}`, ref: { engine: "unreal", ...entry }, valueType: valueTypeOf(engine, m.type), value: m.value, pin: { section: "unreal.bindings", name: `${insp.type}.${m.name}`, entry } };
+    const entry: Record<string, Json> = { class: cls, property: m.name, type: m.type };
+    if (insp.title && !page) entry.object = insp.title;
+    return { engine, label: `${cls}.${m.name}`, ref: { engine: "unreal", ...entry }, valueType: valueTypeOf(engine, m.type), value: m.value, pin: { section: "unreal.bindings", name: `${cls}.${m.name}`, entry } };
   }
   if (engine === "godot") {
     if (m.ref) {

@@ -66,6 +66,15 @@ async function check(version) {
       assert.equal(row("NetDriverName").value, "GameNetDriver_6");
       assert.match(g.raw(), /9007199254740993/);
     });
+    await test("a class opens as a type, and its members open on a live object", async () => {
+      const type = { full: "Pawn" }, cls = await g.ask("explorer.locate", { engine, type });
+      const at = await g.ask("explorer.locate", { engine, type, member: "Health" });
+      assert.deepEqual([cls.name, at.live, at.name], ["Pawn", true, "Hero_0"]);
+      const types = await g.ask("explorer.inspect", { engine, id: cls.id });
+      const names = (section) => types.sections.find((s) => s.name === section).members.map((m) => m.name);
+      assert.deepEqual([types.type, types.title], ["class", "Pawn"]);
+      assert.ok(names("Live objects").includes("Hero_0") && names("Properties").includes("Health"));
+    });
     await test("edits", async () => {
       const set = async (member, v) => (await g.ask("explorer.set", { engine, id: hero.id, member, value: v })).value;
       assert.equal(await set("Health", 60), 60);
@@ -147,6 +156,34 @@ async function check(version) {
       await g.ask("ref.call", { ref: { engine, ...item("HeroCheatManager.ForceGetItem").ref }, args: [] });
       const classes = await g.ask("explorer.classes", { engine, filter: "BP_Hero" });
       assert.deepEqual(classes.classes.map((c) => c.name), ["BP_Hero_C"]);
+    });
+    await test("used by", async () => {
+      const id = async (name) => (await g.ask("explorer.classes", { engine, filter: name })).classes.find((c) => c.name === name && c.ns !== "/Script/Engine" || name !== "Relay" && c.name === name).id;
+      const usedBy = async (cls, member, dir) => {
+        const at = await id(cls);
+        for (;;) {
+          const r = await g.ask("explorer.usedby", { engine, id: at, member, dir });
+          if (r.ready) return r;
+        }
+      };
+      const uses = async (...a) => (await usedBy(...a)).rows.map((r) => `${r.how} ${r.title}`).sort();
+      const health = await usedBy("Pawn", "Health");
+      assert.deepEqual(health.rows.map((r) => `${r.how} ${r.title}`).sort(), ["uses BP_Hero_C.UseRead", "writes BP_Hero_C.UseWrite"]);
+      assert.match(health.note, /C\+\+ code that uses this cannot be seen\. Blueprint functions that could not be read: 1\./);
+      assert.deepEqual(await uses("Pawn", "bGodMode"), ["writes BP_Hero_C.UseBool"]);
+      assert.deepEqual(await uses("Pawn", "SetHealth"), ["calls BP_Hero_C.UseCall"]);
+      assert.deepEqual(await uses("BP_Hero_C", "UseWrite", "from"), ["writes Pawn.Health"]);
+      assert.deepEqual(await uses("BP_Hero_C", "UseCall", "from"), ["calls Pawn.SetHealth"]);
+      // A type from the saved list, or an open object that only knows its class name.
+      for (const type of [{ path: "/Script/ShooterGame.Relay", name: "URelay" }, { full: "Relay" }])
+        assert.ok((await g.ask("explorer.usedby", { engine, type, member: "RelayOne" })).code !== undefined);
+      // Without the function flags native code is not looked for.
+      if (version === "blind") return;
+      const one = await uses("Relay", "RelayOne");
+      assert.equal(one.length, 2, one.join());
+      assert.match(one[0], /^calls FakeUE-Win64-Shipping\.exe\+0x/);
+      assert.equal(one[1], "calls Relay.RelayTwo");
+      assert.deepEqual(await uses("Relay", "RelayTwo", "from"), ["calls Relay.RelayOne"]);
     });
     await test("dump", async () => {
       const r = await g.ask("dump.run", { parts: ["engine"] });

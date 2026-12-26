@@ -180,6 +180,57 @@ namespace UnityEngine
 
 class Regression
 {
+    static void UsedBySteps()
+    {
+        Func<Type, string> idOf = t => "t:" + t.AssemblyQualifiedName;
+        Func<Type, string, string, System.Collections.Generic.Dictionary<string, object>> ask = (t, member, dir) =>
+            (System.Collections.Generic.Dictionary<string, object>)UsedBy.Find(J.Obj("id", idOf(t), "member", member, "dir", dir));
+        Func<Type, string, string, string[]> rows = (t, member, dir) =>
+            ((System.Collections.Generic.List<object>)ask(t, member, dir)["rows"]).Cast<System.Collections.Generic.Dictionary<string, object>>()
+                .Select(r => r["how"] + " " + r["title"] + (r.ContainsKey("via") ? " via " + r["via"] : "")).ToArray();
+        Action<string[], string> has = (found, row) => Expect(found.Contains(row), "used by: no \"" + row + "\" in " + string.Join("; ", found));
+
+        // A slice at a time: not ready at first, then ready.
+        UsedBy.SliceMs = 0;
+        var first = ask(typeof(UsedBody), "Hp", "");
+        Expect(!(bool)first["ready"] && Convert.ToInt64(first["done"]) < Convert.ToInt64(first["total"]), "used by: the first slice was not partial");
+        UsedBy.SliceMs = 100;
+        var reply = ask(typeof(UsedBody), "Hp", "");
+        for (int i = 0; i < 1000 && !(bool)reply["ready"]; i++) reply = ask(typeof(UsedBody), "Hp", "");
+        Expect((bool)reply["ready"] && (bool)reply["code"], "used by: never ready");
+
+        var hp = rows(typeof(UsedBody), "Hp", "");
+        foreach (var row in new[] { "writes UsedBody.Hurt", "reads UsedBody.Hurt", "reads UsedBody.Look", "writes UsedBody.Later",
+                                    "writes UsedBody.Regen", "writes UsedBody.Wait" }) has(hp, row);
+        var gold = rows(typeof(UsedBody), "Gold", "");
+        has(gold, "writes UsedBody.Spend");
+        has(gold, "reads UsedBody.Spend");
+        has(rows(typeof(UsedChild), "Die", ""), "calls UsedCaller.Kill via UsedBody.Die");
+        has(rows(typeof(UsedBody), "", ""), "creates UsedBody.Make");
+        var from = rows(typeof(UsedBody), "Hurt", "from");
+        has(from, "writes UsedBody.Hp");
+        has(from, "reads UsedBody.Hp");
+        has(rows(typeof(UsedBox<int>), "Item", ""), "writes UsedBox`1.Put");
+        has(rows(typeof(UsedBox<>), "Put", ""), "calls UsedCaller.Fill");
+        try { ask(typeof(UsedBody), "Nope", ""); Expect(false, "used by: an unknown member was accepted"); }
+        catch (ArgumentException) { }
+        var empty = ask(typeof(UsedChild), "Unused", "");
+        Expect(((System.Collections.Generic.List<object>)empty["rows"]).Count == 0 && empty.ContainsKey("note"), "used by: an empty list has no note");
+
+        Func<string, string, string, string> find = (module, ns, name) =>
+            (string)((System.Collections.Generic.Dictionary<string, object>)Dumper.ClassId(J.Obj("module", module, "ns", ns, "name", name)))["id"];
+        string here = typeof(UsedBody).Assembly.GetName().Name;
+        Expect(find(here, "", "UsedBox<T>") == idOf(typeof(UsedBox<>)), "class id of a generic type");
+        Expect(find(here, "", "DumpOuter<T>.Pair<U>") == idOf(typeof(DumpOuter<>.Pair<>)), "class id of a nested type");
+        Expect(find(here, "", "NoSuchType") == "", "class id of a missing type");
+        var byName = (System.Collections.Generic.Dictionary<string, object>)Dumper.ClassId(J.Obj("full", "UsedBody"));
+        Expect((string)byName["id"] == idOf(typeof(UsedBody)), "class id from a full name");
+        var shared = (System.Collections.Generic.Dictionary<string, object>)Dumper.ClassId(J.Obj("full", "System.Net.Cookie"));
+        Expect((string)shared["id"] == idOf(typeof(System.Net.Cookie)) && typeof(System.Net.Cookie).Assembly == typeof(UsedBody).Assembly,
+               "class id did not prefer game code");
+        Console.WriteLine("Passed used by tests.");
+    }
+
     static System.Collections.Generic.Dictionary<string, object> MenuFixture()
     {
         return (System.Collections.Generic.Dictionary<string, object>)Json.Parse(System.IO.File.ReadAllText(
@@ -961,6 +1012,7 @@ class Regression
         if (count != 0) throw new Exception("Expired work ran on the next frame");
         GameThreadCallsBack();
         EnumChoices();
+        UsedBySteps();
         Console.WriteLine("Passed binding, player replacement, stale write, queued timeout and game thread tests.");
     }
 }
@@ -1038,3 +1090,28 @@ public class DumpOuter<T>
     public static event Action Reset;
     static void Raise() => Reset?.Invoke();
 }
+
+// ---- Used by fixtures ----
+public class UsedBody
+{
+    public int Hp;
+    public int Gold { get; set; }
+    public void Hurt() { Hp -= 1; }
+    public int Look() => Hp;
+    public void Spend() { Gold -= 1; }
+    public virtual void Die() { }
+    public Action Later() => () => Hp = 0;
+    public System.Collections.Generic.IEnumerable<int> Regen() { Hp = 1; yield return 1; }
+    public async System.Threading.Tasks.Task Wait() { await System.Threading.Tasks.Task.Yield(); Hp = 5; }
+    public static UsedBody Make() => new UsedBody();
+}
+public class UsedChild : UsedBody { public override void Die() { } public void Unused() { } }
+public class UsedBox<T> { public T Item; public void Put(T item) { Item = item; } }
+public class UsedCaller
+{
+    public void Kill(UsedBody body) => body.Die();
+    public void Fill(UsedBox<int> box) => box.Put(3);
+}
+
+// The same full name as a type of .NET itself, as a game may have.
+namespace System.Net { public class Cookie { } }

@@ -56,8 +56,22 @@ struct Build
     std::string key, label;
 };
 
+// The build of the game that is running.
+Build current_build();
+
+// What a saved list says about itself. ok is false when it is missing or damaged.
+struct ListInfo
+{
+    bool ok = false;
+    std::string build, label;
+    size_t types = 0;
+};
+ListInfo list_info(const std::filesystem::path& file);      // changes.cpp
+std::filesystem::path current_list(const std::string& folder);  // empty when the game is unknown
+
 // Compares the types with the last version's and saves them for next time (changes.cpp).
 // base: the snapshot files' path without extension. saved: {features, bindings}.
+// With an empty dump folder it only saves the list.
 std::unique_ptr<Writer> make_changes_writer(const std::filesystem::path& dump, const std::string& folder, const std::string& engine,
                                             std::filesystem::path base, Build build, const json& saved);
 

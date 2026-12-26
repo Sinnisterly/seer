@@ -187,6 +187,31 @@ await session(assembly, async ({request, refused, classPage, dump}) => {
   const live = await request("explorer.inspect", {engine: "unity", id: player.find(m => m.link?.startsWith("obj:")).link});
   assert.deepEqual(live.sections.flatMap(s => s.members).find(m => m.name === "team").choices, teams);
 
+  // Which code uses a member, from the calls in the compiled code.
+  const relay = (await request("explorer.classes", {engine: "unity", filter: "Relay"})).classes.find(c => c.name === "Relay" && c.assembly === "Assembly-CSharp.dll");
+  const usedBy = async (member, dir) => {
+    for (;;) {
+      const r = await request("explorer.usedby", {engine: "unity", id: relay.id, member, dir});
+      if (r.ready) return r;
+    }
+  };
+  const uses = async (...a) => (await usedBy(...a)).rows.map(r => r.how + " " + r.title).sort();
+  assert.deepEqual(await uses("Ping"), ["calls Relay.Call", "calls Relay.Later"]);
+  assert.deepEqual(await uses("Level"), ["reads Relay.Raise", "writes Relay.Raise"]);
+  assert.deepEqual(await uses("Raise", "from"), ["reads Relay.Level", "writes Relay.Level"]);
+  assert.deepEqual(await uses("Later", "from"), ["calls Relay.Ping"]);
+  const twins = await usedBy("Twins", "from");
+  assert.deepEqual(twins.rows.map(r => r.member).sort(), ["TwinA", "TwinB"]);
+  assert.match(twins.note, /share the same compiled code/);
+  assert.match((await usedBy("TwinA")).note, /share the same compiled code/);
+  const count = await usedBy("count");
+  assert.deepEqual([count.code, count.rows], [false, []]);
+  await refused("explorer.usedby", {engine: "unity", id: relay.id, member: "Nope"}, /has no Nope/);
+
+  // A type from the saved list, or an open object that only knows its class name.
+  for (const type of [{module: "Assembly-CSharp.dll", ns: "Game", name: "Relay"}, {full: "Game.Relay"}])
+    assert.equal((await request("explorer.usedby", {engine: "unity", type, member: "Ping"})).rows.length, 2);
+
   // The object is destroyed between listing and clicking.
   const phantom = unity({class: "Phantom", instance: "first"});
   await request("ref.call", {ref: {...phantom, method: "Roar"}});

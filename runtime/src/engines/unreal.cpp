@@ -50,6 +50,18 @@ struct Prop
     uint64_t flags = 0;  // EPropertyFlags, only filled in for function parameters
 };
 
+    // Exact names: a game's own package may contain words like Online or Editor.
+    const std::unordered_set<std::string> engine_packages{
+        "/Script/CoreUObject", "/Script/Engine", "/Script/UMG", "/Script/Slate", "/Script/SlateCore", "/Script/InputCore",
+        "/Script/AIModule", "/Script/NavigationSystem", "/Script/GameplayTags", "/Script/GameplayTasks", "/Script/MovieScene",
+        "/Script/MovieSceneTracks", "/Script/MovieSceneCapture", "/Script/LevelSequence", "/Script/CinematicCamera",
+        "/Script/Niagara", "/Script/Paper2D", "/Script/Landscape", "/Script/Foliage", "/Script/MediaAssets", "/Script/AudioMixer",
+        "/Script/AnimGraphRuntime", "/Script/ClothingSystemRuntime", "/Script/ProceduralMeshComponent", "/Script/CableComponent",
+        "/Script/HeadMountedDisplay", "/Script/MoviePlayer", "/Script/EngineSettings", "/Script/PacketHandler",
+        "/Script/OnlineSubsystem", "/Script/OnlineSubsystemUtils", "/Script/OnlineSubsystemSteam", "/Script/UnrealEd",
+        // UE3
+        "Core", "Engine", "GameFramework", "GFxUI", "IpDrv", "UnrealEd", "WinDrv", "OnlineSubsystemSteamworks" };
+
 class UnrealEngine : public Engine
 {
 public:
@@ -221,6 +233,8 @@ public:
         if (!registered_object(o)) throw std::runtime_error("this object is gone");
         uintptr_t c = class_of(o);
         if (partial_lists()) build_index();
+        const auto kind = name_of(c);
+        if (is_class(o) || kind.ends_with("Struct") || kind.ends_with("Enum")) return type_page(o);
         json info = json::array();
         info.push_back(member("path", "string", path_of(o)));
         info.push_back(member("class", "string", name_of(c)));
@@ -245,6 +259,81 @@ public:
         }
         return { { "title", name_of(o) }, { "type", name_of(c) }, { "address", util::hex(o) },
                  { "sections", json::array({ section("Object", info), section("Properties", props), section("Functions", funcs) }) } };
+    }
+
+    // A class, struct or enum: what it holds, and the live objects made from it.
+    json type_page(uintptr_t o)
+    {
+        json out = { { "title", name_of(o) }, { "type", "class" }, { "address", util::hex(o) } };
+        json live = json::array(), props = json::array(), funcs = json::array();
+        if (name_of(class_of(o)).ends_with("Enum")) {
+            for (auto& [n, v] : enum_values(o)) props.push_back(member(n.substr(n.rfind(':') + 1), "value", v));  // EKind::Name
+            out["sections"] = json::array({ section("Values", props) });
+            return out;
+        }
+        if (is_class(o))
+            for (auto x : live_of(o, 100)) {
+                json r = member(name_of(x), name_of(class_of(x)), name_of(x), "link");
+                r["link"] = obj_id(x);
+                live.push_back(std::move(r));
+            }
+        for (auto& p : props_of(o)) {
+            json r = member(p.name, p.type, nullptr);
+            r["offset"] = util::hex(p.offset);
+            props.push_back(std::move(r));
+        }
+        for (auto f : funcs_of(o)) {
+            json r = member(name_of(f), "void", nullptr, "method");
+            describe(f, r, "type");
+            funcs.push_back(std::move(r));
+        }
+        out["sections"] = json::array();
+        if (is_class(o)) out["sections"].push_back(section("Live objects", live));
+        out["sections"].push_back(section("Properties", props));
+        if (is_class(o)) out["sections"].push_back(section("Functions", funcs));
+        return out;
+    }
+
+    // Objects of a class or one built on it, the local player's first.
+    std::vector<uintptr_t> live_of(uintptr_t cls, size_t limit)
+    {
+        std::vector<uintptr_t> out;
+        std::unordered_map<uintptr_t, bool> fits;
+        auto add = [&](uintptr_t o) {
+            const auto c = class_of(o);
+            const auto [it, first] = fits.try_emplace(c, false);
+            if (first) {
+                Walk bases;
+                for (auto s = c; !it->second && bases.visit(s); s = super_of(s)) it->second = s == cls;
+            }
+            if (it->second && alive(o) && !name_of(o).starts_with("Default__") && !is_template(o) && std::find(out.begin(), out.end(), o) == out.end()) out.push_back(o);
+            return out.size() < limit;
+        };
+        for (auto o : local_objects())
+            if (!add(o)) return out;
+        for (auto o : all_objects())
+            if (!add(o)) break;
+        return out;
+    }
+
+    // The live object a class member belongs to, so the Explorer can open it.
+    json locate(const json& a) override
+    {
+        std::lock_guard lock(m_mutex);
+        need_ready();
+        const uintptr_t c = obj_from_id(a.value("id", ""));
+        if (!registered_object(c)) return nullptr;
+        const std::string name = name_of(c), wanted = a.value("member", "");
+        const json type = { { "id", obj_id(c) }, { "name", name }, { "live", true } };
+        if (wanted.empty() || !is_class(c)) return type;
+        const auto live = live_of(c, 1);
+        if (!live.empty()) return { { "id", obj_id(live[0]) }, { "name", name_of(live[0]) }, { "live", true } };
+        // A static function runs on the class's default object.
+        for (auto f : funcs_of(c))
+            if (name_of(f) == wanted && (function_flags(f) & 0x2000))
+                if (const auto o = find_object(name, "", true)) return { { "id", obj_id(o) }, { "name", name }, { "live", true } };
+        return { { "id", obj_id(c) }, { "name", name }, { "live", false },
+                 { "note", "There is no live " + name + " right now, so this shows the class. Load into the game world and search again." } };
     }
 
     json set(const json& a) override
@@ -445,6 +534,285 @@ public:
             return a.offset < b.offset;
         });
         return all;
+    }
+
+    // ---- used by ------------------------------------------------------------
+
+    std::string class_id(const json& type) override
+    {
+        std::lock_guard lock(m_mutex);
+        if (!ready()) return "";
+        const std::string path = type.value("path", "");
+        if (path.empty()) {  // only a name, as the Inspector shows it
+            const std::string full = type.value("full", "");
+            uintptr_t engine = 0;  // a game's own class wins over an engine class of the same name
+            for (uintptr_t o : all_objects()) {
+                if (name_of(o) != full || (!is_class(o) && !name_of(class_of(o)).ends_with("Struct"))) continue;
+                uintptr_t package = o;
+                for (int i = 0; i < 16 && outer_of(package); i++) package = outer_of(package);
+                if (!engine_packages.contains(name_of(package))) return obj_id(o);
+                if (!engine) engine = o;
+            }
+            return engine ? obj_id(engine) : "";
+        }
+        build_index();  // the path names each object inside the one before it
+        uintptr_t at = 0;
+        for (size_t from = 0; from < path.size();) {
+            const auto dot = std::min(path.find('.', from), path.size());
+            const auto part = path.substr(from, dot - from);
+            uintptr_t next = 0;
+            if (auto it = m_children.find(at); it != m_children.end())
+                for (uintptr_t o : it->second)
+                    if (alive(o) && name_of(o) == part) {
+                        next = o;
+                        break;
+                    }
+            if (!next) return "";
+            at = next, from = dot + 1;
+        }
+        return at ? obj_id(at) : "";
+    }
+
+    enum class Kind { Other, Function, Property, Struct };
+
+    // What used_by keeps from one walk over the game's objects.
+    struct Index
+    {
+        std::unordered_map<uintptr_t, Kind> kinds;  // class -> what its objects are
+        struct Function
+        {
+            uintptr_t at = 0, thunk = 0, real = 0;  // thunk: the native entry. real: the C++ function behind it
+            std::vector<uint8_t> script;            // Blueprint code
+            std::vector<uintptr_t> calls;           // what the thunk calls
+        };
+        std::vector<uintptr_t> objects, found;  // found: the functions
+        std::vector<Function> functions;
+        std::unordered_map<uintptr_t, std::pair<uintptr_t, std::string>> properties;  // property -> its class or struct, and name
+        std::unordered_map<uintptr_t, size_t> places;  // function -> place in functions
+        std::unordered_map<uintptr_t, uintptr_t> native;  // thunk or real code -> function
+        std::unordered_map<uintptr_t, std::shared_ptr<Image>> images;
+        std::chrono::steady_clock::time_point built{};
+        uintptr_t table = 0, names = 0;
+        int64_t func = -1, flags = -1;
+        size_t walked = 0, read = 0;
+        int scripts = 0, unreadable = 0;
+        bool measured = false, ready = false;
+    };
+
+    std::shared_ptr<Image> image_of(uintptr_t code)
+    {
+        for (auto& [base, known] : m_uses->images)  // listing the modules for every function takes minutes
+            if (known && known->in_code(code)) return known;
+        const auto m = module_at(code);
+        if (!m) return nullptr;
+        auto& img = m_uses->images[m->base];
+        if (!img) img = Image::open(*m);
+        return img;
+    }
+
+    Kind object_kind(uintptr_t o)
+    {
+        const auto cls = class_of(o);
+        const auto [at, first] = m_uses->kinds.try_emplace(cls, Kind::Other);
+        if (first) {
+            const auto name = name_of(cls);
+            if (name.ends_with("Function")) at->second = Kind::Function;
+            else if (name.ends_with("Property")) at->second = Kind::Property;
+            else if (name.ends_with("Struct") || is_class(o)) at->second = Kind::Struct;
+        }
+        return at->second;
+    }
+
+    // One slice of the walk. True once every function has been read.
+    bool advance_uses()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        // shortcut: an index older than 2 minutes is read again, so code a new level loaded shows up.
+        if (!m_uses || m_uses->table != m_objects || m_uses->names != m_names || (m_uses->ready && now - m_uses->built > std::chrono::minutes(2))) {
+            build_index();
+            m_uses = std::make_unique<Index>();
+            m_uses->table = m_objects, m_uses->names = m_names, m_uses->objects = all_objects();
+        }
+        auto& u = *m_uses;
+        if (u.ready) return true;
+        const auto end = now + std::chrono::milliseconds(100);
+        for (; u.walked < u.objects.size(); u.walked++) {
+            if (std::chrono::steady_clock::now() >= end) return false;
+            const auto o = u.objects[u.walked];
+            if (!alive(o)) continue;
+            const auto kind = object_kind(o);
+            if (kind == Kind::Function) {
+                if (!name_of(o).starts_with("Default__")) u.found.push_back(o);
+            } else if (kind == Kind::Property) {  // these are objects themselves up to Unreal 4.24
+                if (object_kind(outer_of(o)) == Kind::Struct) u.properties.try_emplace(o, outer_of(o), name_of(o));
+            } else if (kind == Kind::Struct && m_l.props == Props::FField)
+                for (const auto& p : props_of(o, true)) u.properties.try_emplace(p.addr, o, p.name);
+        }
+        if (!u.measured) {
+            std::vector<uintptr_t> some(u.found.begin(), u.found.begin() + std::min<size_t>(u.found.size(), 2000));
+            std::erase_if(some, [&](uintptr_t o) { return !alive(o); });
+            Layout x = m_l;
+            apply_overrides(x, m_dump_offsets);
+            if (x.func < 0) x.func = find_func(x, some);
+            if (x.func >= 0 && x.func_flags < 0) x.func_flags = find_func_flags(x, some);
+            else if (x.func >= 0 && !fits_flags(x, some, x.func_flags)) x.func = -1;
+            u.func = x.func, u.flags = x.func_flags, u.measured = true;
+        }
+        for (; u.read < u.found.size(); u.read++) {
+            if (std::chrono::steady_clock::now() >= end) return false;
+            const auto f = u.found[u.read];
+            if (!alive(f)) continue;
+            Index::Function fn{ f };
+            const bool native = u.flags >= 0 && (val_at<uint32_t>(f + u.flags) & 0x400);
+            // TArray<uint8> Script (data, count, room), right after PropertiesSize and MinAlignment.
+            const uintptr_t at = f + m_l.props_size + 8;
+            const auto num = val_at<int32_t>(at + 8, -1), room = val_at<int32_t>(at + 12, -1);
+            if (!native && num != 0) {
+                u.scripts++;
+                if (num > 0 && num <= room && room <= 1 << 24) {
+                    fn.script.resize(num);
+                    // Every compiled Blueprint function ends with EX_EndOfScript.
+                    if (!mem::read(ptr_at(at), fn.script.data(), num) || fn.script.back() != 0x53) fn.script.clear();
+                }
+                if (fn.script.empty()) u.unreadable++;
+            }
+            if (native && u.func >= 0) {
+                fn.thunk = ptr_at(f + u.func);
+                if (auto img = image_of(fn.thunk)) fn.calls = calls_from(*img, fn.thunk);
+            }
+            u.places.emplace(f, u.functions.size());
+            u.functions.push_back(std::move(fn));
+        }
+        // The real function is the one thing a thunk calls that no other thunk does.
+        std::unordered_map<uintptr_t, int> sharing, users;
+        for (const auto& fn : u.functions)
+            if (fn.thunk && ++sharing[fn.thunk] == 1)
+                for (auto c : fn.calls) users[c]++;
+        for (auto& fn : u.functions) {
+            if (!fn.thunk || sharing[fn.thunk] != 1) continue;
+            u.native[fn.thunk] = fn.at;
+            int own = 0;
+            for (auto c : fn.calls)
+                if (users[c] == 1) own++, fn.real = c;
+            if (own != 1) fn.real = 0;
+            if (fn.real) u.native[fn.real] = fn.at;
+        }
+        u.built = std::chrono::steady_clock::now();
+        return u.ready = true;
+    }
+
+    // Whether the pointer at p is what a Blueprint assignment writes to: EX_Let with its
+    // property, EX_LetBool or EX_LetObj, then a variable opcode and the pointer.
+    static bool assigned(const std::vector<uint8_t>& s, size_t p)
+    {
+        if (p < 2 || (s[p - 1] > 0x02 && s[p - 1] != 0x48)) return false;
+        return s[p - 2] == 0x14 || s[p - 2] == 0x5F || (p >= 10 && s[p - 10] == 0x0F);
+    }
+
+    json used_by(const json& a) override
+    {
+        std::lock_guard lock(m_mutex);
+        need_ready();
+        retry_properties();
+        const std::string member = a.value("member", "");
+        const bool from = a.value("dir", "") == "from";
+        const uintptr_t c = obj_from_id(a.value("id", ""));
+        if (!registered_object(c)) throw std::runtime_error("pick a class");
+        auto cannot = [](const char* why) {
+            return json{ { "ready", true }, { "rows", json::array() }, { "more", 0 }, { "code", false }, { "note", why } };
+        };
+        if (m_l.name == "ue3" || sizeof(void*) != 8)
+            return cannot("Seer cannot read this game's Blueprint code. It only knows how 64-bit Unreal Engine 4 and 5 games store it.");
+        if (!validated_properties) return cannot("Seer could not read how this game lays out its properties.");
+        if (!advance_uses()) return { { "ready", false }, { "done", m_uses->walked + m_uses->read }, { "total", m_uses->objects.size() + m_uses->found.size() } };
+        auto& u = *m_uses;
+
+        uintptr_t target = member.empty() ? c : 0;
+        bool function = false;
+        if (!member.empty()) {
+            for (auto f : funcs_of(c))
+                if (name_of(f) == member) { target = f, function = true; break; }
+            if (!target)
+                if (auto p = find_prop(c, member)) target = p->addr;
+            if (!target) throw std::runtime_error("that class has no " + member);
+        }
+        const bool scripts = u.scripts - u.unreadable > 0 && u.scripts - u.unreadable >= u.unreadable;
+
+        json rows = json::array();
+        std::unordered_set<std::string> seen;
+        size_t more = 0;
+        auto add = [&](json row) {
+            if (!seen.insert(row.dump(-1, ' ', false, json::error_handler_t::replace)).second) return;
+            if (rows.size() < 300) rows.push_back(std::move(row));
+            else more++;
+        };
+        auto member_row = [&](const char* how, uintptr_t owner, const std::string& name) {
+            if (!alive(owner)) return;
+            const auto cls = name_of(owner);
+            add({ { "how", how }, { "id", obj_id(owner) }, { "member", name }, { "title", cls + "." + name }, { "type", cls } });
+        };
+        auto function_row = [&](const char* how, uintptr_t f) {
+            if (alive(f)) member_row(how, outer_of(f), name_of(f));
+        };
+        const Index::Function* own = nullptr;
+        if (function)
+            if (auto it = u.places.find(target); it != u.places.end()) own = &u.functions[it->second];
+        const bool is_native = own && own->thunk;
+        std::string note;
+
+        if (from) {
+            if (!function) return cannot("Only a function uses other things, so there is nothing to list here.");
+            if (own && !own->script.empty()) {
+                const auto& s = own->script;
+                std::map<uintptr_t, bool> used;  // property -> written
+                for (size_t i = 0; i + 8 <= s.size(); i++) {
+                    uintptr_t v;
+                    memcpy(&v, s.data() + i, 8);
+                    if (u.places.contains(v)) function_row("calls", v);
+                    else if (u.properties.contains(v)) used[v] |= assigned(s, i);
+                }
+                for (auto& [p, written] : used)
+                    member_row(written ? "writes" : "uses", u.properties[p].first, u.properties[p].second);
+                note = "Seer read this function's Blueprint code. Calls made by name, as overridable events are, cannot be seen.";
+            } else if (own && own->real) {
+                if (auto img = image_of(own->real))
+                    for (auto callee : calls_from(*img, own->real))
+                        if (auto it = u.native.find(callee); it != u.native.end()) function_row("calls", it->second);
+                note = "Seer looked at this function's C++ code. Only calls to functions the game lists show, and the properties it uses cannot be seen.";
+            } else
+                return cannot("Seer could not read the code of this function.");
+        } else {
+            if (!scripts && !(own && own->real))
+                return cannot(u.scripts ? "Seer could not read this game's Blueprint code." : "Seer found no Blueprint code it could read.");
+            const char* how = function ? "calls" : "uses";
+            for (const auto& fn : u.functions) {
+                const auto& s = fn.script;
+                bool hit = false, written = false;
+                auto at = s.begin();
+                const auto bytes = reinterpret_cast<const uint8_t*>(&target);
+                while ((at = std::search(at, s.end(), bytes, bytes + 8)) != s.end()) {
+                    hit = true;
+                    written |= !function && !member.empty() && assigned(s, at - s.begin());
+                    ++at;
+                }
+                if (hit) function_row(written ? "writes" : how, fn.at);
+            }
+            if (own && own->real)
+                if (auto img = image_of(own->real))
+                    for (auto f : img->callers(own->real, 300)) {
+                        if (f == own->thunk) continue;
+                        if (auto it = u.native.find(f); it != u.native.end()) function_row("calls", it->second);
+                        else add({ { "how", "calls" }, { "title", place(f) } });
+                    }
+            note = std::format("Seer looked through {} Blueprint functions.", u.scripts - u.unreadable);
+            if (!function) note += " C++ code that uses this cannot be seen.";
+            else {
+                note += " Calls made by name, as overridable events are, cannot be seen.";
+                if (is_native && !own->real) note += " Seer could not tell which C++ code is behind this function, so callers written in C++ are left out.";
+            }
+        }
+        if (u.unreadable) note += std::format(" Blueprint functions that could not be read: {}.", u.unreadable);
+        return { { "ready", true }, { "rows", rows }, { "more", more }, { "code", true }, { "note", note } };
     }
 
     // ---- type list ----------------------------------------------------------
@@ -1170,17 +1538,6 @@ public:
             }
         }
 
-        // Exact names: a game's own package may contain words like Online or Editor.
-        static const std::unordered_set<std::string> engine_packages{
-            "/Script/CoreUObject", "/Script/Engine", "/Script/UMG", "/Script/Slate", "/Script/SlateCore", "/Script/InputCore",
-            "/Script/AIModule", "/Script/NavigationSystem", "/Script/GameplayTags", "/Script/GameplayTasks", "/Script/MovieScene",
-            "/Script/MovieSceneTracks", "/Script/MovieSceneCapture", "/Script/LevelSequence", "/Script/CinematicCamera",
-            "/Script/Niagara", "/Script/Paper2D", "/Script/Landscape", "/Script/Foliage", "/Script/MediaAssets", "/Script/AudioMixer",
-            "/Script/AnimGraphRuntime", "/Script/ClothingSystemRuntime", "/Script/ProceduralMeshComponent", "/Script/CableComponent",
-            "/Script/HeadMountedDisplay", "/Script/MoviePlayer", "/Script/EngineSettings", "/Script/PacketHandler",
-            "/Script/OnlineSubsystem", "/Script/OnlineSubsystemUtils", "/Script/OnlineSubsystemSteam", "/Script/UnrealEd",
-            // UE3
-            "Core", "Engine", "GameFramework", "GFxUI", "IpDrv", "UnrealEd", "WinDrv", "OnlineSubsystemSteamworks" };
         // The engine members games really keep their state in.
         static const std::unordered_map<std::string, std::unordered_set<std::string>> engine_members{
             { "CharacterMovementComponent", { "MaxWalkSpeed", "MaxAcceleration", "JumpZVelocity", "GravityScale", "MaxFlySpeed", "MaxSwimSpeed", "bCheatFlying" } },
@@ -1374,6 +1731,7 @@ public:
     }
 
 private:
+    std::unique_ptr<Index> m_uses;
     mutable std::recursive_mutex m_mutex;
     Layout m_l;
     bool m_fit = false;  // the layout may be measured: nothing was set by hand

@@ -10,6 +10,7 @@ import { Empty, IconBtn, Switch } from "../../ui/controls";
 import { Tip } from "../../ui/Tooltip";
 import { useToast } from "../../ui/Toast";
 import { CallDialog, inspectorParams, show } from "../CallDialog";
+import type { UsedTarget } from "../../lib/usedby";
 
 function ValueCell({ m, onSave }: { m: Member; onSave: (v: Json) => Promise<void> }) {
   const [text, setText] = useState(show(m.value));
@@ -55,10 +56,10 @@ function ValueCell({ m, onSave }: { m: Member; onSave: (v: Json) => Promise<void
 }
 
 export function Inspector({
-  engine, id, onOpen, onFeature, onPin, onWatch, history, onBack, highlight,
+  engine, id, onOpen, onFeature, onPin, onWatch, onUsedBy, history, onBack, highlight,
 }: {
   engine: EngineId; id: string; onOpen: (id: string, name: string) => void; onFeature: (p: Picked) => void; onPin: (p: Picked) => void;
-  onWatch: (p: Picked) => void; history: { id: string; name: string }[]; onBack: (i: number) => void; highlight?: string;
+  onWatch: (p: Picked) => void; onUsedBy: (u: UsedTarget) => void; history: { id: string; name: string }[]; onBack: (i: number) => void; highlight?: string;
 }) {
   const { t } = useStore();
   const toast = useToast();
@@ -112,6 +113,14 @@ export function Inspector({
 
   const paramCount = (m: Member) => (Array.isArray(m.params) ? m.params.length : Number(m.params ?? 0));
 
+  // Used by asks about the class, not this object: a class page has the id, an object names its type.
+  const cls = data.type === "class" ? data.title : data.type;
+  const asks = engine !== "native" && !["GameObject", "Assembly", "Scene"].includes(cls);
+  const usedBy = (member?: Member) => onUsedBy({
+    engine, on: data.type === "class" ? { id } : { type: { full: data.type } },
+    name: member ? `${cls.split(".").pop()}.${member.name}` : cls, member: member?.name, isFunction: member?.kind === "method",
+  });
+
   return (
     <>
       <div className="insp-head">
@@ -132,6 +141,11 @@ export function Inspector({
             {data.address && <span className="badge mono">{data.address}</span>}
           </div>
         </div>
+        {asks && (
+          <Tip content="See what uses this class">
+            <button className="btn sm" onClick={() => usedBy()}>Used by</button>
+          </Tip>
+        )}
         <Tip content={live ? "Values refresh every second. Turn off to freeze the view." : "Turn on to refresh values every second."}>
           <label className="row" style={{ gap: 6, fontSize: 12.5, color: "var(--muted)" }}>
             <span className={`badge ${live ? "ok live" : ""}`}><span className="dot" />Live</span>
@@ -176,6 +190,11 @@ export function Inspector({
                           )}
                         </td>
                         <td className="m-act">
+                          {asks && m.type !== "value" && (
+                            <Tip content="See what changes, reads or calls this">
+                              <button className="btn ghost sm" aria-label={`Used by: ${m.name}`} onClick={() => usedBy(m)}>Used by</button>
+                            </Tip>
+                          )}
                           {picked && !picked.isMethod && <IconBtn icon="eye" tip="Watch this value on Offsets & Log" onClick={() => onWatch(picked)} />}
                           {picked?.pin && <IconBtn icon="pin" tip="Pin to mod_offsets.json so it heals after updates" onClick={() => onPin(picked)} />}
                           {picked && m.editable && (

@@ -426,6 +426,16 @@ public:
         }, 8000);
     }
 
+    std::string class_id(const json& type) override
+    {
+        const std::string module = type.value("module", ""), full = type.value("full", "");
+        return on_main([&] {
+            for (auto& [path, s] : scripts())
+                if (module.empty() ? s.name == full : path == module) return json("gs:" + path);
+            return json("");
+        }, 8000);
+    }
+
     // The game's own scripts as types. The engine's classes stay in classes.txt.
     bool types(const types::Sink& sink) override
     {

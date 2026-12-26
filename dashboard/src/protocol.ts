@@ -158,8 +158,24 @@ export interface GameHistory {
   changes: { what: "version" | "steamBuild" | "engine" | "file" | "folder"; label: string; from: string; to: string }[];
 }
 
-export interface SearchResult { group: "object" | "class" | "member"; id: string; title: string; subtitle: string; kind: string; member?: string }
-export interface SearchReply { results: SearchResult[]; query?: string; partial?: boolean; note?: string }
+// A type from the whole-game list has no live id: it travels as "type" instead.
+export interface TypeRef { module?: string; ns?: string; name?: string; full?: string; path?: string }
+export interface SearchResult { group: "object" | "class" | "member"; id?: string; type?: TypeRef; title: string; subtitle: string; kind: string; member?: string }
+export interface SearchReply { results: SearchResult[]; query?: string; more?: { class: number; member: number }; partial?: boolean; note?: string; list?: TypesStatus }
+
+// The whole-game list that search and "Used by" read.
+export interface TypesStatus { state: "none" | "building" | "ready" | "failed"; count: number; label?: string; note?: string }
+
+export type UsedHow = "writes" | "maybe" | "reads" | "uses" | "calls" | "creates" | "child" | "typeof";
+/** A row has an id or a type. Plain C++ code in some engines has neither, only a title. */
+export interface UsedRow { how: UsedHow; id?: string; type?: TypeRef | string; member?: string; title: string; via?: string }
+export type UsedReply =
+  | { ready: false; done: number; total: number }
+  | { ready: true; rows: UsedRow[]; more: number; note?: string; code: boolean; yours?: string[] };
+
+export interface GameVersion { id: string; label: string; build: string; when: string; types: number; current?: boolean; damaged?: boolean }
+export interface VersionCompare { key: string; since: string; until: string; counts: { added: number; removed: number; moved: number; changed: number }; total: number }
+export interface VersionChanges { items: DumpChange[]; total: number }
 
 export interface DiscoverItem {
   category: string; label: string; owner: string; member: string; kind: string; type: string; action: boolean; score: number;

@@ -88,6 +88,8 @@ public:
     json classes(const json& a) override { return call("classes", a); }
     json class_info(const json& a) override { return call("class", a); }
     json search(const json& a) override { return call("search", a); }
+    json used_by(const json& a) override { return call("usedby", a); }
+    std::string class_id(const json& type) override { return ready() ? call("classid", type).value("id", "") : ""; }
     json discover(const json& a) override { return call("discover", a); }
     json menu(const json& a) override
     {

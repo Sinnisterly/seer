@@ -65,7 +65,7 @@ const cases = [
     takes_over(log, out);
     assert.doesNotMatch(log, /Drawing on/, "Seer took its own window's device for the game's");
   }],
-  ["a late game gets the menu back inside it", host, ["late", "34"], "", log => {
+  ["a late game gets the menu back inside it", host, ["late", "44"], "", log => {
     const took = log.search(window_);
     assert.ok(took >= 0, "the window never took over");
     assert.match(log.slice(took), ingame);

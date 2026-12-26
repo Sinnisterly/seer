@@ -124,6 +124,21 @@ int* ret_ref(void*) { return &g_slot; }
 // Code of their own for the skip checks.
 void tick_code(void*) { g_slot += 1; }
 void drain_code(void*) { g_slot += 2; }
+// Code with known callers, for "used by". Each body differs, so the linker keeps them apart.
+#ifdef _MSC_VER
+#define KEEP __declspec(noinline)
+#else
+#define KEEP __attribute__((noinline))
+#endif
+volatile int g_used;
+KEEP void relay_ping(void*) { g_used = g_used + 1; }
+KEEP void relay_get(void*) { g_used = g_used + 2; }
+KEEP void relay_set(void*) { g_used = g_used + 3; }
+KEEP void relay_twin(void*) { g_used = g_used + 4; }  // TwinA and TwinB, as if the linker folded them
+KEEP void relay_call(void* p) { relay_ping(p); g_used = g_used + 5; }
+KEEP void relay_level(void* p) { relay_get(p); relay_set(p); g_used = g_used + 6; }
+KEEP void relay_twins(void* p) { relay_twin(p); g_used = g_used + 7; }
+KEEP void relay_lambda(void* p) { relay_ping(p); g_used = g_used + 8; }
 // Leaves a nonzero value in the float return register, so a skip must clear it.
 double poison_value() { return 99.1; }  // nonzero in its low 32 bits too
 double (*volatile g_poison)() = poison_value;
@@ -638,6 +653,21 @@ void build()
     auto timer = cls(game, "Game", "Timer", g_object);
     method(timer, "Tick", g_void, {}, [](void*, void**) { return (void*)nullptr; }, true)->code = (void*)&tick_code;
     timer->methods.push_back(timer->methods.back());
+    cls(ue, "Game", "Relay", g_object);  // an engine type of the same name, which loses to the game's
+    auto relay = cls(game, "Game", "Relay", g_object);
+    field(relay, "count", g_int, 4);
+    auto real = [&](Class* c, const char* name, void (*code)(void*), uint32_t extra = 0) {
+        Method* m = method(c, name, g_void, {}, [](void*, void**) { return (void*)nullptr; }, false, false, extra);
+        m->code = (void*)code;
+        return m;
+    };
+    real(relay, "Ping", relay_ping);
+    relay->props.push_back(new Prop{ "Level", real(relay, "get_Level", relay_get, 0x800), real(relay, "set_Level", relay_set, 0x800) });
+    real(relay, "TwinA", relay_twin), real(relay, "TwinB", relay_twin);
+    real(relay, "Call", relay_call), real(relay, "Raise", relay_level), real(relay, "Twins", relay_twins);
+    auto closure = cls(game, "Game", "<>c", g_object);
+    closure->declaring = relay;
+    real(closure, "<Later>b__0_0", relay_lambda);
     // A method inherited from a generic instance, which no image lists.
     auto pool = cls(game, "Game", "Pool`1", g_object);
     game->classes.pop_back();

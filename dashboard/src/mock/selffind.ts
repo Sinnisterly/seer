@@ -8,18 +8,19 @@ import { sim } from "./engines";
 import * as M from "./memory";
 import { resolve } from "../lib/menu";
 import { ShareMock } from "./share";
+import type { Step6Options } from "./step6";
 
 type Args = Record<string, Json>;
 type Emit = (event: string, data: unknown) => void;
 
 // Which situation the mock pretends to be in. In a browser: ?history=new and ?menu=1.
-export interface MockOptions { history?: GameHistory["state"]; mainMenu?: boolean; engine?: string; changes?: DumpChanges["state"]; failed?: boolean }
+export interface MockOptions extends Step6Options { history?: GameHistory["state"]; mainMenu?: boolean; engine?: string; changes?: DumpChanges["state"]; failed?: boolean }
 
-function fromUrl(): MockOptions {
+export function fromUrl(): MockOptions {
   const q = new URLSearchParams(globalThis.location?.search ?? "");
   return {
     history: (q.get("history") as GameHistory["state"] | null) ?? undefined, mainMenu: q.has("menu"),
-    engine: q.get("engine") ?? undefined, changes: (q.get("changes") as DumpChanges["state"] | null) ?? undefined, failed: q.has("failed"),
+    engine: q.get("engine") ?? undefined, list: q.get("list") ?? undefined, usedby: q.get("usedby") ?? undefined, versions: q.get("versions") ?? undefined, changes: (q.get("changes") as DumpChanges["state"] | null) ?? undefined, failed: q.has("failed"),
   };
 }
 
@@ -120,7 +121,6 @@ export class SelfFind {
         return { values: refs.map((r) => this.h.engines[String(r.engine ?? "native")]?.read(r) ?? null) };
       }
       case "explorer.locate": return this.locate(a);
-      case "explorer.search": return this.search(a);
       case "discover": return this.discover(a);
       case "scan.first": return this.first(a);
       case "scan.next": return this.next(a);
@@ -201,32 +201,6 @@ export class SelfFind {
   }
 
   // ---- search ----
-  private search(a: Args) {
-    const q = String(a.query ?? "").trim().toLowerCase();
-    if (q.length < 2) throw new Error("type at least 2 letters");
-    const engine = String(a.engine ?? "unity");
-    const e = this.h.engines[engine];
-    const results: Args[] = [];
-    if (!e) return { results, query: q };
-    // Objects: walk the mock tree.
-    const walk = (parent: string, path: string, depth: number) => {
-      if (depth > 6 || results.length > 60) return;
-      for (const n of e.tree(parent, "")) {
-        const p = path ? `${path}/${n.name}` : n.name;
-        if (n.name.toLowerCase().includes(q)) results.push({ group: "object", id: n.id, title: n.name, subtitle: p, kind: n.kind });
-        if (n.children > 0) walk(n.id, p, depth + 1);
-      }
-    };
-    walk("", "", 0);
-    for (const c of e.classes("")) {
-      if (c.name.toLowerCase().includes(q)) results.push({ group: "class", id: c.id, title: c.name, subtitle: [c.ns, c.assembly].filter(Boolean).join(" in "), kind: "class" });
-      const info = e.classInfo(c.id) as { fields?: { name: string; type: string }[]; methods?: { name: string }[] } | null;
-      for (const f of info?.fields ?? []) if (f.name.toLowerCase().includes(q)) results.push({ group: "member", id: c.id, member: f.name, title: `${c.name}.${f.name}`, subtitle: f.type, kind: "field" });
-      for (const m of info?.methods ?? []) if (m.name.toLowerCase().includes(q)) results.push({ group: "member", id: c.id, member: m.name, title: `${c.name}.${m.name}`, subtitle: "method", kind: "method" });
-    }
-    return { results: results.slice(0, 200), query: q };
-  }
-
   // A class member opens on its live object when there is one.
   private locate(a: Args) {
     const id = String(a.id ?? "");

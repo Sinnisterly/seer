@@ -1,15 +1,18 @@
 // Live Explorer: pick an engine, browse its objects, edit values, call methods,
 // then pin what you found or save it as a feature.
 import { useCallback, useEffect, useState } from "react";
-import type { ClassRow, EngineId, SearchReply, SearchResult } from "../protocol";
+import type { ClassRow, EngineId, Inspection, SearchReply, SearchResult, TypesStatus, UsedRow } from "../protocol";
 import { useStore } from "../lib/store";
-import type { Picked } from "../lib/refs";
+import { pickMember, type Picked } from "../lib/refs";
+import { classRef, followList, kindOf, type ClassRef, type SearchKind, type UsedTarget } from "../lib/usedby";
 import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { Empty, Seg } from "../ui/controls";
 import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
+import { inspectorParams } from "./CallDialog";
 import { FeatureDialog, PinDialog } from "./dialogs";
+import { UsedByDialog } from "./UsedByDialog";
 import { Inspector } from "./explorer/Inspector";
 import { NativeTools, type Tool } from "./explorer/Native";
 import { Tree } from "./explorer/Tree";
@@ -61,78 +64,131 @@ function ClassesDialog({ engine, open, onClose, onOpen }: { engine: EngineId; op
   );
 }
 
-const groupTitle: Record<SearchResult["group"], string> = { object: "Things in the game", class: "Classes", member: "Fields and methods" };
+const groupTitle: Record<SearchResult["group"], string> = { object: "Things in the game", class: "Classes", member: "Values and functions" };
 const groupTip: Record<SearchResult["group"], string> = {
   object: "Live objects you can open and change",
   class: "Types the game is built from. Open one to see its static values and members.",
-  member: "A field or method by name. Opens the class it belongs to.",
+  member: "A value or function by name. Opens the class it belongs to.",
 };
+const chips: { value: SearchKind | "all"; label: string }[] = [
+  { value: "all", label: "Everything" }, { value: "value", label: "Values" }, { value: "function", label: "Functions" },
+  { value: "type", label: "Classes" }, { value: "object", label: "Things in the game" },
+];
 
 // Values first (what a feature is made from), then methods. Keeps the bridge's order otherwise.
 const kindRank: Record<string, number> = { field: 0, property: 1, method: 2 };
 const rank = (rows: SearchResult[]) => rows.map((r, i) => ({ r, i })).sort((a, b) => (kindRank[a.r.kind] ?? 1) - (kindRank[b.r.kind] ?? 1) || a.i - b.i).map((x) => x.r);
+const num = (n: number) => n.toLocaleString("en-US");
+
+export function ListLine({ list, onRefresh }: { list: TypesStatus; onRefresh: () => void }) {
+  const again = <button className="btn ghost sm" onClick={onRefresh}><Icon name="refresh" size={12} /> Refresh list</button>;
+  return (
+    <div className="row wrap faint" style={{ gap: 6 }}>
+      <span role="status">
+        {list.state === "building" ? `Reading the whole game. Search covers everything when this is done. ${num(list.count)} read so far.`
+          : list.state === "ready" ? `Searching the whole game: ${num(list.count)} types.`
+          : list.state === "failed" ? "Seer could not read the whole game, so search covers only part of it."
+          : "Search covers only part of this game."}
+        {list.note && ` ${list.note}`}
+      </span>
+      {list.state !== "building" && again}
+    </div>
+  );
+}
+
+// Arrow keys move between the box and the rows. Enter and Escape are the browser's.
+function arrows(e: React.KeyboardEvent<HTMLElement>) {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const all = [...e.currentTarget.querySelectorAll<HTMLElement>("input, .search-hit")];
+  const at = all.indexOf(e.target as HTMLElement);
+  if (at < 0) return;
+  e.preventDefault();
+  all[Math.max(0, Math.min(all.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))].focus();
+}
 
 function SearchDialog({ engine, open, onClose, onOpen }: { engine: EngineId; open: boolean; onClose: () => void; onOpen: (r: SearchResult) => void }) {
   const { t } = useStore();
   const [q, setQ] = useState("");
+  const [kind, setKind] = useState<SearchKind | "all">("all");
   const [reply, setReply] = useState<SearchReply | null>(null);
   const [err, setErr] = useState("");
   const [all, setAll] = useState<Record<string, boolean>>({});
+  const [list, setList] = useState<TypesStatus | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    setList(null);
+    if (!open) { setRefresh(0); return; }
+    // No list on this game or an older runtime: search as before, with no line about it.
+    return followList(t, engine, refresh > 0, setList, () => setList(null));
+  }, [t, engine, open, refresh]);
+  const listReady = list?.state === "ready";
+  const asked = q.trim();
+  const short = asked.replace(/^type:\s*/i, "").length < 2;
   useEffect(() => {
     if (!open) return;
     setAll({});
-    if (q.trim().length < 2) { setReply(null); setErr(""); return; }
+    if (short) { setReply(null); setErr(""); return; }
     let alive = true;
     const id = setTimeout(() => {
-      t.request<SearchReply>("explorer.search", { engine, query: q.trim(), limit: 200 })
+      t.request<SearchReply>("explorer.search", { engine, query: asked, limit: 200, ...(kind === "all" ? {} : { kinds: [kind] }) })
         .then((r) => { if (alive) { setReply(r); setErr(""); } })
         .catch((e) => { if (alive) { setReply({ results: [] }); setErr(e instanceof Error ? e.message : String(e)); } });
     }, 220);
     return () => { alive = false; clearTimeout(id); };
-  }, [t, engine, q, open]);
+    // listReady: searches again, quietly, once the whole game has been read.
+  }, [t, engine, asked, short, kind, open, listReady]);
   // Fields and classes first: they are what a feature is made from. Objects
   // often repeat (one per enemy), so they come last.
-  const groups = (["member", "class", "object"] as const).map((g) => ({ g, rows: rank((reply?.results ?? []).filter((r) => r.group === g)) })).filter((x) => x.rows.length);
+  const results = (reply?.results ?? []).filter((r) => kind === "all" || kindOf(r) === kind);
+  const groups = (["member", "class", "object"] as const).map((g) => ({ g, rows: rank(results.filter((r) => r.group === g)) })).filter((x) => x.rows.length);
+  const more = (reply?.more?.class ?? 0) + (reply?.more?.member ?? 0);
   const pick = (r: SearchResult) => { onOpen(r); onClose(); };
   return (
     <Dialog open={open} onClose={onClose} wide title={<span className="row"><Icon name="search" size={18} /> Search the game</span>}>
-      <label className="search">
-        <Icon name="search" size={14} />
-        <span className="sr-only">Search for</span>
-        <input className="input" autoFocus placeholder="health, gold, player, speed..." value={q} onChange={(e) => setQ(e.target.value)} />
-      </label>
-      <p className="faint" style={{ margin: "6px 0 10px" }}>Searches object names, class names and every field and method. Try a plain word for what you want to change.</p>
-      <div style={{ maxHeight: 420, overflow: "auto" }} aria-live="polite">
-        {q.trim().length < 2 ? null : reply === null ? <div className="skeleton" style={{ height: 120 }} /> : err ? <Empty icon="alert" title="Search failed">{err}</Empty> : groups.length === 0 ? (
-          <Empty icon="search" title="Nothing found">{reply.note || "Try a shorter word, or use Discover for a list of likely things to change."}</Empty>
-        ) : (
-          <>
-            {reply.note && <p className="faint">{reply.note}</p>}
-            {groups.map(({ g, rows }) => (
-              <section key={g} className="search-group">
-                <h4><Tip content={groupTip[g]}><span tabIndex={0}>{groupTitle[g]}</span></Tip> <span className="faint">{rows.length}</span></h4>
-                <ul>
-                  {rows.slice(0, all[g] ? 200 : 8).map((r, i) => (
-                    <li key={`${r.id}:${r.member ?? ""}:${i}`}>
-                      <Tip content={<>{r.title}{r.subtitle && <><br /><span className="mono">{r.subtitle}</span></>}</>}>
-                        <button className="search-hit" onClick={() => pick(r)}>
-                          <span className="search-kind">{r.kind}</span>
-                          <span className="grow">
-                            <strong>{r.title}</strong>
-                            {r.subtitle && <small className="mono">{r.subtitle}</small>}
-                          </span>
-                          <Icon name="chevron" size={14} />
-                        </button>
-                      </Tip>
-                    </li>
-                  ))}
-                </ul>
-                {rows.length > 8 && !all[g] && <button className="btn ghost sm" onClick={() => setAll((x) => ({ ...x, [g]: true }))}>Show all {rows.length}</button>}
-              </section>
-            ))}
-            {reply.partial && <p className="faint">Showing the first matches. Type more to narrow it down.</p>}
-          </>
-        )}
+      <div className="col" style={{ gap: 8 }} onKeyDown={arrows}>
+        <label className="search">
+          <Icon name="search" size={14} />
+          <span className="sr-only">Search for</span>
+          <input className="input" autoFocus placeholder="health, gold, player, speed..." value={q} onChange={(e) => setQ(e.target.value)} />
+        </label>
+        <div className="row wrap" style={{ gap: 6 }} role="group" aria-label="Show only">
+          {chips.map((c) => <button key={c.value} className={`chip ${kind === c.value ? "on" : ""}`} aria-pressed={kind === c.value} onClick={() => setKind(c.value)}>{kind === c.value && <Icon name="check" size={11} />} {c.label}</button>)}
+        </div>
+        <p className="faint" style={{ margin: 0 }}>Try a plain word for what you want to change. To find values of one type, write <span className="mono">type:</span> first, like <span className="mono">type: float</span>.</p>
+        {list && <ListLine list={list} onRefresh={() => setRefresh((n) => n + 1)} />}
+        <div style={{ maxHeight: 360, overflow: "auto" }} aria-live="polite">
+          {short ? null : reply === null ? <div className="skeleton" style={{ height: 120 }} /> : err ? <Empty icon="alert" title="Search failed">{err}</Empty> : groups.length === 0 ? (
+            <Empty icon="search" title="Nothing found">{reply.note || "Try a shorter word, or use Discover for a list of likely things to change."}</Empty>
+          ) : (
+            <>
+              {reply.note && <p className="faint">{reply.note}</p>}
+              {groups.map(({ g, rows }) => (
+                <section key={g} className="search-group">
+                  <h4><Tip content={groupTip[g]}><span tabIndex={0}>{groupTitle[g]}</span></Tip> <span className="faint">{rows.length}</span></h4>
+                  <ul>
+                    {rows.slice(0, all[g] ? 200 : 8).map((r, i) => (
+                      <li key={`${r.id ?? r.type?.full}:${r.member ?? ""}:${i}`}>
+                        <Tip content={<>{r.title}{r.subtitle && <><br /><span className="mono">{r.subtitle}</span></>}</>}>
+                          <button className="search-hit" onClick={() => pick(r)}>
+                            <span className="search-kind">{r.kind}</span>
+                            <span className="grow">
+                              <strong>{r.title}</strong>
+                              {r.subtitle && <small className="mono">{r.subtitle}</small>}
+                            </span>
+                            <Icon name="chevron" size={14} />
+                          </button>
+                        </Tip>
+                      </li>
+                    ))}
+                  </ul>
+                  {rows.length > 8 && !all[g] && <button className="btn ghost sm" onClick={() => setAll((x) => ({ ...x, [g]: true }))}>Show all {rows.length}</button>}
+                </section>
+              ))}
+              {more > 0 ? <p className="faint">{num(more)} more matches are not shown. Type more to narrow it down.</p>
+                : reply.partial && <p className="faint">Showing the first matches. Type more to narrow it down.</p>}
+            </>
+          )}
+        </div>
       </div>
     </Dialog>
   );
@@ -155,6 +211,7 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
   useEffect(() => { if (searchSignal) { setSearch(true); onUsed("search"); } }, [searchSignal, onUsed]);
   const [feature, setFeature] = useState<Picked | null>(null);
   const [pin, setPin] = useState<Picked | null>(null);
+  const [usedBy, setUsedBy] = useState<UsedTarget | null>(null);
   const [tool, setTool] = useState<Tool>("memory");
   const [expr, setExpr] = useState("[[ExampleGame.exe+0xC030]+0x8]");
   const [nativeView, setNativeView] = useState<"inspect" | "tools">("tools");
@@ -173,26 +230,29 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
 
   // A class member opens on the live object it belongs to (Player.m_godMode opens your player),
   // with that row highlighted. Falls back to the class when nothing is loaded yet.
-  const goTo = useCallback(async (eng: EngineId, id: string, name: string, member?: string) => {
-    let target = { id, name };
-    if (member) {
+  // A row from the whole-game list has a type and no id: locate turns it into one.
+  const goTo = useCallback(async (eng: EngineId, cls: ClassRef, name: string, member?: string) => {
+    let target = "id" in cls ? { id: cls.id, name } : null;
+    if (member || !target) {
       try {
-        const r = await t.request<{ id: string; name: string; live: boolean; note?: string }>("explorer.locate", { engine: eng, id, member });
-        target = { id: r.id, name: r.name };
+        const r = await t.request<{ id: string; name: string; live: boolean; note?: string }>("explorer.locate", { engine: eng, ...cls, ...(member ? { member } : {}) });
+        target = { id: r.id, name: r.name || name };
         if (r.note) toast("info", "Showing the class", r.note);
       } catch (e) {
-        toast("warn", "Showing the class", e instanceof Error ? e.message : String(e));
+        toast("warn", target ? "Showing the class" : "Could not open it", e instanceof Error ? e.message : String(e));
       }
     }
+    if (!target) return;
+    const to = target;
     setHighlight(member);
-    setTimeout(() => { setHistory([target]); if (eng === "native") setNativeView("inspect"); }, 0);
+    setTimeout(() => { setHistory([to]); if (eng === "native") setNativeView("inspect"); }, 0);
   }, [t, toast]);
 
   // Opened from another page (Discover): jump straight to it.
   useEffect(() => {
     if (!initial) return;
     setEngine(initial.engine);
-    goTo(initial.engine, initial.id, initial.name, initial.member);
+    goTo(initial.engine, { id: initial.id }, initial.name, initial.member);
     onUsed("jump");
   }, [initial, goTo, onUsed]);
 
@@ -219,6 +279,29 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
       toast("success", `Watching ${p.label}`, "See it on the Offsets & Log page.");
     } catch (e) {
       toast("error", "Could not add the watch", e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const openUsed = (eng: string, r: UsedRow) => {
+    const ref = classRef(r);
+    if (!ref) return;
+    setUsedBy(null);
+    // A native row is a code address: show it in the Code tool.
+    if (eng === "native" && "id" in ref) { setExpr(ref.id); setTool("code"); setNativeView("tools"); return; }
+    goTo(eng as EngineId, ref, r.title, r.member);
+  };
+
+  // The row only names the function. The open object's row has its parameters, so use that.
+  const featureFrom = async (eng: string, r: UsedRow) => {
+    try {
+      const at = await t.request<{ id: string }>("explorer.locate", { engine: eng, ...classRef(r), member: r.member });
+      const data = await t.request<Inspection>("explorer.inspect", { engine: eng, id: at.id });
+      const m = data.sections.flatMap((s) => s.members).find((x) => x.kind === "method" && x.name === r.member && x.editable);
+      const picked = m && pickMember(eng as EngineId, data, m);
+      if (!picked) return toast("warn", "Cannot make a feature from this", "Seer cannot call this function, or nothing it belongs to is in the game right now. Try another one, or try again in the game world.");
+      setFeature(Object.assign({}, picked, { params: inspectorParams(m.params ?? 0) }));
+    } catch (e) {
+      toast("error", "Cannot make a feature from this", e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -269,7 +352,7 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
           )}
           <div className="inspector">
             {engine === "native" && nativeView === "tools" ? (
-              <NativeTools lead={viewSeg} tool={tool} setTool={setTool} expr={expr} setExpr={setExpr} onFeature={setFeature} onPin={setPin} onWatch={watch} />
+              <NativeTools lead={viewSeg} tool={tool} setTool={setTool} expr={expr} setExpr={setExpr} onFeature={setFeature} onPin={setPin} onWatch={watch} onUsedBy={setUsedBy} />
             ) : current ? (
               <Inspector
                 key={engine + current.id}
@@ -281,6 +364,7 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
                 onFeature={setFeature}
                 onPin={setPin}
                 onWatch={watch}
+                onUsedBy={setUsedBy}
                 highlight={highlight}
               />
             ) : (
@@ -292,9 +376,15 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
         </div>
       </div>
       <SearchDialog engine={engine} open={search} onClose={() => setSearch(false)}
-        onOpen={(r) => (r.group === "member" ? goTo(engine, r.id, r.title, r.member) : (setHighlight(undefined), open(r.id, r.title, true)))} />
+        onOpen={(r) => {
+          const ref = classRef(r);
+          if (!ref) return;
+          if (r.group !== "member" && "id" in ref) { setHighlight(undefined); open(ref.id, r.title, true); }
+          else goTo(engine, ref, r.title, r.member);
+        }} />
       <ClassesDialog engine={engine} open={classes} onClose={() => setClasses(false)} onOpen={(id, name) => open(id, name, true)} />
       <FeatureDialog picked={feature} onClose={() => setFeature(null)} />
+      <UsedByDialog target={usedBy} onClose={() => setUsedBy(null)} onOpen={openUsed} onFeature={featureFrom} />
       <PinDialog picked={pin} onClose={() => setPin(null)} />
     </div>
   );

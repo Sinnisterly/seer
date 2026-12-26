@@ -213,7 +213,7 @@ Saves what the game knows about itself to the `dump` folder next to the DLL. Pic
 
 ### What changed since the last version
 
-Seer keeps a small list of the game's types for each version you dump. After an update, dump again and the page shows what was added, removed, moved or changed type, with anything your features use at the top. The full list is in `changes.txt`. Seer keeps the current version and the one before it. **Forget this game** on Start here deletes both, and exported menus keep neither.
+Seer keeps a small list of the game's types for each version you dump or search. After an update, dump again and the page shows what was added, removed, moved or changed type, with anything your features use at the top. The full list is in `changes.txt`. Seer keeps the last five versions, and [Patch Diff](#game-versions) compares any two of them. **Forget this game** on Start here deletes them all, and exported menus keep none.
 
 ### Unity IL2CPP
 
@@ -237,9 +237,9 @@ Unreal games can start before the object and name tables are available. Seer ret
 
 Pick the engine at the top: Unity, C# (.NET and Godot C#), Unreal, Godot or Native (always there).
 
-In Unity games the tree starts with **Objects in the scene** (GameObjects and their children), then the assemblies and their classes. A class page lists its live instances.
+In Unity games the tree starts with **Objects in the scene** (GameObjects and their children), then the assemblies and their classes. A class page lists its live instances. In Unreal games, a class page lists its live objects, properties and functions.
 
-- **Search** (the search bar, the Search button at the top, Ctrl+K or /) finds fields, methods, classes and objects by name across the whole game. Values come first, then methods. Clicking a field or method opens the live object (the local player when there is one) and highlights that row.
+- **Search** (the search bar, the Search button at the top, Ctrl+K or /) finds values, functions, classes and objects by name across the whole game, with the game's own code first. The first search makes a list of everything in the game. That takes a few seconds in most games and about a minute in a big Unreal game, and you can keep playing. Later searches use that list until the game updates. Pick **Values**, **Functions**, **Classes** or **Things in the game** to narrow it down, or write `type: float` to find values of one type. Clicking a field or method opens the live object (the local player when there is one) and highlights that row. Press **Refresh list** if the game has loaded more since, which Unreal games often do.
 - **Tree** on the left. Click a node to open it and show its children. Type to filter, arrow keys to move.
 - **Inspector** on the right. Edit a value and press Enter. **Live** is on by default and refreshes every second. Turn it off to freeze the view.
 - Row actions:
@@ -248,6 +248,21 @@ In Unity games the tree starts with **Objects in the scene** (GameObjects and th
   - **Feature** (on every row you can change) makes it a feature with an optional hotkey. **Test once** in that dialog writes the value or calls the method without saving, so you can see it work first.
 
 ![Explorer](screenshots/1-explorer-unity.png)
+
+### Used by
+
+Press **Used by** on a value, a function or a class to see which parts of the game use it. For health, look at **Changes it** first: those functions deal damage or heal, so they are good ones to turn into a feature. Press **Used by** on a result to follow the trail, and **Back** to return.
+
+| Game | Values | Functions |
+| --- | --- | --- |
+| Unity Mono, .NET, Godot C# | What changes them and what reads them | What calls them and what they use |
+| Unity IL2CPP | Not possible, the compiled code does not keep the names | What calls them and what they call |
+| Unreal | Blueprints that use them, not the game's C++ | Blueprints and C++ that call them |
+| Godot scripts | Not yet | Not yet |
+
+A class also shows its child classes, where it is used as a type, and which of your features use it. The window says what Seer could not see, so an empty list does not always mean that nothing uses it.
+
+![Used by](screenshots/27-used-by.png)
 
 ### Native tools
 
@@ -274,6 +289,12 @@ Repairs are live right away but are lost on restart until you press **Save**. A 
 ![Health](screenshots/6-health.png)
 
 ## Patch Diff and Codegen
+
+### Game versions
+
+See what a game update changed. Seer saves a list of the game's types the first time you search or dump each version, and keeps the last five. Pick two versions and press **Compare**. Changes to anything your features use come first. Use the filters and the search box to go through the rest.
+
+### Offsets files
 
 Compare two offsets files: the saved file, this session, or any file you upload or drop. Each side can have its own file. Changes are marked moved, renamed, broken, added or removed. Export the result as `mod_offsets.json`, `offsets.hpp` or `Offsets.cs`.
 

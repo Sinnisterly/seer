@@ -773,3 +773,149 @@ test("the mock shares a menu, opens it on top of another, and undoes it", async 
     backend.stop();
   }
 });
+
+import { classRef, follow, followList, groupUsed, isFunctionRow, kindOf } from "../src/lib/usedby";
+import { UsedResults } from "../src/tabs/UsedByDialog";
+import { changesArgs, defaultPick, NothingToCompare, VersionPickers } from "../src/tabs/Versions";
+import type { GameVersion, SearchReply, TypesStatus, UsedReply, UsedRow, VersionChanges, VersionCompare } from "../src/protocol";
+
+const wait = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+const used = (rows: UsedRow[], extra = {}) => ({ ready: true as const, rows, more: 0, code: true, ...extra });
+const nothing = () => {};
+
+test("Used by groups rows under plain headings in a fixed order, 12 at first", () => {
+  const rows: UsedRow[] = [
+    { how: "typeof", type: { full: "A.B" }, title: "B", via: "List<Item>" },
+    ...Array.from({ length: 20 }, (_, i): UsedRow => ({ how: "reads", id: "t:X", member: `r${i}`, title: `X.r${i}` })),
+    { how: "writes", id: "t:X", member: "w", title: "X.w", via: "Character.OnDeath" },
+    { how: "calls", title: "C++ code" },
+  ];
+  assert.deepEqual(groupUsed(rows, "to").map((g) => g.title), ["Changes it", "Reads it", "Called by", "Used as a type in"]);
+  assert.deepEqual(groupUsed(rows, "from").map((g) => g.title), ["Changes", "Reads", "Calls", "Used as a type in"]);
+  const html = renderToStaticMarkup(createElement(UsedResults, { reply: used(rows, { yours: ["God mode"], note: "What it cannot see.", more: 3 }), dir: "to", onOpen: nothing, onFollow: nothing, onFeature: nothing }));
+  assert.match(html, /What it cannot see\..*Changes it.*through Character\.OnDeath.*Reads it.*\(20\).*Show all 20.*Called by.*Your features.*God mode.*3 more are not listed/);
+  assert.ok(html.includes("X.r11") && !html.includes("X.r12"));
+  assert.ok(html.includes("as List&lt;Item&gt;") && !html.includes("through List"));
+  // A row with no id or type (plain C++ code) cannot be opened or followed.
+  assert.ok(!html.includes("Used by: C++ code"));
+  assert.equal(classRef({ type: "A.B" }), null);
+  assert.ok(isFunctionRow(rows[1], "to") && !isFunctionRow(rows[1], "from") && !isFunctionRow(rows[0], "to"));
+  const empty = renderToStaticMarkup(createElement(UsedResults, { reply: used([], { note: "Looked at 4 classes." }), dir: "to", onOpen: nothing, onFollow: nothing }));
+  assert.match(empty, /Nothing found.*Looked at 4 classes\./);
+});
+
+test("waiting stops when the answer is ready, and a reply for an old target is dropped", async () => {
+  let asked = 0;
+  const got: number[] = [];
+  follow(async () => ++asked, (n) => n >= 3, (n) => got.push(n), nothing, 1);
+  while (got.length < 3) await wait();
+  await wait(60);
+  assert.deepEqual([asked, got], [3, [1, 2, 3]]);
+
+  let answer!: (n: number) => void;
+  let calls = 0;
+  const late: number[] = [];
+  const stop = follow(() => { calls++; return new Promise<number>((r) => { answer = r; }); }, () => false, (n) => late.push(n), nothing, 1);
+  stop();
+  answer(1);
+  await wait();
+  assert.deepEqual([calls, late], [1, []]);
+
+  const errors: string[] = [];
+  follow(async () => { throw new Error("no"); }, () => true, nothing, (e) => errors.push(e), 1);
+  await wait();
+  assert.deepEqual(errors, ["no"]);
+});
+
+test("search asks for the list once, and only when it is not ready", async () => {
+  const run = async (first: TypesStatus["state"], refresh = false) => {
+    const ops: string[] = [];
+    let polls = 0;
+    const t = { request: async <T,>(op: string) => { ops.push(op); return { state: op === "types.status" && !polls++ ? first : polls > 1 ? "ready" : "building", count: 1 } as T; } };
+    const stop = followList(t, "unity", refresh, nothing, nothing, 1);
+    await wait();
+    stop();
+    return ops;
+  };
+  assert.deepEqual(await run("ready"), ["types.status"]);
+  assert.deepEqual((await run("none")).filter((o) => o === "types.build"), ["types.build"]);
+  assert.equal((await run("ready", true))[0], "types.build");
+});
+
+test("the mock searches the whole game once the list is made, by kind and by type", () => {
+  const { call, stop } = mock();
+  try {
+    const before = call<SearchReply>("explorer.search", { engine: "unity", query: "gold" });
+    assert.ok(before.list!.state === "none" && before.results.some((r) => r.id) && !before.results.some((r) => r.type));
+    assert.equal(call<TypesStatus>("types.build", { engine: "unity" }).state, "building");
+    while (call<TypesStatus>("types.status", { engine: "unity" }).state === "building");
+    const after = call<SearchReply>("explorer.search", { engine: "unity", query: "gold" });
+    const merchant = after.results.find((r) => r.title === "Merchant.gold")!;
+    assert.ok(merchant.type && !merchant.id && merchant.type.full === "Game.Shop.Merchant");
+    assert.throws(() => call("explorer.locate", { engine: "unity", type: merchant.type, member: "gold" }), /has not loaded Game\.Shop\.Merchant/);
+    assert.ok(call<{ id: string }>("explorer.locate", { engine: "unity", type: { full: "Game.Economy.Wallet" }, member: "Gold" }).id);
+    const functions = call<SearchReply>("explorer.search", { engine: "unity", query: "gold", kinds: ["function"] });
+    assert.ok(functions.results.length && functions.results.every((r) => kindOf(r) === "function"));
+    assert.ok(call<SearchReply>("explorer.search", { engine: "unity", query: "type: single" }).results.every((r) => r.subtitle === "Single"));
+    const many = call<SearchReply>("explorer.search", { engine: "unity", query: "slot", limit: 200 });
+    assert.ok(many.results.length === 200 && many.more!.member > 100);
+    assert.throws(() => call("explorer.search", { engine: "unity", query: "g" }), /2 letters/);
+  } finally {
+    stop();
+  }
+});
+
+test("the mock answers Used by with progress, long lists, empty notes and errors", () => {
+  const { call, stop } = mock();
+  const ask = (member: string, engine = "unity") => {
+    let r: UsedReply;
+    do r = call<UsedReply>("explorer.usedby", { engine, id: "t:Game.Economy.Wallet, Assembly-CSharp", member });
+    while (!r.ready);
+    return r;
+  };
+  try {
+    assert.deepEqual(call<UsedReply>("explorer.usedby", { engine: "unity", id: "t:PlayerHealth", member: "maxHealth" }), { ready: false, done: 900, total: 4100 });
+    const gold = ask("Gold");
+    assert.ok(gold.rows.length > 300 && gold.more > 0 && gold.yours!.includes("Gold"));
+    const none = ask("maxHealth");
+    assert.ok(none.rows.length === 0 && none.note);
+    const cpp = ask("Stamina", "unreal");
+    assert.ok(!cpp.code && cpp.note);
+    assert.throws(() => ask("timeScale"), /could not read/);
+    assert.throws(() => ask("x", "godot"), /cannot tell/);
+  } finally {
+    stop();
+  }
+});
+
+test("versions: previous to current by default, filters, pages, one version and damage", () => {
+  const { call, stop } = mock();
+  try {
+    const { versions } = call<{ versions: GameVersion[] }>("versions.list");
+    assert.deepEqual(defaultPick(versions), { from: "b2", to: "c3" });
+    const found = call<VersionCompare>("versions.compare", { from: "b2", to: "c3" });
+    const page = (what: Parameters<typeof changesArgs>[1], query = "", offset = 0) => call<VersionChanges>("versions.changes", changesArgs(found.key, what, query, offset));
+    assert.deepEqual([page("all").items.length, page("all", "", 200).items.length, page("all").total], [100, 62, found.total]);
+    assert.ok(page("all").items.slice(0, 2).every((c) => c.yours));
+    assert.equal(page("yours").total, 2);
+    assert.equal(page("moved").total, found.counts.moved);
+    assert.equal(page("all", " infinite ").total, 1);
+    assert.throws(() => call("versions.changes", { key: "old" }), /again/);
+  } finally {
+    stop();
+  }
+  const one = mock({ versions: "one" });
+  const damaged = mock({ versions: "damaged" });
+  try {
+    const only = one.call<{ versions: GameVersion[] }>("versions.list").versions;
+    assert.equal(defaultPick(only), null);
+    assert.match(renderToStaticMarkup(createElement(NothingToCompare, { versions: only })), /once now, and again after the game updates/);
+    const list = damaged.call<{ versions: GameVersion[] }>("versions.list").versions;
+    assert.deepEqual(defaultPick(list), { from: "a1", to: "c3" });
+    assert.match(renderToStaticMarkup(createElement(VersionPickers, { versions: list, from: "a1", to: "c3", busy: false, onPick: nothing, onCompare: nothing })), /disabled="".*\(damaged\).*One saved version is damaged/);
+    assert.throws(() => damaged.call("versions.compare", { from: "b2", to: "c3" }), /damaged/);
+  } finally {
+    one.stop();
+    damaged.stop();
+  }
+});

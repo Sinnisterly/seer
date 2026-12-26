@@ -4,7 +4,9 @@
 import type { FeatureDef, FeatureView, HookRow, Inspection, Json, LogLine, Reply, Request, Settings, Status, Target, TreeNode } from "../protocol";
 import { makeGodot, makeUnity, makeUnreal, sim, type MockEngine } from "./engines";
 import * as M from "./memory";
-import { SelfFind, type MockOptions } from "./selffind";
+import { fromUrl, SelfFind, type MockOptions } from "./selffind";
+import { Step6 } from "./step6";
+import type { TypeRef } from "../protocol";
 
 type Emit = (event: string, data: unknown) => void;
 type Args = Record<string, Json>;
@@ -96,10 +98,12 @@ export class MockBackend {
   private engines: Record<string, MockEngine>;
   private timer: ReturnType<typeof setInterval>;
   private self: SelfFind;
+  private step6: Step6;
   private tick = 0;
 
   constructor(private emit: Emit, options?: MockOptions) {
     this.engines = { unity: makeUnity(), unreal: makeUnreal(), godot: makeGodot(), native: this.makeNative() };
+    this.step6 = new Step6(this.engines, () => this.features.map((f) => f.def), options ?? fromUrl());
     this.self = new SelfFind({
       options,
       emit: (ev, d) => this.emit(ev, d),
@@ -399,6 +403,9 @@ export class MockBackend {
   }
 
   private dispatch(op: string, a: Args): unknown {
+    // A type from the whole-game list becomes an id once, before anything opens it.
+    if (a.type && typeof a.type === "object" && /^explorer\.(class|inspect|locate)$/.test(op))
+      a = { ...a, id: this.step6.classId(String(a.engine ?? "unity"), a.type as TypeRef) };
     switch (op) {
       case "ping": return { pong: true };
       case "hello":
@@ -638,7 +645,7 @@ export class MockBackend {
         return { ok: true };
       }
       default: {
-        const r = this.self.handle(op, a);
+        const r = this.step6.handle(op, a) ?? this.self.handle(op, a);
         if (r !== undefined) return r;
         throw new Error("unknown request " + op);
       }

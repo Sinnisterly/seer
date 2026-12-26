@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { ChainStep, Json } from "../../protocol";
 import { useLoad, usePoll, useStore } from "../../lib/store";
 import { refFromExpr, type Picked } from "../../lib/refs";
+import type { UsedTarget } from "../../lib/usedby";
 import { parseFor, parseValue } from "../../lib/num";
 import { Icon } from "../../ui/Icon";
 import { CopyButton, Empty, IconBtn, Seg } from "../../ui/controls";
@@ -25,6 +26,8 @@ export function nativePick(expr: string, valueType: string, label?: string): Pic
       : undefined;
   return { engine: "native", label: label ?? expr, ref, valueType, pin };
 }
+
+const usedByCode = (at: string): UsedTarget => ({ engine: "native", name: at, on: { id: at }, isFunction: true });
 
 function useErr() {
   const toast = useToast();
@@ -141,7 +144,7 @@ function MemoryTool({ expr, setExpr, onFeature, onPin, onWatch }: ToolProps) {
   );
 }
 
-function ActionRow({ expr, type, onFeature, onPin, onWatch, label }: { expr: string; type: string; label?: string } & Omit<ToolProps, "expr" | "setExpr">) {
+function ActionRow({ expr, type, onFeature, onPin, onWatch, label }: { expr: string; type: string; label?: string } & Omit<ToolProps, "expr" | "setExpr" | "onUsedBy">) {
   const p = nativePick(expr, type, label);
   if (!p) return <span className="faint" style={{ fontSize: 12 }}>Use a module address or target to save this.</span>;
   return (
@@ -214,7 +217,7 @@ function ChainTool({ expr, setExpr, setTool, ...act }: ToolProps & { setTool: (t
   );
 }
 
-function CodeTool({ expr, setExpr, onFeature }: ToolProps) {
+function CodeTool({ expr, setExpr, onFeature, onUsedBy }: ToolProps) {
   const { t } = useStore();
   const [lines, setLines] = useState<{ address: string; text: string; len: number }[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -231,6 +234,7 @@ function CodeTool({ expr, setExpr, onFeature }: ToolProps) {
       <form className="row" onSubmit={(e) => { e.preventDefault(); setExpr(input.trim()); }}>
         <input className="input mono grow" value={input} onChange={(e) => setInput(e.target.value)} aria-label="Code address" spellCheck={false} />
         <button className="btn primary" type="submit">Disassemble</button>
+        <button className="btn" type="button" disabled={!input.trim()} onClick={() => onUsedBy(usedByCode(input.trim()))}>Used by</button>
       </form>
       {error ? <Empty icon="alert" title="Could not disassemble">{error}</Empty> : !lines ? <div className="skeleton" style={{ height: 240 }} /> : (
         <table className="members">
@@ -241,6 +245,7 @@ function CodeTool({ expr, setExpr, onFeature }: ToolProps) {
                 <td className="m-type">{l.address}</td>
                 <td className="m-val">{l.text}</td>
                 <td className="m-act">
+                  <button className="btn ghost sm" aria-label={`Used by: ${l.address}`} onClick={() => onUsedBy(usedByCode(l.address))}>Used by</button>
                   <IconBtn icon="features" tip={`Save a patch that NOPs this instruction (${l.len} bytes)`} onClick={() => { const p = patchPick(l.address, l.len, Array(l.len).fill("90").join(" ")); if (p) onFeature(p); }} />
                 </td>
               </tr>
@@ -333,6 +338,7 @@ interface ToolProps {
   onFeature: (p: Picked) => void;
   onPin: (p: Picked) => void;
   onWatch: (p: Picked) => void;
+  onUsedBy: (u: UsedTarget) => void;
 }
 
 export function NativeTools(props: Omit<ToolProps, "expr" | "setExpr"> & { expr: string; setExpr: (e: string) => void; tool: Tool; setTool: (t: Tool) => void; lead?: ReactNode }) {

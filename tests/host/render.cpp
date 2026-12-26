@@ -161,7 +161,7 @@ int main(int argc, char** argv)
     const char* mode = argc > 1 ? argv[1] : "dx11";
     bool gl = strcmp(mode, "gl") == 0, dx9 = strcmp(mode, "dx9") == 0, dx12 = strncmp(mode, "dx12", 4) == 0;
     bool dx10 = strcmp(mode, "dx10") == 0;
-    // gdi never touches a graphics DLL. late does the same, then starts DirectX 11 after 20 seconds.
+    // gdi never touches a graphics DLL. late does the same, then starts DirectX 11 after 30 seconds: a busy computer counts the 15 seconds slowly.
     bool late = strcmp(mode, "late") == 0, gdi = late || strcmp(mode, "gdi") == 0;
     int seconds = argc > 2 ? atoi(argv[2]) : 20;
     bool recreate = argc > 3 && strcmp(argv[3], "recreate") == 0;
@@ -276,7 +276,7 @@ int main(int argc, char** argv)
     ULONGLONG end = GetTickCount64() + seconds * 1000ull;
     ULONGLONG change = recreate ? GetTickCount64() + seconds * 500ull : ~0ull;
     MSG msg;
-    ULONGLONG wake = late ? GetTickCount64() + 20000 : ~0ull;
+    ULONGLONG wake = late ? GetTickCount64() + 30000 : ~0ull;
     while (GetTickCount64() < end) {
         if (GetTickCount64() >= wake) {
             wake = ~0ull;

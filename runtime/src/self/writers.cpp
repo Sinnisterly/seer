@@ -162,6 +162,8 @@ private:
     Stream m_file;
 };
 
+}
+
 // What the last-version comparison needs to know about this run of the game.
 Build current_build()
 {
@@ -172,7 +174,6 @@ Build current_build()
     if (b.label.empty()) b.label = steam_build(install_folder(paths::exe_path()));
     if (b.label.empty()) b.label = detail::game_build();
     return b;
-}
 }
 
 std::vector<std::unique_ptr<Writer>> writers_for(const Engine& engine, const std::filesystem::path& dump, const json& facts,

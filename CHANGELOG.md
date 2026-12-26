@@ -23,6 +23,10 @@ New:
 - Pages can have icons, and the menu can have a logo. An exported menu carries your pictures and fonts.
 - Players can move and resize the menu, and it opens the same way next time.
 - Menus can be shared with other menu makers. **Share** in Menu Builder, which used to be **Export**, makes the DLL for players or a `.seermenu` file. **Open a menu** shows what is inside a menu file or an exported DLL, then adds its pages to your menu, replaces your menu or takes only its look. Everything arrives turned off, and **Undo** puts your menu back.
+- Search covers every value, function and class in the game, in every engine. It used to look only inside classes with names like Player or Manager in Unreal, Godot and Unity IL2CPP games. Filter by kind, or write `type: float` to find values of one type.
+- **Used by** shows what changes, reads or calls a value, function or class, and which of your features use it. What Seer can see depends on the engine, and the window says so.
+- Unreal classes, structs and enums open on their own page with their live objects, properties, functions and values. A value or function from search opens the live object it belongs to.
+- Patch Diff compares any two of the last five game versions. A search saves a version too, so you do not have to dump before an update.
 - The Dumper page asks what you want to do and says what to open each file with.
 
 Fixes:

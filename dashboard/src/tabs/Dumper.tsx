@@ -45,6 +45,7 @@ export function Changes({ results }: { results: DumpChanges[] }) {
                   <ul>{others.map((c, i) => <li key={i} className="mono">{line(c)}</li>)}</ul>
                 </details>
               )}
+              {(r.state === "changed" || r.state === "same") && <a href="#diff">See every change</a>}
               {(r.total ?? 0) > yours.length + others.length && <div className="faint">The full list is in <span className="mono">{r.folder}/changes.txt</span>.</div>}
             </div>
           </section>

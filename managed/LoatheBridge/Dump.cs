@@ -216,6 +216,32 @@ namespace Loathe.Bridge
             return type;
         }
 
+        // {module, ns, name} as types() wrote them, or only {full} -> {id: "t:<assembly qualified name>"}, "" when the game has no such type.
+        public static object ClassId(Dictionary<string, object> a)
+        {
+            string module = J.Str(a, "module"), ns = J.Str(a, "ns"), name = J.Str(a, "name"), full = J.Str(a, "full");
+            string want = name.Length > 0 ? name : full;
+            // The game's own assemblies first: its type wins over an engine type of the same name.
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies().OrderBy(x => Discover.IsGameAssembly(x) ? 0 : 1))
+            {
+                if (module.Length > 0 && asm.GetName().Name != module) continue;
+                Type[] all;
+                try { all = asm.GetTypes(); }
+                catch (ReflectionTypeLoadException e) { all = e.Types; }
+                catch { continue; }
+                foreach (var t in all)
+                {
+                    if (t == null || name.Length > 0 && (t.Namespace ?? "") != ns) continue;
+                    int tick = t.Name.IndexOf('`');
+                    // The cheap test first: Name() walks the declaring types.
+                    if (want.Contains(tick > 0 ? t.Name.Substring(0, tick) : t.Name)
+                        && (name.Length > 0 ? Name(t) == name : Full(t) == full || t.FullName == full || t.AssemblyQualifiedName == full))
+                        return J.Obj("id", "t:" + t.AssemblyQualifiedName);
+                }
+            }
+            return J.Obj("id", "");
+        }
+
         static List<Type> paged;  // held from the first page, so the list cannot shift under the reader
 
         // A page ends after this many types or milliseconds, so other requests get a turn in between.

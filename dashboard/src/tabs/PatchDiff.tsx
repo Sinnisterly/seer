@@ -7,6 +7,7 @@ import { Icon } from "../ui/Icon";
 import { CopyButton, Empty, Seg, download } from "../ui/controls";
 import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
+import { Versions } from "./Versions";
 
 type Source = "file" | "live" | "upload";
 type Doc = Record<string, unknown>;
@@ -101,7 +102,25 @@ function Codegen({ targets, doc }: { targets: Target[]; doc: Doc | null }) {
   );
 }
 
+type Mode = "versions" | "offsets";
+
 export function PatchDiff() {
+  const [mode, setMode] = useState<Mode>("versions");
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div className="grow">
+          <h1>Patch Diff &amp; Codegen</h1>
+          <p>{mode === "versions" ? "See what a game update added, removed, moved or changed." : "See what a game update moved, renamed or broke, then export offsets for your menu."}</p>
+        </div>
+        <Seg<Mode> label="What to compare" value={mode} onChange={setMode} options={[{ value: "versions", label: "Game versions" }, { value: "offsets", label: "Offsets files" }]} />
+      </div>
+      {mode === "versions" ? <Versions /> : <OffsetFiles />}
+    </div>
+  );
+}
+
+function OffsetFiles() {
   const { t } = useStore();
   const [left, setLeft] = useState<Source>("file");
   const [right, setRight] = useState<Source>("live");
@@ -127,13 +146,7 @@ export function PatchDiff() {
   const count = (c: Change) => all.filter((r) => r.change === c).length;
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div className="grow">
-          <h1>Patch Diff &amp; Codegen</h1>
-          <p>See what a game update moved, renamed or broke, then export offsets for your menu.</p>
-        </div>
-      </div>
+    <>
       <div className="row wrap" style={{ gap: 12, alignItems: "stretch", marginBottom: 14 }}>
         <SourcePick label="Before" value={left} onChange={setLeft} upload={leftUp} onUpload={(name, doc) => setLeftUp({ name, doc })} />
         <div style={{ alignSelf: "center" }} className="faint"><Icon name="chevron" size={22} /></div>
@@ -172,6 +185,6 @@ export function PatchDiff() {
         )}
       </div>
       <Codegen targets={live} doc={liveDoc} />
-    </div>
+    </>
   );
 }

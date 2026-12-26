@@ -53,6 +53,11 @@ public:
     virtual json locate(const json& /*args*/) { return nullptr; }
 
     // Self-finding. Returning null means "use the generic version", which works from classes().
+    // Which code uses a class or one of its members. {id, member?, dir?} -> {ready:false, done, total} while the game's
+    // code is being read, then {ready:true, rows:[{how,id,member,title,type,via?}], more, note?}. Null when unsupported.
+    // how: writes, reads, maybe, calls or creates. dir "from" lists what a method itself uses.
+    virtual json used_by(const json& /*args*/) { return nullptr; }
+    virtual std::string class_id(const json& /*type*/) { return ""; }  // the live id of a type from the saved list, "" when the game does not have it
     virtual json search(const json& /*args*/) { return nullptr; }    // {query} -> {results:[{group,id,title,subtitle,kind,member?}]}
     virtual json discover(const json& /*args*/) { return nullptr; }  // -> {categories:[{id,label,hint,items:[...]}]}
     // What the game says about itself at runtime: {version, versionFrom, product, company, graphics}. Null if unknown.

@@ -298,6 +298,12 @@ void generic_dump(Engine& e, const fs::path& dir, json& files, json& notes)
 // formats: the engines' dump formats (writers.hpp), plus "metadata" and "native".
 void run(Formats formats)
 {
+    // Never at the same time as the search list, which reads the same types and writes the same files.
+    std::unique_lock types(type_mutex(), std::try_to_lock);
+    if (!types) {
+        step("Waiting for the list of types");
+        types.lock();
+    }
     fs::path dir = dump_dir();
     std::error_code ec;
     fs::create_directories(dir, ec);

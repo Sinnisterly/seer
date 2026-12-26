@@ -502,8 +502,8 @@ public:
 
     json search(const json& a) override
     {
-        json r;
-        {
+        json r = { { "results", json::array() } };
+        if (a.value("only", "") != "objects") {
             Attached once(*this);
             r = self::search_generic(*this, a);
         }
@@ -1178,15 +1178,180 @@ public:
     // Every method with its code, sorted by code. Built on first use.
     const std::vector<std::pair<uintptr_t, void*>>& all_code()
     {
-        if (m_code.empty()) {
-            for (void* img : m_images)
-                for (void* k : classes_of(img))
-                    for (void* m : methods_of(k))
-                        if (uintptr_t at = ptr_at((uintptr_t)m)) m_code.emplace_back(at, m);
-            std::sort(m_code.begin(), m_code.end());
-            m_code.erase(std::unique(m_code.begin(), m_code.end()), m_code.end());
-        }
+        advance_code(std::chrono::hours(1));
         return m_code;
+    }
+
+    // Lists every method's code, for about `budget` at a time. True when the whole game is listed.
+    bool advance_code(std::chrono::milliseconds budget)
+    {
+        size_t assemblies = 0;
+        m_api.domain_get_assemblies(m_domain, &assemblies);
+        if (assemblies != m_assemblies) {
+            m_assemblies = assemblies;
+            m_images.clear(), m_classes.clear(), m_code.clear(), m_owner.clear();
+            m_listed = 0, m_code_ready = false;
+        }
+        if (m_code_ready) return true;
+        if (m_classes.empty()) {
+            load_images();
+            for (void* img : m_images)
+                for (void* k : classes_of(img)) m_classes.push_back(k);
+        }
+        const auto end = std::chrono::steady_clock::now() + budget;
+        while (m_listed < m_classes.size()) {
+            if (std::chrono::steady_clock::now() >= end) return false;
+            void* k = m_classes[m_listed++];
+            guarded([&] {
+                for (void* m : methods_of(k))
+                    if (uintptr_t at = ptr_at((uintptr_t)m)) m_code.emplace_back(at, m), m_owner.emplace(m, k);
+            });
+        }
+        std::sort(m_code.begin(), m_code.end());
+        m_code.erase(std::unique(m_code.begin(), m_code.end()), m_code.end());
+        return m_code_ready = true;
+    }
+
+    // ---- used by ------------------------------------------------------------
+
+    // A lambda or coroutine body belongs to the method it was written in: Player.<Regen>d__4.MoveNext is Player.Regen.
+    std::pair<void*, std::string> written_in(void* k, void* m)
+    {
+        std::string name = safe(m_api.method_get_name(m)), from = name;
+        while (k && m_api.class_get_declaring_type && safe(m_api.class_get_name(k)).find('<') != std::string::npos) {
+            void* outer = m_api.class_get_declaring_type(k);
+            if (!outer) break;
+            if (from.rfind('<', 0) != 0 || from.rfind("<>", 0) == 0) from = safe(m_api.class_get_name(k));
+            k = outer;
+        }
+        if (const auto end = from.find('>'); from.rfind('<', 0) == 0 && end != std::string::npos && end > 1) name = from.substr(1, end - 1);
+        return { k, name };
+    }
+
+    // The rows of one answer, each listed once.
+    struct Uses {
+        json rows = json::array();
+        std::unordered_set<std::string> seen;
+        size_t more = 0;
+        bool shared = false;
+    };
+
+    // The methods whose code starts at an address. A few names are enough when many share it.
+    // used: the address is something a method calls, so the call says what kind of use it is.
+    void add_methods(Uses& out, uintptr_t at, const char* how, bool used)
+    {
+        auto it = std::lower_bound(m_code.begin(), m_code.end(), std::make_pair(at, (void*)nullptr));
+        for (int names = 0; it != m_code.end() && it->first == at; ++it) {
+            void* declared = m_owner[it->second];
+            auto [k, name] = written_in(declared, it->second);
+            if (used && (safe(m_api.class_get_name(declared)).find('<') != std::string::npos || name.find('<') != std::string::npos)) continue;
+            std::string word = how ? how : "calls";
+            uint32_t implementation = 0;
+            const bool special = m_api.method_get_flags(it->second, &implementation) & 0x0800;  // accessors and constructors
+            if (special && (name.rfind("get_", 0) == 0 || name.rfind("set_", 0) == 0)) {
+                if (used) word = name[0] == 'g' ? "reads" : "writes";
+                name = name.substr(4);  // the Explorer lists a property, not its accessors
+            } else if (used && name == ".ctor") word = "creates";
+            if (!out.seen.insert(word + cls_id(k) + "|" + name).second) continue;
+            if (names >= 5 || out.rows.size() >= 300) {
+                out.more++;
+                continue;
+            }
+            if (names++) out.shared = true;
+            out.rows.push_back({ { "how", word }, { "id", cls_id(k) }, { "member", name }, { "title", class_label(k) + "." + name }, { "type", full_name(k) } });
+        }
+    }
+
+    json used_by(const json& a) override
+    {
+        Attached attached(*this);
+        void* k = cls_from_id(a.value("id", ""));
+        const std::string member = a.value("member", "");
+        const bool from = a.value("dir", "") == "from";
+        std::vector<std::pair<uintptr_t, const char*>> targets;  // code to look for, and what calling it means
+        std::string note;
+        {
+            Operation lock(*this);
+            need();
+            if (!k) throw std::runtime_error("pick a class");
+            if (!advance_code(std::chrono::milliseconds(100)))
+                return { { "ready", false }, { "done", m_listed }, { "total", m_classes.size() } };
+
+            bool found = false;
+            auto add = [&](void* m, const char* how) {
+                if (!m) return;
+                found = true;
+                if (const uintptr_t at = ptr_at((uintptr_t)m)) targets.emplace_back(at, how);
+            };
+            const auto property = member.empty() ? std::nullopt : prop_named(k, member);
+            if (from) {
+                for (void* c : m_classes) {
+                    void* up = c;
+                    while (up && up != k) up = m_api.class_get_declaring_type ? m_api.class_get_declaring_type(up) : nullptr;
+                    if (!up) continue;
+                    for (void* m : methods_of(c))
+                        if (written_in(c, m) == std::make_pair(k, member)) add(m, nullptr);
+                }
+                if (property) add(property->get, nullptr), add(property->set, nullptr);
+            } else if (member.empty()) {
+                found = true;
+                for (void* m : methods_of(k))
+                    if (safe(m_api.method_get_name(m)) == ".ctor") add(m, "creates");
+            } else if (property) {
+                add(property->set, "writes");
+                add(property->get, "reads");
+            } else {
+                for (void* c = k; c && !found; c = m_api.class_get_parent(c))
+                    for (void* m : methods_of(c))
+                        if (safe(m_api.method_get_name(m)) == member) add(m, "calls");
+            }
+            if (!found) {
+                if (!field_named(k, member)) throw std::runtime_error("that class has no " + member);
+                return { { "ready", true }, { "rows", json::array() }, { "more", 0 }, { "code", false },
+                         { "note", "Compiled code does not keep the names of the values it touches, so Seer cannot tell which methods use this field." } };
+            }
+        }
+
+        const auto img = Image::open(game_assembly());
+        if (!img) throw std::runtime_error("GameAssembly.dll could not be read");
+        // The code is read without the lock: it can take a moment in a big game.
+        std::vector<std::pair<uintptr_t, const char*>> hits;
+        for (auto& [at, how] : targets) {
+            if (from)
+                for (auto f : calls_from(*img, at)) hits.emplace_back(f, nullptr);
+            else
+                for (auto f : img->callers(at, 1000)) hits.emplace_back(f, how);
+        }
+        Operation lock(*this);
+        need();
+        Uses out;
+        for (auto& [at, how] : hits) guarded([&] { add_methods(out, at, how, from); });
+        note = from ? "Seer looked at the direct calls in this method's compiled code." : "Seer looked for direct calls in the game's compiled code.";
+        note += " Calls through virtual methods or delegates cannot be seen, and code the compiler copied into a caller does not show as a call.";
+        bool shared = out.shared;
+        for (auto& [at, how] : targets) {
+            auto it = std::lower_bound(m_code.begin(), m_code.end(), std::make_pair(at, (void*)nullptr));
+            shared |= !from && it != m_code.end() && it + 1 != m_code.end() && (it + 1)->first == at;
+        }
+        if (shared) note += " Some methods share the same compiled code, so a row may stand for another method with the same code.";
+        if (targets.empty()) note += " There is no compiled code of its own to look for here, which is usual for generic methods.";
+        return { { "ready", true }, { "rows", out.rows }, { "more", out.more }, { "code", true }, { "note", note } };
+    }
+
+    std::string class_id(const json& type) override
+    {
+        Operation lock(*this);
+        if (!m_ok || !attach()) return "";
+        load_images();
+        const std::string module = type.value("module", ""), ns = type.value("ns", ""), name = type.value("name", ""),
+                          full = type.value("full", "");
+        // A type from the saved list has its module and name, one from the Inspector only its full name.
+        for (size_t i : image_order()) {
+            if (!module.empty() && safe(m_api.image_get_name(m_images[i])) != module) continue;
+            for (void* k : classes_of(m_images[i]))
+                if (name.empty() ? full_name(k) == full : safe(m_api.class_get_namespace(k)) == ns && class_label(k) == name) return cls_id(k);
+        }
+        return "";
     }
 
     // The linker folds identical bodies and generic instances share theirs, so patching
@@ -1221,6 +1386,10 @@ private:
     std::vector<void*> m_images;
     std::unordered_map<uintptr_t, mem::Patch> m_skips;
     std::vector<std::pair<uintptr_t, void*>> m_code;
+    std::unordered_map<void*, void*> m_owner;  // method -> its class
+    std::vector<void*> m_classes;
+    size_t m_listed = 0, m_assemblies = 0;
+    bool m_code_ready = false;
     // field is the static the object came from, or null for one from Unity's object list.
     struct Cached { uintptr_t obj; void* field; };
     std::unordered_map<void*, Cached> m_inst_cache;

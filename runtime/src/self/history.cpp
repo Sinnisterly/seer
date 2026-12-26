@@ -385,6 +385,7 @@ bool forget_game()
     for (fs::directory_iterator it(record.parent_path(), ec), end; !ec && it != end; it.increment(ec))
         if (it->path().filename().wstring().starts_with(prefix)) mine.push_back(it->path());
     ec.clear();  // no folder yet means nothing to forget
+    std::lock_guard lists(lists_mutex());
     for (auto& file : mine) {
         std::error_code one;
         fs::remove(file, one);

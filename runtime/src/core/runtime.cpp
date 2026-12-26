@@ -169,6 +169,7 @@ void detach(bool process_exit)
     dashboard::stop();
     if (!process_exit) {
         self::menu_stop();
+        self::types_stop();
         features::stop();
         hooks::remove_all();
         engines::stop();
