@@ -50,8 +50,9 @@ function takes_over(log, out) {
 }
 
 const cases = [
-  ...["dx9", "dx11", "dx12", "gl"].map(api => [`ImGui fails to start (${api})`, host, [api, "14"], "1", takes_over]),
-  ["ImGui crashes (dx11)", host, ["dx11", "14"], "crash", (log, out) => {
+  // Long enough for the 15 second rule too: on a busy build machine the first frame can take that long.
+  ...["dx9", "dx11", "dx12", "gl"].map(api => [`ImGui fails to start (${api})`, host, [api, "24"], "1", takes_over]),
+  ["ImGui crashes (dx11)", host, ["dx11", "24"], "crash", (log, out) => {
     assert.match(log, /The overlay crashed/);
     takes_over(log, out);
   }],
@@ -72,12 +73,12 @@ const cases = [
     assert.match(log.slice(took), /Drawing on DirectX 11/);
   }],
   // Godot presents through a composition swap chain, which names no window.
-  ["a DirectX 12 composition swap chain", host, ["dx12comp", "14", "recreate"], "", (log, out) => {
+  ["a DirectX 12 composition swap chain", host, ["dx12comp", "24", "recreate"], "", (log, out) => {
     assert.match(log, /DirectX 12 command queue (came from the swap chain|was seen)/);
     assert.match(log, /Drawing on DirectX 12/);
     assert.doesNotMatch(log, window_);
   }],
-  ["a DirectX 12 swap chain that will not name its queue", host, ["dx12", "14"], {SEER_TEST_DX12_QUEUE: "seen"}, log => {
+  ["a DirectX 12 swap chain that will not name its queue", host, ["dx12", "24"], {SEER_TEST_DX12_QUEUE: "seen"}, log => {
     assert.match(log, /DirectX 12 command queue is the game's direct queue/);
     assert.match(log, /Drawing on DirectX 12/);
     assert.doesNotMatch(log, window_);
@@ -88,7 +89,7 @@ const cases = [
     assert.match(out, /menu window 0/);
   }],
 ];
-if (vulkanHost) cases.push(["Vulkan drawing fails", vulkanHost, ["14"], "1", log => assert.match(log, window_)]);
+if (vulkanHost) cases.push(["Vulkan drawing fails", vulkanHost, ["24"], "1", log => assert.match(log, window_)]);
 
 const passed = await Promise.all(cases.map(c => run(...c)));
 assert.ok(passed.every(Boolean), "fallback cases failed");
