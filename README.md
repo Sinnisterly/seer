@@ -8,7 +8,7 @@ A modding SDK that builds into one proxy DLL (`version.dll` by default). The uni
 - **An in-game menu builder.** Lay out your features, preview them, and send the menu to the game. Pick a layout and a theme, then change the colors, background, font, icons and logo. Seer draws it on DirectX 9, 11 and 12, Vulkan and OpenGL. In other games the menu opens in a window on top.
 - **Ready-made menu pieces.** Items, Teleport, ESP, radar and aim assist for single player games, plus search, favorites, pins, profiles and notices in every menu. Which pieces work depends on the engine.
 - **Lua scripts** for menus, with a limited set of functions.
-- **View code.** See what a function does as C#, Blueprint steps, GDScript or assembly.
+- **View code and watch calls.** See what a function does as C#, Blueprint steps, GDScript or assembly, and see when it runs.
 - **Menus you can share.** Export a DLL for players, or a menu file that other menu makers can open in Seer and build on.
 - **Dumpers.** Unity Mono, .NET and Godot C# as readable code. IL2CPP adds `il2cpp.h`, signatures and text for IDA and Ghidra. Unreal gets a C++ SDK with callable functions, global offsets, function addresses and a `.usmap` file. There are Godot scripts too, and a native scan for any game: modules, exports, C++ classes, strings and a starter file of offsets. After a game update, Seer shows what changed. Everything goes in a `dump` folder next to the DLL.
 - **In-game status text.** The top left of the game shows the dashboard key and whether it is ready. Ctrl+F7 hides it.
@@ -24,6 +24,7 @@ A modding SDK that builds into one proxy DLL (`version.dll` by default). The uni
 By loathe. GPL-3.0.
 
 ![Start here](docs/screenshots/20-start-here.png)
+
 ## What Seer does on your PC, and why antivirus tools flag it
 
 Seer does the same kinds of things some harmful programs do, so antivirus tools may flag or remove it:
@@ -139,14 +140,14 @@ This table lists only the tests recorded in this repository.
 
 | Engine | Tested with | Real game |
 | --- | --- | --- |
-| Unity (Mono) | Valheim 1.0.32 | Valheim |
+| Unity (Mono) | Valheim 1.0.32 | Valheim, Citizen Sleeper 2 |
 | Unity (IL2CPP) | a fake `GameAssembly.dll` test program | Vampire Survivors 1.17 |
-| Unreal 4 and 5 | a fake game with the layouts of UE4.18 to 5.8 | Dragon Quest XI (UE4) |
+| Unreal 4 and 5 | a fake game with the layouts of UE4.18 to 5.8 | Dragon Quest XI (UE4), Pseudoregalia, Hellblade |
 | Unreal 3 | no recorded test | Not tested in a real game |
 | Godot GDScript 4.1+ | a small test project in Godot 4.1.4, 4.3, 4.8 and 32-bit 4.8 | Not tested in a real game |
 | Godot 4.0 and 3.x | no recorded test | Not tested in a real game |
 | Godot C# | no recorded test in Godot | Slay the Spire 2 |
-| .NET | a small .NET 8 program under Wine | Not tested in a real game |
+| .NET | a small .NET 8 program under Wine | Stardew Valley |
 | Native and custom engines | the bundled ExampleGame | Not tested in a real game |
 
 ## Docs

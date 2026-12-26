@@ -56,10 +56,10 @@ function ValueCell({ m, onSave }: { m: Member; onSave: (v: Json) => Promise<void
 }
 
 export function Inspector({
-  engine, id, onOpen, onFeature, onPin, onWatch, onUsedBy, onCode, history, onBack, highlight,
+  engine, id, onOpen, onFeature, onPin, onWatch, onUsedBy, onCode, onWatchCalls, history, onBack, highlight,
 }: {
   engine: EngineId; id: string; onOpen: (id: string, name: string) => void; onFeature: (p: Picked) => void; onPin: (p: Picked) => void;
-  onWatch: (p: Picked) => void; onUsedBy: (u: UsedTarget) => void; onCode: (u: UsedTarget) => void; history: { id: string; name: string }[]; onBack: (i: number) => void; highlight?: string;
+  onWatch: (p: Picked) => void; onUsedBy: (u: UsedTarget) => void; onCode: (u: UsedTarget) => void; onWatchCalls: (u: UsedTarget) => void; history: { id: string; name: string }[]; onBack: (i: number) => void; highlight?: string;
 }) {
   const { t } = useStore();
   const toast = useToast();
@@ -199,6 +199,11 @@ export function Inspector({
                           {asks && m.kind === "method" && (
                             <Tip content="See what this function does">
                               <button className="btn ghost sm" aria-label={`Code: ${m.name}`} onClick={() => onCode(about(m))}>Code</button>
+                            </Tip>
+                          )}
+                          {asks && m.kind === "method" && (
+                            <Tip content="Count how often this runs while you play">
+                              <button className="btn ghost sm" aria-label={`Watch calls: ${m.name}`} onClick={() => onWatchCalls(about(m))}>Watch calls</button>
                             </Tip>
                           )}
                           {picked && !picked.isMethod && <IconBtn icon="eye" tip="Watch this value on Offsets & Log" onClick={() => onWatch(picked)} />}

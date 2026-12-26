@@ -6,11 +6,12 @@ import { useRequest, useStore } from "../lib/store";
 import { valueTypeOf, type Picked } from "../lib/refs";
 import { parseValue } from "../lib/num";
 import { Icon } from "../ui/Icon";
-import { Empty, IconBtn } from "../ui/controls";
+import { Empty, IconBtn , Seg } from "../ui/controls";
 import { Term } from "../ui/Term";
 import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
 import { CodeDialog, type CodeTarget } from "./CodeDialog";
+import { FindByDoing, WatchDialog } from "./Trace";
 import { FeatureDialog } from "./dialogs";
 import { CallDialog, show } from "./CallDialog";
 
@@ -145,6 +146,8 @@ export function Discover({ openInExplorer, go }: { openInExplorer: (engine: Engi
   const r = useRequest<DiscoverReply>("discover", engine === "native" ? {} : { engine }, [engine]);
   const [feature, setFeature] = useState<Picked | null>(null);
   const [code, setCode] = useState<CodeTarget | null>(null);
+  const [calls, setCalls] = useState<CodeTarget | null>(null);
+  const [mode, setMode] = useState<"likely" | "find">("likely");
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const cats = useMemo(() => (r.data?.categories ?? []).filter((c) => c.items.length > 0), [r.data]);
   const empty = (r.data?.categories ?? []).filter((c) => c.items.length === 0).map((c) => c.label);
@@ -193,7 +196,13 @@ export function Discover({ openInExplorer, go }: { openInExplorer: (engine: Engi
         </Tip>
       </div>
 
-      {r.error ? (
+      {engine !== "native" && (
+        <div style={{ marginBottom: 12 }}>
+          <Seg label="How to look" value={mode} onChange={setMode} options={[{ value: "likely", label: "Likely cheats" }, { value: "find", label: "Find by doing" }]} />
+        </div>
+      )}
+
+      {mode === "find" && engine !== "native" ? <FindByDoing engine={engine} /> : r.error ? (
         <Empty icon="alert" title="Could not look through the game">{r.error}</Empty>
       ) : r.loading && !r.data ? (
         <div className="discover-grid">{Array.from({ length: 4 }, (_, i) => <div key={i} className="card skeleton" style={{ height: 180 }} />)}</div>
@@ -245,6 +254,9 @@ export function Discover({ openInExplorer, go }: { openInExplorer: (engine: Engi
                         {it.action && engine !== "native" && (
                           <IconBtn icon="code" tip="See what it does" onClick={() => setCode({ engine, name: `${it.owner}.${it.member}`, on: it.classId ? { id: it.classId } : { type: { full: it.owner } }, member: it.member, isFunction: true })} />
                         )}
+                        {it.action && engine !== "native" && (
+                          <IconBtn icon="eye" tip="Watch calls" onClick={() => setCalls({ engine, name: `${it.owner}.${it.member}`, on: it.classId ? { id: it.classId } : { type: { full: it.owner } }, member: it.member })} />
+                        )}
                         {(it.classId || it.ref) && (
                           <IconBtn icon="explorer" tip="Open it in the Explorer" onClick={() => openRow(it)} />
                         )}
@@ -267,6 +279,7 @@ export function Discover({ openInExplorer, go }: { openInExplorer: (engine: Engi
       )}
       <FeatureDialog picked={feature} onClose={() => setFeature(null)} />
       <CodeDialog target={code} onClose={() => setCode(null)} />
+      <WatchDialog target={calls} onClose={() => setCalls(null)} />
     </div>
   );
 }

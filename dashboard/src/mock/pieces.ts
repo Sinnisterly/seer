@@ -1,5 +1,5 @@
 // Mock answers for the menu pieces (world, lists, the player's own choices) and the code view.
-import type { CodeLink, CodeReply, EspGroup, Json, ListRow, ListSource, ResolvedItem, ScriptCheck, ScriptLog, TypeRef, WorldStatus } from "../protocol";
+import type { CodeLink, CodeReply, EspGroup, Json, ListRow, ListSource, ResolvedItem, ScriptCheck, ScriptLog, TraceStatus, TypeRef, WorldStatus } from "../protocol";
 import type { MockEngine } from "./engines";
 
 type Args = Record<string, unknown>;
@@ -23,6 +23,7 @@ export class MockPieces {
   private lines: ScriptLog["lines"] = [];
   private running = new Set<string>();
   private seq = 0;
+  private trace: null | { mode: "watch" | "find"; names: { title: string; type?: string; member: string }[]; polls: number; phase: number; running: boolean } = null;
 
   constructor(private engines: Record<string, MockEngine>, private unsupported = false) {}
 
@@ -37,6 +38,10 @@ export class MockPieces {
       case "list.rows": return this.rows(a);
       case "list.icon": return { png: PNGS[String(a.value).length % PNGS.length] };
       case "explorer.code": return this.code(a);
+      case "trace.start": return this.traceStart(a);
+      case "trace.phase": if (this.trace) this.trace.phase = Number(a.phase); return {};
+      case "trace.status": return this.traceStatus();
+      case "trace.stop": if (this.trace) this.trace.running = false; return {};
       case "script.check": return this.check(String(a.text ?? ""));
       case "script.run": return this.run(String(a.id ?? "script"), String(a.text ?? ""));
       case "script.stop": {
@@ -117,6 +122,40 @@ export class MockPieces {
     const q = String(a.search ?? "").toLowerCase(), skip = Math.max(0, Number(a.skip ?? 0)), limit = Math.min(200, Math.max(1, Number(a.limit ?? 200)));
     const found = q ? all.filter((r) => r.name.toLowerCase().includes(q)) : all;
     return { rows: found.slice(skip, skip + limit), total: found.length, note: "" };
+  }
+
+  private traceStart(a: Args) {
+    if (this.trace?.running) this.trace.running = false;
+    const mode = a.mode === "find" ? "find" as const : "watch" as const;
+    let names: { title: string; type?: string; member: string }[];
+    if (mode === "watch") {
+      names = ((a.functions ?? []) as { id?: string; type?: TypeRef; member?: string }[]).slice(0, 20).map((f) => {
+        const type = f.type?.full ?? f.type?.name ?? "Game";
+        return { title: `${type.split(".").pop()}.${f.member}`, type, member: String(f.member) };
+      });
+    } else {
+      const type = (a.class as { type?: TypeRef } | undefined)?.type?.full ?? "Player";
+      const short = type.split(".").pop();
+      names = ["Update", "Jump", "PlayJumpSound"].map((member) => ({ title: `${short}.${member}`, type, member }));
+    }
+    if (!names.length) throw new Error("Nothing there can be watched.");
+    this.trace = { mode, names, polls: 0, phase: 1, running: true };
+    return {};
+  }
+
+  private traceStatus(): TraceStatus {
+    const x = this.trace;
+    if (!x) return { running: false, seconds_left: 0, rows: [], refused: [] };
+    if (x.running && ++x.polls >= 60) x.running = false;
+    return {
+      running: x.running, seconds_left: x.running ? 60 - x.polls : 0,
+      rows: x.names.map((n, i) => {
+        const often = i === 0, did = x.mode === "watch" || x.phase === 2;
+        const count = often ? x.polls * 60 : did ? i : 0;
+        return { ...n, count, per_second: often ? 60 : count / Math.max(1, x.polls), only_second: x.mode === "find" && !often && x.phase === 2, ...(often ? {} : { args: ["1.5", "true"], caller: "InputHandler.Update" }) };
+      }),
+      refused: x.mode === "find" ? [{ title: "Player.get_Id", why: "it is too short to hook safely" }] : [],
+    };
   }
 
   private say(id: string, text: string) {

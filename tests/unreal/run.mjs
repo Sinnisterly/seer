@@ -124,6 +124,15 @@ async function check(version) {
     await test("instance functions never run on a class default object", async () => {
       await assert.rejects(g.ask("ref.call", { ref: { engine, class: "Turret", function: "Fire" }, args: [] }), /no live Turret/);
     });
+    await test("watching calls swaps the function's own pointer and puts it back", async () => {
+      const watch = { engine, mode: "watch", functions: [{ id: hero.id, member: "SetHealth" }] };
+      if (version === "blind") return assert.rejects(g.ask("trace.start", watch), /could not find where/);
+      const started = await g.ask("trace.start", watch);
+      const rows = (await g.ask("trace.status")).rows;
+      assert.deepEqual(rows.map((r) => [r.member, r.count]), [["SetHealth", 0]], JSON.stringify(started));
+      await g.ask("trace.stop");
+      assert.equal((await g.ask("trace.status")).running, false);
+    });
     await test("calls", async () => {
       const call = async (member, args) => (await g.ask("explorer.invoke", { engine, id: hero.id, member, args })).result;
       assert.equal(await call("SetHealth", [42.5, true, "heal"]), 60);

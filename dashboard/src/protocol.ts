@@ -156,6 +156,7 @@ export interface GameInfo {
   engine: string; engineName: string; engineVersion: string; scripting: string;
   graphics: string; graphicsName: string; graphicsConfirmed: boolean; arch: string;
   history?: GameHistory;
+  trace_crash?: string[];   // functions that were being traced when the game last closed
 }
 export interface GameHistory {
   state: "waiting" | "new" | "same" | "changed";
@@ -224,6 +225,11 @@ export interface WorldFrame {
 }
 export interface ScriptCheck { ok: boolean; line?: number; error?: string }
 export interface ScriptLog { lines: { seq: number; id?: string; level?: "info" | "error"; text: string; line?: number }[]; running?: string[]; next?: number }
+export interface TraceRow {
+  title: string; id?: string; type?: TypeRef | string; member?: string; count: number; per_second: number; first?: number; last?: number;
+  args?: Json; result?: Json; caller?: string; only_second?: boolean; note?: string;
+}
+export interface TraceStatus { running: boolean; seconds_left: number; rows: TraceRow[]; refused: { title: string; why: string }[] }
 export interface CodeLink { start: number; end: number; to: { id?: string; type?: TypeRef; member?: string } }
 export type CodeReply =
   | { ready: false; note?: string }

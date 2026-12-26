@@ -21,6 +21,9 @@ const char* backend();  // "minhook" or "safetyhook"
 bool create(std::string_view name, uintptr_t target, void* detour, void** original);
 bool enable(std::string_view name, bool on = true);
 bool remove(std::string_view name);
+// Many at once, with the game's threads frozen one time: queue each, then apply.
+bool queue(std::string_view name, bool on);
+bool apply();
 void remove_all();
 std::vector<Info> list();
 

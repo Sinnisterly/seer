@@ -14,6 +14,7 @@ import { useToast } from "../ui/Toast";
 import { inspectorParams } from "./CallDialog";
 import { FeatureDialog } from "./dialogs";
 import { UsedByDialog } from "./UsedByDialog";
+import { WatchDialog } from "./Trace";
 
 export interface CodeTarget { engine: string; name: string; on: ClassRef; member?: string; signature?: unknown; isFunction?: boolean }
 
@@ -59,6 +60,7 @@ export function CodeDialog({ target, onClose }: { target: CodeTarget | null; onC
   const [state, setState] = useState<{ key: string; reply?: CodeReply; error?: string } | null>(null);
   const [usedBy, setUsedBy] = useState<UsedTarget | null>(null);
   const [feature, setFeature] = useState<Picked | null>(null);
+  const [watch, setWatch] = useState<CodeTarget | null>(null);
   useEffect(() => { setTrail([]); setView(""); }, [target]);
 
   const now = target ? trail[trail.length - 1] ?? target : null;
@@ -99,6 +101,7 @@ export function CodeDialog({ target, onClose }: { target: CodeTarget | null; onC
               <span className="grow" />
               {reply && <CopyButton text={reply.text} label="Copy the code" />}
               <button className="btn sm" onClick={() => setUsedBy({ engine: now.engine, name: now.name, on: now.on, member: now.member, isFunction: now.isFunction !== false && !!now.member })}>Used by</button>
+              {now.member && now.engine !== "native" && <button className="btn sm" onClick={() => setWatch(now)}>Watch calls</button>}
               {now.member && now.engine !== "native" && <button className="btn sm" onClick={() => makeFeature(now.engine, now.on, now.member!)}><Icon name="plus" size={12} /> Make a feature</button>}
             </div>
             {reply?.language === "asm" && <p className="faint">This is <Term k="assembly">assembly</Term>. The names in it show which other functions it calls.</p>}
@@ -112,7 +115,9 @@ export function CodeDialog({ target, onClose }: { target: CodeTarget | null; onC
       </Dialog>
       <UsedByDialog target={usedBy} onClose={() => setUsedBy(null)}
         onOpen={(engine, r) => { const on = classRef(r); if (on) { setUsedBy(null); go({ engine, name: r.title, on, member: r.member }); } }}
-        onFeature={(engine, r) => makeFeature(engine, classRef(r)!, r.member!)} />
+        onFeature={(engine, r) => makeFeature(engine, classRef(r)!, r.member!)}
+        onWatch={(engine, r) => setWatch({ engine, name: r.title, on: classRef(r)!, member: r.member })} />
+      <WatchDialog target={watch} onClose={() => setWatch(null)} />
       <FeatureDialog picked={feature} onClose={() => setFeature(null)} />
     </>
   );

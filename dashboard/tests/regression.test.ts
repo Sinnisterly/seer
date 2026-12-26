@@ -20,6 +20,8 @@ import type { Member } from "../src/protocol";
 import { fromBase64, kindWords, MAX_PACK, menuFileName, openedIds, packFileNames, plainBuild, planFiles, readPack, readyText, reviewState } from "../src/lib/menuShare";
 import { EXAMPLES, indentAt, packScripts } from "../src/lib/scripts";
 import type { ScriptCheck, ScriptLog } from "../src/protocol";
+import { argsText, sortTrace, traceRef } from "../src/lib/trace";
+import type { TraceStatus } from "../src/protocol";
 import { newPiece, pieceProblem, typedRows, worldBlock } from "../src/lib/pieces";
 import { codeLines } from "../src/lib/code";
 import { CodeLine } from "../src/tabs/CodeDialog";
@@ -1054,6 +1056,29 @@ test("scripts: Tab indents, examples check out, shared scripts are read safely",
     const { pack } = call<{ pack: MenuPack }>("share.get", { kind: "file" });
     assert.deepEqual(call<OpenCheck>("menu.open.check", { pack }).scripts, [{ title: "Mine", text: "return 1" }]);
     assert.equal(call<{ menu: ResolvedMenu }>("menu.resolved").menu.tabs[0].items.length, 0);
+  } finally {
+    stop();
+  }
+});
+
+test("tracing: what ran only while doing it comes first, and the mock follows the two steps", () => {
+  const row = (title: string, count: number, only_second: boolean) => ({ title, count, per_second: 0, only_second });
+  const sorted = sortTrace([row("Update", 900, false), row("Sound", 3, true), row("Jump", 1, true), row("Never", 0, false)]);
+  assert.deepEqual([sorted.only.map((r) => r.title), sorted.other.map((r) => r.title)], [["Jump", "Sound"], ["Update"]]);
+  assert.deepEqual(traceRef({ type: "Game.Player" }), { type: { full: "Game.Player" } });
+  assert.equal(traceRef({}), null);
+  assert.equal(argsText(["1.5", true]), "1.5, true");
+  const { call, stop } = pieceMock();
+  try {
+    call("trace.start", { engine: "unity", mode: "find", class: { type: { full: "Player" } }, limit: 200 });
+    const first = call<TraceStatus>("trace.status");
+    assert.ok(first.running && first.seconds_left > 0 && first.rows.every((r) => !r.only_second) && first.refused[0].why);
+    call("trace.phase", { phase: 2 });
+    assert.deepEqual(sortTrace(call<TraceStatus>("trace.status").rows).only.map((r) => r.member), ["Jump", "PlayJumpSound"]);
+    call("trace.stop");
+    assert.equal(call<TraceStatus>("trace.status").running, false);
+    call("trace.start", { engine: "unity", mode: "watch", functions: [{ type: { full: "Game.Wallet" }, member: "AddGold" }] });
+    assert.equal(call<TraceStatus>("trace.status").rows[0].title, "Wallet.AddGold");
   } finally {
     stop();
   }

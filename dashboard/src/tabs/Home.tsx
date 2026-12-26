@@ -86,6 +86,7 @@ export function Home({ go, featCount, problems }: { go: Go; featCount: number; p
   const targets = useRequest<TargetList>("targets.list", {});
   useEvent("menu", () => menu.reload());
   const g = info.data;
+  const traced = g?.trace_crash ?? [];
   const toast = useToast();
   const [forgetting, setForgetting] = useState(false);
   const forget = async () => {
@@ -114,6 +115,12 @@ export function Home({ go, featCount, problems }: { go: Go; featCount: number; p
 
   return (
     <div className="page">
+      {traced.length > 0 && (
+        <div className="banner-inline risk" role="alert" style={{ marginBottom: 14 }}>
+          <Icon name="alert" size={15} />
+          <span>The game closed while Seer was watching these functions: <span className="mono">{traced.join(", ")}</span>. One of them may be why. Try again with fewer, or leave that one out.</span>
+        </div>
+      )}
       <div className="page-head">
         <div className="grow">
           <h1>Start here</h1>

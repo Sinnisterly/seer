@@ -15,13 +15,13 @@ type Args = Record<string, Json>;
 type Emit = (event: string, data: unknown) => void;
 
 // Which situation the mock pretends to be in. In a browser: ?history=new and ?menu=1.
-export interface MockOptions extends Step6Options { history?: GameHistory["state"]; mainMenu?: boolean; engine?: string; world?: "no"; changes?: DumpChanges["state"]; failed?: boolean }
+export interface MockOptions extends Step6Options { history?: GameHistory["state"]; mainMenu?: boolean; engine?: string; world?: "no"; crash?: boolean; changes?: DumpChanges["state"]; failed?: boolean }
 
 export function fromUrl(): MockOptions {
   const q = new URLSearchParams(globalThis.location?.search ?? "");
   return {
     history: (q.get("history") as GameHistory["state"] | null) ?? undefined, mainMenu: q.has("menu"),
-    engine: q.get("engine") ?? undefined, world: q.get("world") === "no" ? "no" : undefined, list: q.get("list") ?? undefined, usedby: q.get("usedby") ?? undefined, versions: q.get("versions") ?? undefined, changes: (q.get("changes") as DumpChanges["state"] | null) ?? undefined, failed: q.has("failed"),
+    engine: q.get("engine") ?? undefined, world: q.get("world") === "no" ? "no" : undefined, crash: q.has("crash"), list: q.get("list") ?? undefined, usedby: q.get("usedby") ?? undefined, versions: q.get("versions") ?? undefined, changes: (q.get("changes") as DumpChanges["state"] | null) ?? undefined, failed: q.has("failed"),
   };
 }
 
@@ -99,7 +99,7 @@ export class SelfFind {
 
   handle(op: string, a: Args): unknown | undefined {
     switch (op) {
-      case "game.info": return this.gameInfo();
+      case "game.info": return { ...this.gameInfo(), ...((this.h.options ?? fromUrl()).crash ? { trace_crash: ["PlayerHealth.Update"] } : {}) };
       case "game.forget": this.history = "new"; return { ok: true };
       case "ref.read": {
         const r = (a.ref ?? {}) as Args;

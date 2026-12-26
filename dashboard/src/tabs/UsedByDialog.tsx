@@ -11,9 +11,9 @@ import { Empty, Seg } from "../ui/controls";
 const SHOWN = 12;
 
 type Dir = "to" | "from";
-type Actions = { onCode?: (r: UsedRow) => void; onOpen: (r: UsedRow) => void; onFollow: (r: UsedRow) => void; onFeature?: (r: UsedRow) => void };
+type Actions = { onWatch?: (r: UsedRow) => void; onCode?: (r: UsedRow) => void; onOpen: (r: UsedRow) => void; onFollow: (r: UsedRow) => void; onFeature?: (r: UsedRow) => void };
 
-export function UsedResults({ reply, dir, onOpen, onFollow, onFeature, onCode }: { reply: Extract<UsedReply, { ready: true }>; dir: Dir } & Actions) {
+export function UsedResults({ reply, dir, onOpen, onFollow, onFeature, onCode, onWatch }: { reply: Extract<UsedReply, { ready: true }>; dir: Dir } & Actions) {
   const [all, setAll] = useState<Record<string, boolean>>({});
   const groups = groupUsed(reply.rows, dir);
   const yours = reply.yours ?? [];
@@ -40,6 +40,7 @@ export function UsedResults({ reply, dir, onOpen, onFollow, onFeature, onCode }:
                   {can ? <button className="search-hit" onClick={() => onOpen(r)}>{text}<Icon name="chevron" size={14} /></button> : <div className="search-hit">{text}</div>}
                   {can && <button className="btn ghost sm" aria-label={`Used by: ${r.title}`} onClick={() => onFollow(r)}>Used by</button>}
                   {can && onCode && isFunctionRow(r, dir) && <button className="btn ghost sm" aria-label={`Code: ${r.title}`} onClick={() => onCode(r)}>Code</button>}
+                  {can && onWatch && isFunctionRow(r, dir) && <button className="btn ghost sm" aria-label={`Watch calls: ${r.title}`} onClick={() => onWatch(r)}>Watch calls</button>}
                   {can && onFeature && isFunctionRow(r, dir) && !r.member!.startsWith(".") && (
                     <button className="btn sm" aria-label={`Make a feature from ${r.title}`} onClick={() => onFeature(r)}><Icon name="plus" size={12} /> Feature</button>
                   )}
@@ -61,8 +62,8 @@ export function UsedResults({ reply, dir, onOpen, onFollow, onFeature, onCode }:
   );
 }
 
-export function UsedByDialog({ target, onClose, onOpen, onFeature, onCode }: {
-  target: UsedTarget | null; onClose: () => void; onOpen: (engine: string, r: UsedRow) => void; onFeature: (engine: string, r: UsedRow) => void; onCode?: (engine: string, r: UsedRow) => void;
+export function UsedByDialog({ target, onClose, onOpen, onFeature, onCode, onWatch }: {
+  target: UsedTarget | null; onClose: () => void; onOpen: (engine: string, r: UsedRow) => void; onFeature: (engine: string, r: UsedRow) => void; onCode?: (engine: string, r: UsedRow) => void; onWatch?: (engine: string, r: UsedRow) => void;
 }) {
   const { t } = useStore();
   const [trail, setTrail] = useState<UsedTarget[]>([]);
@@ -105,6 +106,7 @@ export function UsedByDialog({ target, onClose, onOpen, onFeature, onCode }: {
             {cur?.error ? <div role="alert"><Empty icon="alert" title="Could not look that up">{cur.error}</Empty></div> : reply?.ready ? (
               <UsedResults key={key} reply={reply} dir={dir} onOpen={(r) => onOpen(now.engine, r)} onFollow={followRow}
                 onCode={onCode && ((r) => onCode(now.engine, r))}
+                onWatch={onWatch && now.engine !== "native" ? (r) => onWatch(now.engine, r) : undefined}
                 onFeature={now.engine === "native" ? undefined : (r) => onFeature(now.engine, r)} />
             ) : <div className="skeleton" style={{ height: 120 }} />}
           </div>

@@ -859,6 +859,84 @@ public:
         return code::reply("asm", title, std::move(out), "This function is written in C++, so this is its assembly.");
     }
 
+    // Where UFunction::Func is, checked against the game's own functions. -1 when that fails.
+    int64_t func_at()
+    {
+        if (m_func_at >= 0) return m_func_at;
+        std::vector<uintptr_t> some;
+        std::unordered_map<uintptr_t, bool> functions;  // class -> whether its objects are functions
+        for (auto o : all_objects()) {
+            const auto [at, first] = functions.try_emplace(class_of(o), false);
+            if (first) at->second = name_of(at->first).ends_with("Function");
+            if (at->second && !name_of(o).starts_with("Default__")) some.push_back(o);
+            if (some.size() >= 2000) break;
+        }
+        Layout x = m_l;
+        apply_overrides(x, m_dump_offsets);
+        if (x.func < 0 && x.name != "ue3") x.func = find_func(x, some);  // never guessed in Unreal 3
+        if (x.func >= 0 && x.func_flags < 0) x.func_flags = find_func_flags(x, some);
+        if (x.func < 0 || (x.name != "ue3" && !fits_flags(x, some, x.func_flags))) return -1;
+        return m_func_at = x.func;
+    }
+    int64_t m_func_at = -1;
+
+    // A function is watched by swapping UFunction::Func, so no code changes.
+    json trace_targets(const json& a) override
+    {
+        std::lock_guard lock(m_mutex);
+        need_ready();
+        retry_properties();
+        const int64_t func = func_at();
+        if (func < 0) throw std::runtime_error("Seer could not find where this game keeps its functions.");
+        json out = json::array();
+        const auto limit = static_cast<size_t>(a.value("limit", 200));
+        auto class_at = [&](const std::string& id) {
+            uintptr_t c = obj_from_id(id);
+            if (!registered_object(c)) return uintptr_t(0);
+            return is_class(c) ? c : class_of(c);
+        };
+        auto add = [&](uintptr_t c, uintptr_t f) {
+            if (out.size() >= limit) return;
+            const std::string name = name_of(f);
+            json params = json::array(), offsets = json::array();
+            int size = 0;
+            for (const auto& p : params_of(f)) {
+                size = std::max<int>(size, p.offset + p.size * p.dim);
+                if (p.flags & 0x400) continue;  // the result
+                const std::string kind = p.type == "BoolProperty" ? "bool" : p.type == "IntProperty" ? "int" :
+                    p.type == "FloatProperty" ? "float" : p.type == "DoubleProperty" ? "double" :
+                    p.type == "ObjectProperty" || p.type == "ClassProperty" ? "object" : "value";
+                params.push_back(kind);
+                offsets.push_back(p.offset + (kind == "bool" ? p.byte_offset : 0));
+            }
+            json row = { { "key", obj_id(f) }, { "title", name_of(outer_of(f)) + "." + name }, { "id", obj_id(c) },
+                         { "type", name_of(c) }, { "member", name }, { "address", util::hex(f + func) }, { "pointer", true },
+                         { "params", std::move(params) }, { "offsets", std::move(offsets) } };
+            // Argument values are only read from the script frame of 64-bit Unreal 4 and 5.
+            if (sizeof(void*) == 8 && m_l.name != "ue3") row["node"] = util::hex(f), row["parms_size"] = std::min(size, 64);
+            out.push_back(std::move(row));
+        };
+        if (a.contains("functions")) {
+            for (const auto& wanted : a["functions"]) {
+                const uintptr_t c = class_at(wanted.value("id", ""));
+                if (!c) continue;
+                for (auto f : funcs_of(c))
+                    if (name_of(f) == wanted.value("member", "")) { add(c, f); break; }
+            }
+        } else {
+            const uintptr_t c = class_at(a.value("id", ""));
+            if (!c) throw std::runtime_error("That class is not loaded right now.");
+            for (auto f : funcs_of(c)) add(c, f);
+        }
+        return out;
+    }
+
+    std::string object_name(uintptr_t o) override
+    {
+        std::lock_guard lock(m_mutex);
+        return ready() && alive(o) ? name_of(o) : "";
+    }
+
     json used_by(const json& a) override
     {
         std::lock_guard lock(m_mutex);

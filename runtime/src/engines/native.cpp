@@ -154,6 +154,32 @@ public:
         throw std::runtime_error("pick a module, target or struct");
     }
 
+    json trace_targets(const json& a) override
+    {
+        if (!a.contains("functions")) throw std::runtime_error("This game has no class names, so give a function or an address to watch.");
+        json out = json::array();
+        for (const auto& f : a["functions"]) {
+            uintptr_t at = asked_address(f);
+            const auto module = at ? module_at(at) : std::nullopt;
+            const auto img = module ? Image::open(*module) : nullptr;
+            if (img && img->in_code(at))
+                if (const auto start = start_of(*img, at)) at = *start;
+            const std::string title = !at ? f.value("id", "") : img ? function_names(*img, { at }).at(at) : util::hex(at);
+            out.push_back({ { "key", util::hex(at) }, { "title", title }, { "id", util::hex(at) }, { "member", f.value("member", "") },
+                            { "address", util::hex(at) } });
+        }
+        return out;
+    }
+
+    std::string method_at(uintptr_t address) override
+    {
+        const auto module = module_at(address);
+        const auto img = module ? Image::open(*module) : nullptr;
+        if (!img || !img->in_code(address)) return "";
+        const auto start = start_of(*img, address);
+        return start ? function_names(*img, { *start }).at(*start) : place(address);
+    }
+
     // Assembly of one function, with the calls Seer can name.
     json code(const json& a) override
     {

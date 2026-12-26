@@ -55,6 +55,14 @@ public:
     virtual json locate(const json& /*args*/) { return nullptr; }
 
     // Self-finding. Returning null means "use the generic version", which works from classes().
+    // Call tracing (self/trace.cpp). {functions:[{id,member}]} or {id (a class)}, with limit ->
+    // [{key, title, id?, type?, member, address, shares_code?, why?, params?, self?, stack?, moves?,
+    // pointer?}]. address is code, or with pointer the pointer to swap. why: it must not be watched.
+    // Null when this engine cannot trace.
+    virtual json trace_targets(const json& /*args*/) { return nullptr; }
+    virtual std::string method_at(uintptr_t /*address*/) { return ""; }  // whose code a return address is in
+    virtual std::string object_name(uintptr_t /*address*/) { return ""; }  // "" unless it is a live object
+
     // Which code uses a class or one of its members. {id, member?, dir?} -> {ready:false, done, total} while the game's
     // code is being read, then {ready:true, rows:[{how,id,member,title,type,via?}], more, note?}. Null when unsupported.
     // how: writes, reads, maybe, calls or creates. dir "from" lists what a method itself uses.

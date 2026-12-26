@@ -888,6 +888,11 @@ public:
         return m_code.code(args, files);
     }
 
+    json trace_targets(const json&) override
+    {
+        throw std::runtime_error("Seer cannot watch calls in GDScript. It runs inside Godot, with no code of its own to watch.");
+    }
+
     json used_by(const json& a) override
     {
         auto [args, files] = scripts_for(a);

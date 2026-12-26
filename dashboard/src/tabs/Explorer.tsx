@@ -14,6 +14,7 @@ import { inspectorParams } from "./CallDialog";
 import { FeatureDialog, PinDialog } from "./dialogs";
 import { UsedByDialog } from "./UsedByDialog";
 import { CodeDialog, type CodeTarget } from "./CodeDialog";
+import { WatchDialog } from "./Trace";
 import { Inspector } from "./explorer/Inspector";
 import { NativeTools, type Tool } from "./explorer/Native";
 import { Tree } from "./explorer/Tree";
@@ -107,7 +108,7 @@ function arrows(e: React.KeyboardEvent<HTMLElement>) {
   all[Math.max(0, Math.min(all.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))].focus();
 }
 
-function SearchDialog({ engine, open, onClose, onOpen, onCode }: { engine: EngineId; open: boolean; onClose: () => void; onOpen: (r: SearchResult) => void; onCode: (r: SearchResult) => void }) {
+function SearchDialog({ engine, open, onClose, onOpen, onCode, onWatch }: { engine: EngineId; open: boolean; onClose: () => void; onOpen: (r: SearchResult) => void; onCode: (r: SearchResult) => void; onWatch: (r: SearchResult) => void }) {
   const { t } = useStore();
   const [q, setQ] = useState("");
   const [kind, setKind] = useState<SearchKind | "all">("all");
@@ -180,6 +181,7 @@ function SearchDialog({ engine, open, onClose, onOpen, onCode }: { engine: Engin
                           </button>
                         </Tip>
                         {r.kind === "method" && engine !== "native" && classRef(r) && <button className="btn ghost sm" aria-label={`Code: ${r.title}`} onClick={() => onCode(r)}>Code</button>}
+                        {r.kind === "method" && engine !== "native" && classRef(r) && <button className="btn ghost sm" aria-label={`Watch calls: ${r.title}`} onClick={() => onWatch(r)}>Watch calls</button>}
                       </li>
                     ))}
                   </ul>
@@ -215,6 +217,7 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
   const [pin, setPin] = useState<Picked | null>(null);
   const [usedBy, setUsedBy] = useState<UsedTarget | null>(null);
   const [code, setCode] = useState<CodeTarget | null>(null);
+  const [calls, setCalls] = useState<CodeTarget | null>(null);
   const [tool, setTool] = useState<Tool>("memory");
   const [expr, setExpr] = useState("[[ExampleGame.exe+0xC030]+0x8]");
   const [nativeView, setNativeView] = useState<"inspect" | "tools">("tools");
@@ -364,6 +367,7 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
                 onWatch={watch}
                 onUsedBy={setUsedBy}
                 onCode={setCode}
+                onWatchCalls={setCalls}
                 highlight={highlight}
               />
             ) : (
@@ -376,6 +380,7 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
       </div>
       <SearchDialog engine={engine} open={search} onClose={() => setSearch(false)}
         onCode={(r) => setCode({ engine, name: r.title, on: classRef(r)!, member: r.member, isFunction: true })}
+        onWatch={(r) => setCalls({ engine, name: r.title, on: classRef(r)!, member: r.member })}
         onOpen={(r) => {
           const ref = classRef(r);
           if (!ref) return;
@@ -385,8 +390,10 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
       <ClassesDialog engine={engine} open={classes} onClose={() => setClasses(false)} onOpen={(id, name) => open(id, name, true)} />
       <FeatureDialog picked={feature} onClose={() => setFeature(null)} />
       <UsedByDialog target={usedBy} onClose={() => setUsedBy(null)} onOpen={openUsed} onFeature={featureFrom}
-        onCode={(eng, r) => setCode({ engine: eng, name: r.title, on: classRef(r)!, member: r.member, isFunction: true })} />
+        onCode={(eng, r) => setCode({ engine: eng, name: r.title, on: classRef(r)!, member: r.member, isFunction: true })}
+        onWatch={(eng, r) => setCalls({ engine: eng, name: r.title, on: classRef(r)!, member: r.member })} />
       <CodeDialog target={code} onClose={() => setCode(null)} />
+      <WatchDialog target={calls} onClose={() => setCalls(null)} />
       <PinDialog picked={pin} onClose={() => setPin(null)} />
     </div>
   );

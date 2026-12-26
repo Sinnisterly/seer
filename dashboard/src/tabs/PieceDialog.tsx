@@ -77,7 +77,7 @@ function Picker<T>({ label, placeholder, ask, name, detail, onPick }: {
   );
 }
 
-function ClassPicker({ engine, label, onPick }: { engine: EngineId; label: string; onPick: (name: string, ref: Record<string, Json>) => void }) {
+export function ClassPicker({ engine, label, onPick }: { engine: EngineId; label: string; onPick: (name: string, ref: Record<string, Json>) => void }) {
   const { t } = useStore();
   return (
     <Picker<ClassRow> key={engine} label={label} placeholder="Type part of a name, like Enemy"

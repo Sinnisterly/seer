@@ -88,6 +88,7 @@ public:
     json search(const json& a) override { return call("search", a); }
     json used_by(const json& a) override { return call("usedby", a); }
     json code(const json& a) override { return code::from_bridge(call("code", a)); }
+    json trace_targets(const json& a) override { return call("trace.targets", a); }
     std::string class_id(const json& type) override { return ready() ? call("classid", type).value("id", "") : ""; }
     json discover(const json& a) override { return call("discover", a); }
     bool types(const types::Sink& sink) override

@@ -1,4 +1,5 @@
 // The worker thread: everything that must not run under the loader lock.
+#include "self/trace.hpp"
 #include "core/internal.hpp"
 #include "features/hotkey.hpp"
 #include "loathe/dashboard.hpp"
@@ -172,6 +173,7 @@ void detach(bool process_exit)
     g_stop = true;
     detail::flush_feature_saves(process_exit);  // first: nothing below may keep it from running
     dashboard::stop();
+    trace::shutdown(process_exit);
     if (!process_exit) {
         self::menu_stop();
         self::types_stop();

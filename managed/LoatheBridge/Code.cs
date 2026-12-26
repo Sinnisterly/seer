@@ -46,7 +46,7 @@ namespace Loathe.Bridge
                 "title", title, "view", view == "il" ? "il" : "csharp"));
         }
 
-        static MemberInfo Member(Type type, string name, List<object> signature)
+        internal static MemberInfo Member(Type type, string name, List<object> signature)
         {
             if (name == ".ctor") return type.GetConstructors(Unity.All).FirstOrDefault(c => Takes(c, signature));
             for (var t = type; t != null; t = t.BaseType)

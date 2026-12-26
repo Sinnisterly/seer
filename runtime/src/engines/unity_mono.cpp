@@ -41,6 +41,11 @@ struct Api
     F(char*, string_to_utf8, void*)
     F(void*, object_to_string, void*, void**)
     F(void, free, void*)
+    F(void*, jit_info_table_find, void*, void*)
+    F(void*, jit_info_get_method, void*)
+    F(const char*, method_get_name, void*)
+    F(void*, method_get_class, void*)
+    F(const char*, class_get_name, void*)
 #undef F
 };
 
@@ -53,6 +58,7 @@ public:
         L(get_root_domain) L(thread_attach) L(image_loaded) L(image_open_from_data) L(assembly_load_from_full)
         L(assembly_get_image) L(class_from_name) L(class_get_method_from_name) L(runtime_invoke) L(string_new)
         L(string_to_utf8) L(object_to_string) L(free)
+        L(jit_info_table_find) L(jit_info_get_method) L(method_get_name) L(method_get_class) L(class_get_name)
 #undef L
         bool ok = m_api.get_root_domain && m_api.thread_attach && m_api.image_loaded && m_api.image_open_from_data &&
                   m_api.assembly_load_from_full && m_api.assembly_get_image && m_api.class_from_name &&
@@ -95,6 +101,22 @@ public:
     json search(const json& a) override { return call("search", a); }
     json used_by(const json& a) override { return call("usedby", a); }
     json code(const json& a) override { return code::from_bridge(call("code", a)); }
+    json trace_targets(const json& a) override { return call("trace.targets", a); }
+
+    std::string method_at(uintptr_t address) override
+    {
+        std::lock_guard lock(m_call_mutex);
+        if (!m_api.jit_info_table_find || !m_api.jit_info_get_method || !m_api.method_get_name || !m_api.method_get_class ||
+            !m_api.class_get_name || !attach())
+            return "";
+        std::string name;
+        guarded([&] {
+            void* info = m_api.jit_info_table_find(m_domain, reinterpret_cast<void*>(address));
+            void* method = info ? m_api.jit_info_get_method(info) : nullptr;
+            if (method) name = std::string(m_api.class_get_name(m_api.method_get_class(method))) + "." + m_api.method_get_name(method);
+        });
+        return name.find(".runtime_invoke_") != std::string::npos ? "Unity itself" : name;
+    }
     std::string class_id(const json& type) override { return ready() ? call("classid", type).value("id", "") : ""; }
     json discover(const json& a) override { return call("discover", a); }
     json menu(const json& a) override

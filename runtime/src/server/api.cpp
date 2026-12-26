@@ -18,6 +18,7 @@
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
 #include "loathe/world.hpp"
+#include "self/trace.hpp"
 #include "self/code.hpp"
 #include "self/look.hpp"
 #include "self/self.hpp"
@@ -443,10 +444,26 @@ std::map<std::string, Handler>& table()
             return json{ { "result", e->call_ref(r, a.value("args", json::array())) } };
         };
 
+        // ---- call tracing ----
+        h["trace.start"] = [](const json& a) {
+            Engine* e = engine_arg(a);
+            json args = a;
+            if (auto it = args.find("functions"); it != args.end()) {
+                if (!it->is_array()) throw Fail("functions must be a list");
+                for (auto& f : *it) f = live_args(*e, f);
+            }
+            if (auto it = args.find("class"); it != args.end()) args["id"] = live_args(*e, *it).value("id", "");
+            return trace::start(*e, args);
+        };
+        h["trace.phase"] = [](const json& a) { trace::phase(a.value("phase", 0)); return json::object(); };
+        h["trace.status"] = [](const json&) { return trace::status(); };
+        h["trace.stop"] = [](const json&) { trace::stop(); return json::object(); };
+
         // ---- self-finding ----
         h["game.info"] = [](const json&) {
             json r = self::game_info();
             if (json history = self::game_history(); !history.is_null()) r["history"] = std::move(history);
+            if (json traced = trace::crashed(); !traced.is_null()) r["trace_crash"] = std::move(traced);
             return r;
         };
         h["game.forget"] = [](const json&) {

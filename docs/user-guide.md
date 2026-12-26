@@ -14,7 +14,7 @@ In game, the top left shows "Ctrl+F8 opens the web dashboard - Ready". It says *
 
 ## Uninstalling
 
-Close the game. In the game's folder, delete the DLL you added, under whatever name you gave it. Then delete the files Seer wrote: `seer.ini`, `seer.log`, `seer.prev.log`, `mod_offsets.json`, any `mod_offsets(date_time).json`, `mod_features.json`, `mod_menu.json`, `mod_scripts.json`, `seer_menu.json`, the `mod_menu_files`, `dump` and `seer_helper` folders, and any `.bak` or `.broken.*` copies of these. The `seer_helper` folder holds the C# code reader. An exported menu DLL also writes `seer_player.json`. If you replaced a file that was already there, put your backup back.
+Close the game. In the game's folder, delete the DLL you added, under whatever name you gave it. Then delete the files Seer wrote: `seer.ini`, `seer.log`, `seer.prev.log`, `mod_offsets.json`, any `mod_offsets(date_time).json`, `mod_features.json`, `mod_menu.json`, `mod_scripts.json`, `seer_menu.json`, `trace_running.json`, the `mod_menu_files`, `dump` and `seer_helper` folders, and any `.bak` or `.broken.*` copies of these. The `seer_helper` folder holds the C# code reader. An exported menu DLL also writes `seer_player.json`. If you replaced a file that was already there, put your backup back.
 
 If the game's folder was not writable, those files are in `%AppData%\Seer\` instead. Seer also keeps one small record per game in `%AppData%\Seer\games\`. Press **Forget this game** on Start here to delete it, or delete the folder. .NET and Godot C# games also leave a copy of the C# bridge in `%TEMP%\Seer\`.
 
@@ -70,6 +70,16 @@ Every row in a category works right now. **Not usable right now**, at the bottom
 In Unity Mono and .NET games, Discover also checks stored player and world data, including up to 64 entries per array or list. The owner column shows which entry supplied the value. For example, `Players[1]` is the second slot. An index follows the slot if the game reorders its players. Open Discover again after a scene change to find new objects. The scan limits how many objects it visits, and each category shows up to ten matches.
 
 ![Discover](screenshots/21-discover.png)
+
+### Find by doing
+
+For a function you cannot name. Pick **Find by doing**, then where to listen: **One kind of object** or **Names with a word**.
+
+1. Press **Start listening** and do nothing in the game.
+2. Press **Next: I will do it now**, then do the thing once, such as a jump or a purchase.
+3. Press **Stop**.
+
+Seer lists what ran only while you did it, apart from what also ran while you did nothing. Each row has **Code**, **Used by** and **Feature**. It listens to up to 200 functions, with the same engines and limits as [Watch calls](#watch-calls).
 
 ## Find a value
 
@@ -400,6 +410,19 @@ Press **Code** on a function in the Explorer or in a search result, or the code 
 | Native | Assembly |
 
 C# code is read by a small helper program that Seer starts the first time you ask for it. See [What Seer does on your PC](../README.md#what-seer-does-on-your-pc-and-why-antivirus-tools-flag-it). If Windows or your antivirus blocks it, you see only the function's signature, and everything else keeps working.
+
+### Watch calls
+
+Shows when a function runs. Press **Watch calls** on a function, or the eye button in Discover. Then play. The window counts the calls, the rate per second, the last values passed in and who called it.
+
+- It works in C# games (Mono, IL2CPP, .NET), Unreal and native code. It does not work in GDScript.
+- It shows what goes into a function, not what comes back. In 32-bit games some values may be missing.
+- In .NET and Godot C# games, Seer cannot watch some functions (about a third in the games we tested), and it does not show who called.
+- You can watch up to 20 functions, one watch at a time, for up to 60 seconds.
+- A function that runs more than 5,000 times a second is only counted. Over 200,000 times a second, Seer stops watching it.
+- Seer refuses some functions, such as very short ones or ones something else already changed. The window lists them with the reason.
+
+Watching puts a hook into the game's code, and that can crash some games. If the game crashes while Seer is watching, Start here says so next time. Save your game first.
 
 ### Native tools
 

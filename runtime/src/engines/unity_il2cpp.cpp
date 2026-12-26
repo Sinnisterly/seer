@@ -2326,6 +2326,104 @@ public:
     }
 
     // Compiled code keeps no C#, so this is the signature and assembly with the calls named.
+    json trace_targets(const json& a) override
+    {
+        Attached attached(*this);
+        Operation lock(*this);
+        need();
+        const auto& code = all_code();
+        json out = json::array();
+        const auto limit = static_cast<size_t>(a.value("limit", 200));
+        auto add = [&](void* k, void* m) {
+            if (out.size() >= limit) return;
+            const std::string name = safe(m_api.method_get_name(m));
+            uint32_t iflags = 0;
+            const uint32_t flags = m_api.method_get_flags(m, &iflags);
+            const uintptr_t at = ptr_at((uintptr_t)m);  // MethodInfo::methodPointer
+            const uint32_t pc = m_api.method_get_param_count(m);
+            json params = json::array();
+            std::string signature;
+            for (uint32_t i = 0; i < pc; i++) {
+                void* t = m_api.method_get_param ? m_api.method_get_param(m, i) : nullptr;
+                params.push_back(t ? trace_kind(t) : "value");
+                signature += (signature.empty() ? "" : ", ") + (t ? friendly(t) : "?");
+            }
+            const std::string key = cls_id(k) + "/" + name + "(" + signature + ")";
+            json row = { { "key", key }, { "title", class_label(k) + "." + name }, { "id", cls_id(k) }, { "type", full_name(k) },
+                         { "member", name }, { "address", util::hex(at) }, { "self", !(flags & METHOD_STATIC) },
+                         { "stack", true } };
+            // A struct result comes back through a hidden argument, which would shift all the others.
+            void* result = m_api.method_get_return_type(m);
+            if (!result || trace_kind(result) != "value") row["params"] = std::move(params);
+            const auto [first, last] = std::equal_range(code.begin(), code.end(), std::pair<uintptr_t, void*>{ at, nullptr },
+                                                        [](const auto& x, const auto& y) { return x.first < y.first; });
+            row["shares_code"] = last - first > 1;
+            if (flags & METHOD_ABSTRACT) row["why"] = "It is abstract, so it has no code.";
+            else if ((m_api.method_is_generic && m_api.method_is_generic(m)) || full_name(k).find('`') != std::string::npos)
+                row["why"] = "It is generic, so one piece of code may serve many functions.";
+            else if (core_library(k)) row["why"] = "It belongs to the game's core library, which Seer itself uses.";
+            else if (!at) row["why"] = "It has no code that can run.";
+            out.push_back(std::move(row));
+        };
+        if (a.contains("functions")) {
+            for (const auto& f : a["functions"]) {
+                const std::string member = f.value("member", "");
+                void* k = cls_from_id(f.value("id", ""));
+                if (const uintptr_t o = obj_from_id(f.value("id", ""))) k = class_of(o);
+                for (; k; k = m_api.class_get_parent(k)) {
+                    bool found = false;
+                    for (void* m : methods_of(k))
+                        if (safe(m_api.method_get_name(m)) == member && takes(m, f.value("signature", json()))) add(k, m), found = true;
+                    if (!found) {
+                        const auto property = prop_named(k, member);
+                        if (!property) continue;
+                        if (property->get) add(k, property->get);
+                        if (property->set) add(k, property->set);
+                    }
+                    break;
+                }
+            }
+        } else {
+            void* k = cls_from_id(a.value("id", ""));
+            if (const uintptr_t o = obj_from_id(a.value("id", ""))) k = class_of(o);
+            if (!k) throw std::runtime_error("Pick a class.");
+            for (void* m : methods_of(k)) add(k, m);
+        }
+        return out;
+    }
+
+    std::string method_at(uintptr_t address) override
+    {
+        Attached attached(*this);
+        Operation lock(*this);
+        if (!attach() || !advance_code(std::chrono::milliseconds(100))) return "";
+        auto it = std::upper_bound(m_code.begin(), m_code.end(), address, [](uintptr_t a, const auto& x) { return a < x.first; });
+        if (it == m_code.begin() || address - (--it)->first > 0x10000 || !m_owner.count(it->second)) return "";
+        return class_label(m_owner[it->second]) + "." + safe(m_api.method_get_name(it->second));
+    }
+
+    // How a value of this type sits in a register or stack slot.
+    std::string trace_kind(void* t)
+    {
+        switch (m_api.type_get_type(t)) {
+        case 0x02: return "bool";
+        case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: return "int";
+        case 0x09: return "uint";
+        case 0x0A: case 0x0B: return "long";
+        case 0x0C: return "float";
+        case 0x0D: return "double";
+        case T_VALUETYPE: return class_from(t) && m_api.class_is_enum && m_api.class_is_enum(class_from(t)) ? "int" : "value";
+        case T_GENERICINST: return class_from(t) && m_api.class_is_valuetype && m_api.class_is_valuetype(class_from(t)) ? "value" : "object";
+        default: return "object";
+        }
+    }
+
+    bool core_library(void* k)
+    {
+        const std::string name = full_name(k);
+        return name.rfind("System.", 0) == 0 || name == "UnityEngine.Object";
+    }
+
     json code(const json& a) override
     {
         Attached attached(*this);

@@ -105,6 +105,41 @@ bool enable(std::string_view name, bool on)
     return ok;
 }
 
+bool queue(std::string_view name, bool on)
+{
+#if LOATHE_HOOKS_SAFETYHOOK
+    return enable(name, on);
+#else
+    std::lock_guard lock(g_mutex);
+    auto it = g_hooks.find(name);
+    if (it == g_hooks.end() || !it->second.info.error.empty()) return false;
+    void* target = reinterpret_cast<void*>(it->second.info.target);
+    if ((on ? MH_QueueEnableHook(target) : MH_QueueDisableHook(target)) != MH_OK) return false;
+    it->second.info.enabled = on;
+    return true;
+#endif
+}
+
+bool apply()
+{
+#if LOATHE_HOOKS_SAFETYHOOK
+    return true;
+#else
+    std::lock_guard lock(g_mutex);
+    if (!g_mh || MH_ApplyQueued() == MH_OK) return true;
+    // One that cannot be written stops the batch, so switch each by itself and forget what fails.
+    for (auto& [n, e] : g_hooks) {
+        if (!e.info.error.empty()) continue;
+        void* target = reinterpret_cast<void*>(e.info.target);
+        const MH_STATUS s = e.info.enabled ? MH_EnableHook(target) : MH_DisableHook(target);
+        if (s == MH_OK || s == MH_ERROR_ENABLED || s == MH_ERROR_DISABLED) continue;
+        e.info.enabled = false;
+        MH_QueueDisableHook(target);
+    }
+    return false;
+#endif
+}
+
 bool remove(std::string_view name)
 {
     std::lock_guard lock(g_mutex);
