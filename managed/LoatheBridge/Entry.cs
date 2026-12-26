@@ -82,6 +82,7 @@ namespace Loathe.Bridge
                         }
                     return outp;
                 }
+                case "fields": return FieldScan.Run(a);
                 case "cursor": return GameCursor.Set(J.Bool(a, "free"));
                 case "info": return GameInfo.Read();
                 case "display": return GameInfo.Display();

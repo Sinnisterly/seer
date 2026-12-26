@@ -99,6 +99,30 @@ async function check(version) {
       assert.equal(row("bCanBeDamaged").value, true, "the neighbor bit stays");
       await assert.rejects(set("Weapon", 1), /can not be edited/);
     });
+    await test("find a value in the game's objects", async () => {
+      const done = async (op, args) => {
+        await g.ask(op, { engine, ...args });
+        await g.until("The search", async () => !(await g.ask("fields.status", { engine })).running, 20);
+      };
+      const rows = async () => (await g.ask("fields.results", { engine })).rows;
+      const before = await value("Pawn", "Health");
+      await g.ask("ref.write", { ref: { engine, class: "Pawn", property: "Health" }, value: 4321 });
+      await done("fields.first", { kind: "decimal", value: 4321 });
+      const found = (await rows()).find((r) => r.field === "Health");
+      assert.deepEqual([found.class, found.object, found.value], ["Pawn", "Hero_0", 4321]);
+      const added = await g.ask("features.add", { feature: { kind: "freeze", name: "Hold health", value_type: found.type, value: 88, target: found.ref } });
+      await g.ask("features.toggle", { id: added.id, on: true });
+      await g.until("The freeze", async () => (await value("Pawn", "Health")) === 88, 10);
+      await g.ask("fields.set", { engine, row: found.row, value: 5 });
+      await g.until("The freeze again", async () => (await value("Pawn", "Health")) === 88, 10);
+      await g.ask("features.remove", { id: added.id });
+      await done("fields.next", { mode: "decreased" });
+      assert.deepEqual((await rows()).map((r) => [r.field, r.value]), [["Health", 88]]);
+      await done("fields.first", { kind: "any", value: 88, type: (await g.ask("explorer.classes", { engine, filter: "Pawn" })).classes[0].id });
+      assert.ok((await rows()).every((r) => r.class === "Pawn"));
+      await g.ask("fields.reset", { engine });
+      await g.ask("ref.write", { ref: { engine, class: "Pawn", property: "Health" }, value: before });
+    });
     await test("enum values carry their names and take numbers", async () => {
       const level = (await g.ask("explorer.tree", { engine, parent: (await g.ask("explorer.tree", { engine })).nodes.find((n) => n.name === "/Script/ShooterGame").id }))
         .nodes.find((n) => n.name === "PersistentLevel");

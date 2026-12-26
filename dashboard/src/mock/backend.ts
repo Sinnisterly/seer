@@ -8,6 +8,7 @@ import { fromUrl, SelfFind, type MockOptions } from "./selffind";
 import { Step6 } from "./step6";
 import { Shape } from "./shape";
 import { MockPieces } from "./pieces";
+import { MockFields } from "./fields";
 import type { TypeRef } from "../protocol";
 
 type Emit = (event: string, data: unknown) => void;
@@ -102,6 +103,7 @@ export class MockBackend {
   private self: SelfFind;
   private step6: Step6;
   private shape: Shape;
+  private fields = new MockFields();
   private newer: MockPieces;
   private tick = 0;
 
@@ -652,7 +654,7 @@ export class MockBackend {
         return { ok: true };
       }
       default: {
-        const r = this.step6.handle(op, a) ?? this.shape.handle(op, a) ?? this.newer.handle(op, a) ?? this.self.handle(op, a);
+        const r = this.fields.handle(op, a) ?? this.step6.handle(op, a) ?? this.shape.handle(op, a) ?? this.newer.handle(op, a) ?? this.self.handle(op, a);
         if (r !== undefined) return r;
         throw new Error("unknown request " + op);
       }

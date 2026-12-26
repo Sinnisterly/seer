@@ -56,9 +56,9 @@ function ValueCell({ m, onSave }: { m: Member; onSave: (v: Json) => Promise<void
 }
 
 export function Inspector({
-  engine, id, onOpen, onFeature, onPin, onWatch, onUsedBy, onCode, onWatchCalls, history, onBack, highlight,
+  engine, id, onFindValue, onOpen, onFeature, onPin, onWatch, onUsedBy, onCode, onWatchCalls, history, onBack, highlight,
 }: {
-  engine: EngineId; id: string; onOpen: (id: string, name: string) => void; onFeature: (p: Picked) => void; onPin: (p: Picked) => void;
+  engine: EngineId; id: string; onFindValue?: (limit: { engine: EngineId; id: string; name: string }) => void; onOpen: (id: string, name: string) => void; onFeature: (p: Picked) => void; onPin: (p: Picked) => void;
   onWatch: (p: Picked) => void; onUsedBy: (u: UsedTarget) => void; onCode: (u: UsedTarget) => void; onWatchCalls: (u: UsedTarget) => void; history: { id: string; name: string }[]; onBack: (i: number) => void; highlight?: string;
 }) {
   const { t } = useStore();
@@ -142,6 +142,11 @@ export function Inspector({
             {data.address && <span className="badge mono">{data.address}</span>}
           </div>
         </div>
+        {onFindValue && data.type === "class" && (engine === "unity" || engine === "dotnet" || engine === "unreal") && (
+          <Tip content="Search only the objects of this class for a number">
+            <button className="btn sm" onClick={() => onFindValue({ engine, id, name: data.title })}>Find a value in these objects</button>
+          </Tip>
+        )}
         {asks && (
           <Tip content="See what uses this class">
             <button className="btn sm" onClick={() => usedBy()}>Used by</button>

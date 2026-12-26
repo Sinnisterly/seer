@@ -699,8 +699,10 @@ void build()
     const int five = 5;
     memcpy(field(tuning, "MaxHealth", g_int, 4, 0x10 | 0x40 | 6)->sdata, &five, 4);
     memcpy(field(tuning, "Max", g_int, 4, 0x10 | 0x40 | 6)->sdata, &five, 4);
-    field(tuning, "goldStart", g_int, 4, 0x10 | 0x20 | 6);
-    field(tuning, "mana", g_float, 4, 0x10 | 6);
+    const int start = 7311;
+    const float mana = 7311;
+    memcpy(field(tuning, "goldStart", g_int, 4, 0x10 | 0x20 | 6)->sdata, &start, 4);
+    memcpy(field(tuning, "mana", g_float, 4, 0x10 | 6)->sdata, &mana, 4);
     field(tuning, "health", g_float, 4);
     Method* get_stamina = method(tuning, "get_Stamina", g_float, {}, [](void*, void**) { float v = 1; return box(g_float, &v, 4); }, false, false, 0x800);
     tuning->props.push_back(new Prop{ "Stamina", get_stamina, nullptr });

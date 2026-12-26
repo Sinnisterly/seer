@@ -199,6 +199,11 @@ export interface DiscoverReply { categories: DiscoverCategory[]; unusable?: Disc
 
 export type ScanType = "int8" | "int16" | "int32" | "int64" | "float" | "double";
 export type ScanMode = "exact" | "changed" | "unchanged" | "increased" | "decreased";
+// "Find a value" in the game's objects (fields.*).
+export type FieldKind = "whole" | "decimal" | "bool" | "any";
+export interface FieldStatus { can: boolean; note?: string; running: boolean; progress?: number; objects?: number; fields?: number; count?: number; first_done?: boolean; message?: string }
+export interface FieldRow { row: number; object: string; id: string; class: string; field: string; type: string; value: number | boolean; previous: number | boolean; same: number; ref: Record<string, Json>; picked?: boolean }
+export interface FieldResults { total: number; offset: number; count: number; rows: FieldRow[] }
 export interface ScanStatus { busy: boolean; progress: number; count: number; round: number; type: ScanType; message: string; tooMany: boolean }
 export interface ScanRow { address: string; value: number | string; previous: number | string; live: boolean; static: boolean; module: string }
 export interface ScanResults { total: number; offset: number; rows: ScanRow[]; type: ScanType }

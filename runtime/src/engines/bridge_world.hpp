@@ -63,6 +63,14 @@ public:
         return r.is_array() ? r : json::array();
     }
 
+    json fields(const std::string& op, const json& args) override
+    {
+        if (!ready()) throw std::runtime_error("The game is not ready yet. Try again in a moment.");
+        json a = args;
+        a["op"] = op, a["engine"] = id();
+        return bridge("fields", a);
+    }
+
     json rows(const json& args) override { return ask("world.rows", expanded(args)); }
     json picture(const json& args) override { return ask("world.picture", expanded(args)); }
 

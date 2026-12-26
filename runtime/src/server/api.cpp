@@ -481,6 +481,8 @@ std::map<std::string, Handler>& table()
             r["engine"] = e->id();
             return self::discover_split(std::move(r));
         };
+        for (const char* op : { "first", "next", "status", "results", "set", "reset" })
+            h[std::string("fields.") + op] = [op](const json& a) { return self::fields(op, a); };
         h["scan.first"] = [](const json& a) { return self::scan_first(a); };
         h["scan.next"] = [](const json& a) { return self::scan_next(a); };
         h["scan.status"] = [](const json&) { return self::scan_status(); };

@@ -12,6 +12,7 @@
 #include "core/main_thread.hpp"
 #include "engines/il2cpp_skip.hpp"
 #include "engines/common.hpp"
+#include "engines/field_scan.hpp"
 #include "engines/factories.hpp"
 #include "self/self.hpp"
 #include "self/il2cpp_writers.hpp"
@@ -3474,6 +3475,214 @@ private:
         r["kind"] = "link";
         r["link"] = obj_id(o);
         return r;
+    }
+
+    // ---- find a value in the game's objects ----------------------------------
+
+    json fields(const std::string& op, const json& a) override
+    {
+        Operation lock(*this);
+        if (op == "status") return field_status();
+        if (op == "next") {
+            m_scan.next(a);
+            return field_status();
+        }
+        need();
+        load_images();
+        return on_main([&]() -> json {
+            // One liveness check covers all the fields of an object: its entries sit together.
+            int last = -1;
+            uintptr_t live = 0;
+            const auto read = [&](int object, int member) -> json {
+                const ScanField& f = m_scan_fields[member];
+                if (f.is_static) {
+                    alignas(16) uint8_t buf[16] = {};
+                    if (!guarded([&] { m_api.field_static_get_value(f.f, buf); }).ok) return nullptr;
+                    return read_typed((uintptr_t)buf, f.prim);
+                }
+                if (object != last) last = object, live = kept(m_scan_objects[object].kept);
+                return live ? read_typed(live + f.offset, f.prim) : json();
+            };
+            if (op == "begin") {
+                field_begin(a);
+                return field_status();
+            }
+            if (op == "step") {
+                const bool done = m_scan.step([&](size_t i) { return field_visit(i); }, read);
+                json out = field_status();
+                out["done"] = done;
+                if (done) m_scan_named.clear();
+                return out;
+            }
+            if (op == "results") return m_scan.results(a, read, [&](int object, int member) { return field_describe(object, member); });
+            if (op == "set") {
+                const auto [object, member] = m_scan.at(a, read);
+                const ScanField& f = m_scan_fields[member];
+                return json{ { "id", f.is_static ? cls_id(f.klass) : obj_id(kept(m_scan_objects[object].kept)) }, { "member", m_scan.member(member).name } };
+            }
+            field_reset();
+            return field_status();
+        });
+    }
+
+    struct ScanObject {
+        Kept kept;                 // a weak handle; address 0 means only the class's static fields
+        void* statics = nullptr;   // that class
+    };
+    struct ScanField {
+        void* f;
+        void* klass;  // declares it
+        size_t offset;
+        std::string prim;
+        bool is_static;
+    };
+    FieldScan m_scan;
+    std::vector<ScanObject> m_scan_objects;
+    std::vector<ScanField> m_scan_fields;
+    std::unordered_map<void*, std::vector<int>> m_scan_classes;  // instance members of each class
+    std::unordered_set<void*> m_scan_statics;                    // classes whose static members are listed
+    size_t m_scan_found = 0;
+    // Objects and names by class, for the refs of the rows. Listed once per search: the page asks every second.
+    std::unordered_map<void*, std::vector<std::pair<uintptr_t, std::string>>> m_scan_named;
+
+    json field_status()
+    {
+        json s = m_scan.status();
+        s["objects"] = m_scan_found;
+        return s;
+    }
+
+    void field_reset()
+    {
+        for (auto& o : m_scan_objects) release(o.kept);
+        m_scan_objects.clear();
+        m_scan_fields.clear();
+        m_scan_classes.clear();
+        m_scan_statics.clear();
+        m_scan_named.clear();
+        m_scan_found = 0;
+        m_scan.reset();
+    }
+
+    void field_begin(const json& a)
+    {
+        const std::string type = a.value("type", "");
+        std::vector<uintptr_t> found;
+        std::vector<void*> classes;
+        constexpr size_t cap = FieldScan::kMaxObjects + 1;
+        void* uo = unity_class("Object");
+        if (!uo) throw std::runtime_error("UnityEngine.CoreModule not found");
+        if (!type.empty()) {
+            void* k = cls_from_id(type);
+            if (!k) throw std::runtime_error("pick a class");
+            if (is_a(k, uo)) found = all_of(k, cap);
+            else if (const uintptr_t o = instance_for({ { "instance", "first" } }, k)) found.push_back(o);
+            classes.push_back(k);
+        } else {
+            if (void* k = unity_class("MonoBehaviour")) found = instances(k, cap, true);
+            if (void* k = unity_class("ScriptableObject"))
+                for (uintptr_t o : all_of(k, cap - std::min(cap, found.size()))) found.push_back(o);
+            // A static class has no object to find it by.
+            for (size_t i : image_order())
+                if (!engine_image(safe(m_api.image_get_name(m_images[i]))))
+                    for (void* k : classes_of(m_images[i]))
+                        if (classes.size() < 20000 && safe(m_api.class_get_name(k)).find('`') == std::string::npos) classes.push_back(k);
+        }
+        field_reset();
+        m_scan.begin(a, found.size() + classes.size());
+        m_scan_found = std::min(found.size(), FieldScan::kMaxObjects);
+        for (size_t i = 0; i < found.size() && i < FieldScan::kMaxObjects; i++) m_scan_objects.push_back({ keep(found[i]) });
+        for (void* k : classes) m_scan_objects.push_back({ {}, k });
+    }
+
+    // The number fields of one class itself, as members of the search.
+    void field_members(void* c, const std::string& cls, bool statics, std::unordered_set<std::string>& names, std::vector<int>& out)
+    {
+        void* it = nullptr;
+        while (void* f = m_api.class_get_fields(c, &it)) {
+            const int flags = m_api.field_get_flags(f);
+            const bool is_static = (flags & FIELD_STATIC) != 0;
+            if ((flags & FIELD_LITERAL) || is_static != statics || (is_static && (flags & FIELD_INITONLY))) continue;
+            const size_t offset = m_api.field_get_offset(f);
+            if (offset == static_cast<size_t>(-1)) continue;  // one value per thread
+            void* t = m_api.field_get_type(f);
+            int te = m_api.type_get_type(t);
+            if (te == T_VALUETYPE) {
+                void* k = class_from(t);
+                if (!is_enum(k)) continue;
+                te = enum_base(k);
+            }
+            if (te == 0x03 || te == 0x18 || te == 0x19 || !kPrim.count(te)) continue;  // letters and pointers
+            std::string name = safe(m_api.field_get_name(f));
+            // A ref names a field, and the name means the one declared closest to the object's class.
+            if (!names.insert(name).second) continue;
+            const std::string& prim = kPrim.at(te);
+            const int id = m_scan.add_member(cls, name, prim);
+            if (id < 0) continue;
+            m_scan_fields.push_back({ f, c, offset, prim, statics });
+            out.push_back(id);
+        }
+    }
+
+    std::vector<std::pair<int, int>> field_visit(size_t i)
+    {
+        std::vector<std::pair<int, int>> out;
+        const ScanObject& o = m_scan_objects[i];
+        void* k = o.statics;
+        if (!k) {
+            if (!kept(o.kept)) return out;
+            k = o.kept.klass;
+            auto [it, fresh] = m_scan_classes.try_emplace(k);
+            if (fresh) {
+                std::unordered_set<std::string> names;
+                for (void* c = k; c; c = m_api.class_get_parent(c)) field_members(c, class_label(k), false, names, it->second);
+            }
+            for (int m : it->second) out.push_back({ static_cast<int>(i), m });
+        }
+        std::unordered_set<std::string> names;
+        for (void* c = k; c; c = o.statics ? nullptr : m_api.class_get_parent(c)) {
+            if (engine_class(c) || !m_api.field_static_get_value || !m_scan_statics.insert(c).second) continue;
+            std::vector<int> added;
+            field_members(c, class_label(c), true, names, added);
+            for (int m : added) out.push_back({ -1, m });
+        }
+        return out;
+    }
+
+    // The ref is the one that finds this object again: "first" when it is the only one of its class,
+    // then its name, and only then this run's object.
+    json field_describe(int object, int member)
+    {
+        const ScanField& f = m_scan_fields[member];
+        const auto& m = m_scan.member(member);
+        const uintptr_t o = f.is_static ? 0 : kept(m_scan_objects[object].kept);
+        void* k = f.is_static ? f.klass : m_scan_objects[object].kept.klass;
+        json ref = { { "engine", "unity" }, { "ns", safe(m_api.class_get_namespace(k)) }, { "class", m.cls }, { "field", m.name }, { "type", m.type } };
+        if (f.is_static) {
+            ref["instance"] = "static";
+            return { { "object", "all of them (static)" }, { "id", cls_id(k) }, { "ref", ref } };
+        }
+        const std::string name = obj_name((void*)o);
+        json row = { { "object", name.empty() ? m.cls : name }, { "id", obj_id(o) } };
+        ref["instance"] = "first";
+        if (void* uo = unity_class("Object"); is_a(k, uo)) {
+            auto [it, fresh] = m_scan_named.try_emplace(k);
+            if (fresh)
+                for (uintptr_t x : instances(k, 1024, true)) it->second.push_back({ x, obj_name((void*)x) });
+            const auto& live = it->second;
+            const bool listed = std::any_of(live.begin(), live.end(), [&](auto& x) { return x.first == o; });
+            if (!(live.size() == 1 && listed && instance_for(ref, k) == o)) {
+                if (listed && !name.empty() && std::count_if(live.begin(), live.end(), [&](auto& x) { return x.second == name; }) == 1)
+                    ref["instance"] = "named:" + name;
+                else {
+                    pick(o);
+                    ref["instance"] = "object:" + std::to_string(o);
+                    row["picked"] = true;
+                }
+            }
+        }
+        row["ref"] = ref;
+        return row;
     }
 
     // ---- pages (main thread) ------------------------------------------------

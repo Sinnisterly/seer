@@ -87,14 +87,21 @@ Seer lists what ran only while you did it, apart from what also ran while you di
 
 ## Find a value
 
-For any game, even with no names to go on.
+**Where to look**, at the top of the page:
+
+- **In the game's objects** is the default for Unity, Unreal, Godot C# and .NET games. Each result shows its class and field, such as *PlayerHealth current*, so you know what you found.
+- **Everywhere in memory** works in any game, even with no names to go on. It is the only choice for GDScript games and games with no engine Seer knows.
+
+The steps are the same for both.
 
 1. Pick the kind of number. Whole numbers for counts like gold, decimals for health bars and speed.
 2. Type the number you see and press **Search**.
 3. Change it in game, then pick what happened (*It is now...*, *It went down*, *It did not change*) and press **Search again**.
 4. When a few are left, change one in the table. If the game follows, you found it. **Save as a feature** or **Watch** it.
 
-*Every run* means the address is inside the game's exe and stays the same each time you start it. *This run* means it is on the heap and moves every start: fine for testing, and a good hint of what to look for in the Explorer.
+In the game's objects, each result has **Make a feature**, **Watch** and **Show in Explorer**. Results with the same class and field are shown as one line with *12 like this*; press it to see up to five of them. *This run only* means a feature made from that line works until you close the game. To search one kind of object only, open its class in the Explorer and press **Find a value in these objects**. In C# games, a class that runs its own setup code is left out of a full search until the game has made an object of it, so try this if a value is missing. Objects the game destroys are dropped from the results. In very large games only the first 50,000 objects are looked at, and the page says so.
+
+In memory results, *Every run* means the address is inside the game's exe and stays the same each time you start it. *This run* means it is on the heap and moves every start: fine for testing, and a good hint of what to look for in the Explorer.
 
 ![Find a value](screenshots/22-find-a-value.png)
 

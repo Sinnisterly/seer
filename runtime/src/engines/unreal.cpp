@@ -7,6 +7,7 @@
 // "unreal.offsets" because studios change engine structs.
 #include "core/types.hpp"
 #include "engines/common.hpp"
+#include "engines/field_scan.hpp"
 #include "self/self.hpp"
 #include "engines/unreal_layout.hpp"
 #include "engines/unreal_sdk.hpp"
@@ -2239,6 +2240,167 @@ private:
         const auto it = m_picked.find(key);
         return it != m_picked.end() && same(key, it->second) ? key : 0;
     }
+    // ---- find a value in the game's objects ----------------------------------
+
+    struct ScanObject { uintptr_t o; Ident was; };
+    FieldScan m_scan;
+    std::vector<ScanObject> m_scan_objects;
+    std::vector<Prop> m_scan_fields;                             // by member of m_scan
+    std::unordered_map<uintptr_t, std::vector<int>> m_scan_classes;  // members of each class
+    // How many objects have a class, and a class and name. Counted once per search: the page asks every second.
+    std::unordered_map<uintptr_t, size_t> m_scan_count;
+    std::unordered_map<std::string, size_t> m_scan_names;
+
+    json field_status()
+    {
+        json s = m_scan.status();
+        s["objects"] = m_scan_objects.size();
+        return s;
+    }
+
+    json fields(const std::string& op, const json& a) override
+    {
+        if (op == "status" || op == "next" || op == "begin" || op == "reset") {
+            std::lock_guard lock(m_mutex);
+            if (op == "next") m_scan.next(a);
+            if (op == "begin") field_begin(a);
+            if (op == "reset") field_reset();
+            return field_status();
+        }
+        // Reading happens on the game's thread, where nothing can be destroyed halfway through.
+        json out;
+        const auto job = [&] {
+            std::lock_guard lock(m_mutex);
+            need_ready();
+            // One check covers all the fields of an object: its entries sit together.
+            int last = -1;
+            bool alive_now = false;
+            const auto read = [&](int object, int member) -> json {
+                const ScanObject& x = m_scan_objects[object];
+                if (object != last) last = object, alive_now = same(x.o, x.was);
+                return alive_now ? read_prop(x.o, m_scan_fields[member]) : json();
+            };
+            if (op == "step") {
+                const bool done = m_scan.step([&](size_t i) { return field_visit(i); }, read);
+                out = field_status();
+                out["done"] = done;
+                if (done) m_scan_count.clear(), m_scan_names.clear();
+            } else if (op == "results") {
+                out = m_scan.results(a, read, [&](int object, int member) { return field_describe(object, member); });
+            } else if (op == "set") {
+                const auto [object, member] = m_scan.at(a, read);
+                out = { { "id", obj_id(m_scan_objects[object].o) }, { "member", m_scan.member(member).name } };
+            }
+        };
+        if (main_thread::here()) job();
+        else {
+            std::exception_ptr failed;
+            if (!main_thread::run([&] { try { job(); } catch (...) { failed = std::current_exception(); } }, 4000))
+                throw std::runtime_error("The game's main thread did not answer in time. It may be loading or paused, so try again in a moment.");
+            if (failed) std::rethrow_exception(failed);
+        }
+        return out;
+    }
+
+    void field_reset()
+    {
+        m_scan_objects.clear();
+        m_scan_fields.clear();
+        m_scan_classes.clear();
+        m_scan_count.clear();
+        m_scan_names.clear();
+        m_scan.reset();
+    }
+
+    // The local player's own objects first, then actors and components, then the game's other objects. The engine's textures, sounds
+    // and the like are left out: they would fill the list and hold nothing a player would look for.
+    void field_begin(const json& a)
+    {
+        need_ready();
+        retry_properties();
+        if (!validated_properties) throw std::runtime_error("Seer cannot read this game's properties. Search everywhere in memory instead.");
+        const std::string type = a.value("type", "");
+        const uintptr_t only = type.empty() ? 0 : obj_from_id(type);
+        if (!type.empty() && (!registered_object(only) || !is_class(only))) throw std::runtime_error("pick a class");
+        std::unordered_map<uintptr_t, int> ranks;  // 0: skip, 1: an actor or component, 2: another game object
+        std::vector<uintptr_t> first, rest;
+        std::unordered_set<uintptr_t> seen;
+        // In a big game the cap is reached, and the player's values must be inside it.
+        auto everything = local_objects();
+        for (uintptr_t o : all_objects()) everything.push_back(o);
+        for (uintptr_t o : everything) {
+            const uintptr_t c = class_of(o);
+            auto [it, fresh] = ranks.try_emplace(c, 0);
+            if (fresh) {
+                Walk bases;
+                for (uintptr_t s = c; bases.visit(s) && it->second != 1; s = super_of(s)) {
+                    if (only) {
+                        if (s == only) it->second = 1;
+                        continue;
+                    }
+                    uintptr_t package = s;
+                    for (int i = 0; i < 16 && outer_of(package); i++) package = outer_of(package);
+                    const auto name = name_of(s);
+                    if (name == "Actor" || name == "ActorComponent") it->second = 1;
+                    else if (!it->second && !engine_packages.contains(name_of(package))) it->second = 2;
+                }
+            }
+            if (!it->second || is_class(o) || name_of(o).starts_with("Default__") || is_template(o) || !seen.insert(o).second) continue;
+            (it->second == 1 ? first : rest).push_back(o);
+        }
+        first.insert(first.end(), rest.begin(), rest.end());
+        field_reset();
+        m_scan.begin(a, first.size());
+        for (size_t i = 0; i < first.size() && i < FieldScan::kMaxObjects; i++) m_scan_objects.push_back({ first[i], ident(first[i]) });
+    }
+
+    std::vector<std::pair<int, int>> field_visit(size_t i)
+    {
+        std::vector<std::pair<int, int>> out;
+        const ScanObject& x = m_scan_objects[i];
+        if (!same(x.o, x.was)) return out;
+        auto [it, fresh] = m_scan_classes.try_emplace(x.was.cls);
+        if (fresh) {
+            const std::string cls = name_of(x.was.cls);
+            std::unordered_set<std::string> names;  // a name means the property declared closest to the class
+            for (const Prop& p : props_of(x.was.cls)) {
+                const std::string kind = p.type == "BoolProperty" ? "bool" : p.type == "WeakObjectProperty" || prim(p.type) == "ptr" ? "" : prim(p.type);
+                if (kind.empty() || p.dim != 1 || !names.insert(p.name).second) continue;
+                const int id = m_scan.add_member(cls, p.name, kind);
+                if (id < 0) continue;
+                m_scan_fields.push_back(p);
+                it->second.push_back(id);
+            }
+        }
+        for (int m : it->second) out.push_back({ static_cast<int>(i), m });
+        return out;
+    }
+
+    // The ref names the class when that finds this object, then the object's name, then this run's object.
+    json field_describe(int object, int member)
+    {
+        const uintptr_t o = m_scan_objects[object].o;
+        const auto& m = m_scan.member(member);
+        const std::string name = name_of(o);
+        const uintptr_t cls = m_scan_objects[object].was.cls;
+        if (m_scan_count.empty())
+            for (const auto& x : m_scan_objects)
+                if (same(x.o, x.was)) ++m_scan_count[x.was.cls], ++m_scan_names[std::to_string(x.was.cls) + "|" + name_of(x.o)];
+        json ref = { { "engine", "unreal" }, { "class", m.cls }, { "property", m.name }, { "type", m_scan_fields[member].type } };
+        json row = { { "object", name }, { "id", obj_id(o) } };
+        // find_object is what a feature will use, so its answer decides.
+        if (m_scan_count[cls] != 1 || find_object(m.cls, "") != o) {
+            if (m_scan_names[std::to_string(cls) + "|" + name] == 1 && find_object(m.cls, name) == o) ref["object"] = name;
+            else {
+                pick(o);
+                ref["instance"] = "object:" + std::to_string(o);
+                row["picked"] = true;
+            }
+        }
+        row["ref"] = ref;
+        return row;
+    }
+
     std::vector<WorldThing> m_things;
     std::mutex m_world_call;
     std::string m_world_want;

@@ -49,6 +49,9 @@ json scan_status();
 json scan_results(const json& args); // {offset, limit}
 void scan_reset();
 
+// ---- the same search in the game's objects (fields.cpp) ----
+json fields(const std::string& op, const json& args);  // first, next, status, results, set, reset
+
 // ---- dumper (dump.cpp) ----
 json dump_start(const json& args);   // {formats:[...]}, or the older {parts:[...]}
 json dump_status();

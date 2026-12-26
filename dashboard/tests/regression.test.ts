@@ -1140,3 +1140,22 @@ test("the mock hides what is not in use, and says so when it cannot tell", () =>
     stop();
   }
 });
+
+test("the mock finds a value in the game's objects, narrows it and sets it", () => {
+  const { call, stop } = mock();
+  assert.equal(call<{ can: boolean }>("fields.status", { engine: "unity" }).can, true);
+  assert.equal(call<{ can: boolean }>("fields.status", { engine: "godot" }).can, false);
+  call("fields.first", { engine: "unity", kind: "any", value: 100 });
+  type Rows = { count: number; rows: { row: number; class: string; field: string; same: number; picked?: boolean; ref: { instance: string } }[] };
+  let r = call<Rows>("fields.results", { engine: "unity" });
+  assert.equal(r.count, 14);
+  assert.equal(r.rows.filter((x) => x.class === "Enemy").length, 5, "a big group shows five");
+  assert.equal(r.rows.find((x) => x.class === "Enemy")!.same, 12);
+  assert.equal(r.rows[0].ref.instance, "first", "the rarest come first and survive a restart");
+  const health = r.rows.find((x) => x.class === "PlayerHealth")!;
+  call("fields.set", { engine: "unity", row: health.row, value: 60 });
+  call("fields.next", { engine: "unity", mode: "decreased" });
+  r = call<Rows>("fields.results", { engine: "unity" });
+  assert.deepEqual(r.rows.map((x) => `${x.class}.${x.field}`), ["PlayerHealth.current"]);
+  stop();
+});

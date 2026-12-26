@@ -1001,6 +1001,82 @@ class Regression
         Expect(World("world.picture", "{\"source\":" + holder + ",\"value\":" + value + "}").TryGetProperty("note", out _), "a gone object has a note");
     }
 
+    class Purse
+    {
+        public static Purse Instance;
+        public int coins = 250;
+        public float health = 99.7f;
+        public bool alive = true;
+    }
+
+    static bool s_loudRan;
+    static class Loud
+    {
+        public static int coins;
+        static Loud() { s_loudRan = true; coins = 424242; }
+    }
+    static class Calm { public static int coins = 424242; public static readonly int fixedCoins = 424242; }
+
+    // Searching the whole game must not run a static constructor the game has not run itself. Runs first: others may run it.
+    static void QuietSearch()
+    {
+        static System.Collections.Generic.Dictionary<string, object> Ask(params object[] a) =>
+            (System.Collections.Generic.Dictionary<string, object>)FieldScan.Run(J.Obj(a));
+        Require(!s_loudRan, "the constructor ran before the search");
+        Ask("op", "begin", "kind", "whole", "value", 424242L);
+        while (!(bool)Ask("op", "step")["done"]) { }
+        Require(!s_loudRan, "a search ran a static constructor");
+        Require((int)Ask("op", "status")["count"] == 1, "a plain static value is found, and not a read-only one");
+        Ask("op", "reset");
+    }
+
+    // On its own, so that nothing in FieldSearch still holds the object.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void AddPurse() => Purse.Instance = new Purse();
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void WritePurse(System.Collections.Generic.Dictionary<string, object> reference)
+    {
+        Require(Refs.Write(reference, 777L) && Purse.Instance.coins == 777, "the ref writes the found member");
+        Require(Convert.ToInt64(Refs.Read(reference)) == 777, "and reads it");
+    }
+
+    // Find a value in the game's objects: rules, a ref that holds, and an object that is collected.
+    static void FieldSearch()
+    {
+        static System.Collections.Generic.Dictionary<string, object> Fields(string op, params object[] more)
+        {
+            var a = J.Obj(more);
+            a["op"] = op;
+            var r = (System.Collections.Generic.Dictionary<string, object>)FieldScan.Run(a);
+            while (op == "begin" || op == "next")
+                if ((bool)((System.Collections.Generic.Dictionary<string, object>)FieldScan.Run(J.Obj("op", "step")))["done"]) break;
+            return r;
+        }
+        static System.Collections.Generic.List<object> Rows() => (System.Collections.Generic.List<object>)Fields("results", "engine", "unity")["rows"];
+        AddPurse();
+        string type = "t:" + typeof(Purse).AssemblyQualifiedName;
+        Fields("begin", "kind", "decimal", "value", 100L, "type", type);
+        var row = (System.Collections.Generic.Dictionary<string, object>)Rows().Single();
+        Require((string)row["field"] == "health" && (string)row["type"] == "float", "100 finds 99.7");
+        Fields("begin", "kind", "whole", "value", "250", "type", type);
+        row = (System.Collections.Generic.Dictionary<string, object>)Rows().Single();
+        var reference = (System.Collections.Generic.Dictionary<string, object>)row["ref"];
+        WritePurse(reference);
+        Fields("next", "mode", "increased");
+        Require(Rows().Count == 1, "the value went up");
+        // No results are asked for here: showing a row gives the object an Explorer id, which keeps it.
+        AddPurse();
+        Fields("begin", "kind", "whole", "value", 250L, "type", type);
+        Purse.Instance = null;
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Fields("next", "mode", "unchanged");
+        Require((int)((System.Collections.Generic.Dictionary<string, object>)FieldScan.Run(J.Obj("op", "status")))["count"] == 0, "a collected object is dropped");
+        Fields("reset");
+    }
+
     class ScriptTwin { }
 
     // A script that asks for "ScriptTwin" gets the real class, not one hidden inside another.
@@ -1034,6 +1110,7 @@ class Regression
 
     static void Main()
     {
+        QuietSearch();
         CheckScriptFind();
         CheckLiveTypes();
         CheckScriptValue();
@@ -1168,6 +1245,7 @@ class Regression
         EnumChoices();
         WorldLists();
         CameraChoice();
+        FieldSearch();
         WorldReads();
         GonePicture();
         UsedBySteps();

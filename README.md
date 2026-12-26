@@ -4,7 +4,7 @@ A modding SDK that builds into one proxy DLL (`version.dll` by default). The uni
 
 - **Export forwarding.** The game still gets the real `version.dll` functions. Unknown exes only forward and do nothing else.
 - **Self-healing offsets.** Targets are found by several anchors (signatures, string refs, RTTI). When an update moves something, the runtime finds it again, re-binds it live, and writes a dated dump you can review and save.
-- **Seer, a local web dashboard.** Finds the game's engine, version and graphics API by itself. Discover lists likely cheats by name, Find a value scans memory for a number you can see, and the Explorer browses and searches the whole game and shows what uses each value or function. Save what works as features.
+- **Seer, a local web dashboard.** Finds the game's engine, version and graphics API by itself. Discover lists likely cheats by name, Find a value searches the game's objects or all of memory for a number you can see, and the Explorer browses and searches the whole game and shows what uses each value or function. Save what works as features.
 - **An in-game menu builder.** Lay out your features, preview them, and send the menu to the game. Pick a layout and a theme, then change the colors, background, font, icons and logo. Seer draws it on DirectX 9, 11 and 12, Vulkan and OpenGL. In other games the menu opens in a window on top.
 - **Ready-made menu pieces.** Items, Teleport, ESP, radar and aim assist for single player games, plus search, favorites, pins, profiles and notices in every menu. Which pieces work depends on the engine.
 - **Lua scripts** for menus, with a limited set of functions.

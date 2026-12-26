@@ -8,6 +8,7 @@ import { Dumper } from "./tabs/Dumper";
 import { Home } from "./tabs/Home";
 import { MenuBuilder } from "./tabs/MenuBuilder";
 import { Scanner } from "./tabs/Scanner";
+import type { FieldLimit } from "./tabs/Fields";
 import { Explorer, type Jump } from "./tabs/Explorer";
 import { Features } from "./tabs/Features";
 import { Health } from "./tabs/Health";
@@ -115,6 +116,14 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [jump, setJump] = useState<Jump | null>(null);
   const [searchSignal, setSearchSignal] = useState(0);
+  const [limit, setLimit] = useState<FieldLimit | null>(null);
+  const findValue = useCallback(async (l: FieldLimit) => {
+    // An earlier search was over other objects. One still running is left to finish.
+    await t.request("fields.reset", { engine: l.engine }).catch(() => {});
+    setLimit(l);
+    setTab("scanner");
+    history.replaceState(null, "", `${location.pathname}${location.search}#scanner`);
+  }, [t]);
   const used = useCallback((which: "jump" | "search") => { if (which === "jump") setJump(null); else setSearchSignal(0); }, []);
   const openInExplorer = useCallback((engine: EngineId, id: string, name: string, member?: string) => {
     setJump({ engine, id, name, member, n: Date.now() });
@@ -183,8 +192,8 @@ export function App() {
     <>
       {tab === "home" && <Home go={(id) => go(id as Tab)} featCount={featCount} problems={problems} />}
       {tab === "discover" && <Discover openInExplorer={openInExplorer} go={(id) => go(id as Tab)} />}
-      {tab === "scanner" && <Scanner />}
-      {tab === "explorer" && <Explorer initial={jump} searchSignal={searchSignal} onUsed={used} />}
+      {tab === "scanner" && <Scanner limit={limit} onAll={() => setLimit(null)} openInExplorer={openInExplorer} />}
+      {tab === "explorer" && <Explorer initial={jump} searchSignal={searchSignal} onUsed={used} onFindValue={findValue} />}
       {tab === "features" && <Features goExplorer={() => go("discover")} />}
       {tab === "menu" && <MenuBuilder goFeatures={() => go("discover")} />}
       {tab === "health" && <Health onSave={save} unsaved={unsaved} />}

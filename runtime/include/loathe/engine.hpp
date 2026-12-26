@@ -117,6 +117,10 @@ public:
     virtual json script_chain(const json& /*args*/) { return nullptr; }
     // {name, limit} -> {type: id of the class page or "", objects:[{id,name}]}. Null when there is no such class.
     virtual json script_find(const json& /*args*/) { return nullptr; }
+    // "Find a value" in the game's objects. op: status, begin, step, next, results, set, reset. step works
+    // for a few milliseconds and answers status plus {done}. set answers {id, member} for set().
+    // Null when this engine cannot.
+    virtual json fields(const std::string& /*op*/, const json& /*args*/) { return nullptr; }
 };
 
 namespace engines {

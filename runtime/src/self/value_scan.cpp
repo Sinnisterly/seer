@@ -3,6 +3,7 @@
 // the addresses whose value matches, changed, stayed, went up or went down.
 #include "self/self.hpp"
 #include "core/internal.hpp"
+#include "engines/field_scan.hpp"
 #include "loathe/log.hpp"
 #include "loathe/scan.hpp"
 #include "loathe/util.hpp"
@@ -122,15 +123,6 @@ bool peek(uintptr_t a, void* out, size_t n)
 
 bool is_float(Type t) { return t == Type::F32 || t == Type::F64; }
 
-// Whole numbers typed for a float field match anything that rounds to them (100 finds 99.7).
-bool equal(double have, double want, Type t)
-{
-    if (!is_float(t)) return have == want;
-    if (!std::isfinite(have)) return false;
-    double tol = want == std::floor(want) ? 0.5 : std::max(1e-4, std::abs(want) * 1e-5);
-    return std::abs(have - want) <= tol;
-}
-
 int64_t whole_of(uint64_t bits) { return static_cast<int64_t>(bits); }
 double decode(uint64_t bits, Type t) { return decode(reinterpret_cast<const uint8_t*>(&bits), t); }
 json shown(uint64_t bits, Type t) { return t == Type::I64 ? json(whole_of(bits)) : json(decode(bits, t)); }
@@ -156,7 +148,7 @@ Want want_of(const json& v)
 bool matches(uint64_t bits, const Want& want, Type t)
 {
     if (t == Type::I64) return want.number == std::floor(want.number) && whole_of(bits) == want.whole;
-    return equal(decode(bits, t), want.number, t);
+    return engines::equal_number(decode(bits, t), want.number, is_float(t));
 }
 
 // Memory the game can write to, minus this DLL and guard pages.

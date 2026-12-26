@@ -35,6 +35,7 @@ std::deque<std::shared_ptr<Job>>& g_jobs = *new std::deque<std::shared_ptr<Job>>
 HWND g_window = nullptr;
 DWORD g_thread = 0;
 HHOOK g_hook = nullptr;
+HANDLE g_installer = nullptr;  // Windows drops a hook when the thread that set it ends
 thread_local bool t_draining = false;
 // Senders of the jobs this thread is running, outermost first.
 thread_local std::vector<DWORD> t_senders;
@@ -132,12 +133,13 @@ LRESULT CALLBACK on_message(int code, WPARAM w, LPARAM l)
 // Finds the window and hooks its thread. Called with g_mutex held.
 bool ready_locked()
 {
-    if (g_window && IsWindow(g_window) && g_hook) return true;
+    const bool hooked = g_hook && g_installer && WaitForSingleObject(g_installer, 0) == WAIT_TIMEOUT;
+    if (g_window && IsWindow(g_window) && hooked) return true;
     std::pair<HWND, long long> best{ nullptr, 0 };
     EnumWindows(pick_window, reinterpret_cast<LPARAM>(&best));
     if (!best.first) return false;
     DWORD tid = GetWindowThreadProcessId(best.first, nullptr);
-    if (tid != g_thread || !g_hook) {
+    if (tid != g_thread || !hooked) {
         if (g_hook) UnhookWindowsHookEx(g_hook);
         g_hook = SetWindowsHookExW(WH_GETMESSAGE, on_message, nullptr, tid);
         if (!g_hook) {
@@ -145,7 +147,9 @@ bool ready_locked()
             g_window = nullptr;
             return false;
         }
-        log::info("Runtime", "Main thread found (thread {})", tid);
+        if (g_installer) CloseHandle(g_installer);
+        g_installer = OpenThread(SYNCHRONIZE, FALSE, GetCurrentThreadId());
+        if (tid != g_thread) log::info("Runtime", "Main thread found (thread {})", tid);
     }
     g_window = best.first;
     g_thread = tid;

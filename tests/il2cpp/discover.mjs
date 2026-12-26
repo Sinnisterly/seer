@@ -299,6 +299,60 @@ await session(assembly, async ({request}) => {
 });
 delete process.env.FAKE_NO_SHORT_FIND;
 
+// Find a value in the game's objects.
+await session(assembly, async ({request}) => {
+  const engine = "unity";
+  const done = async (op, args) => {
+    await request(op, {engine, ...args});
+    for (let i = 0; i < 100; i++, await sleep(50)) {
+      const s = await request("fields.status", {engine});
+      if (!s.running) return s;
+    }
+    assert.fail("the search never finished");
+  };
+  const rows = async () => (await request("fields.results", {engine})).rows;
+  const row = (list, cls, field) => list.find(r => r.class === cls && r.field === field);
+  assert.equal((await request("fields.status", {engine})).can, true);
+
+  await done("fields.first", {kind: "whole", value: 50});
+  const gold = row(await rows(), "Player", "gold");
+  assert.equal(gold.value, 50);
+  assert.equal(gold.type, "int32");
+  assert.equal(gold.ref.instance, "first", "the only Player is found again after a restart");
+
+  // A feature made from the row holds the same member.
+  const added = await request("features.add", {feature: {kind: "freeze", name: "Hold gold", value_type: gold.type, value: 777, target: gold.ref}});
+  await request("features.toggle", {id: added.id, on: true});
+  await sleep(300);
+  await request("fields.set", {engine, row: gold.row, value: 1});
+  await sleep(300);
+  assert.equal((await request("ref.read", {ref: gold.ref})).value, 777);
+  await request("features.remove", {id: added.id});
+
+  await request("ref.write", {ref: gold.ref, value: 900});
+  await done("fields.next", {mode: "increased"});
+  assert.equal(row(await rows(), "Player", "gold").previous, 900);
+
+  // A read-only static cannot be changed, so it is not a result.
+  await done("fields.first", {kind: "any", value: 7311});
+  assert.deepEqual((await rows()).map(r => r.field), ["mana"]);
+
+  // A destroyed object stays in memory with its old value, and is never read again.
+  await done("fields.first", {kind: "whole", value: 300});
+  const boss = row(await rows(), "Boss", "hp");
+  assert.ok(boss);
+  const bossClass = (await request("explorer.classes", {engine, filter: "Boss"})).classes.find(c => c.name === "Boss").id;
+  await request("explorer.invoke", {engine, id: bossClass, member: "Respawn", args: []});
+  await assert.rejects(request("fields.set", {engine, row: boss.row, value: 5}), /gone/);
+  await done("fields.next", {mode: "unchanged"});
+  assert.equal(row(await rows(), "Boss", "hp"), undefined);
+
+  // Limited to one class, as "Find a value in these objects" asks.
+  await done("fields.first", {kind: "any", value: 450, type: bossClass});
+  assert.deepEqual((await rows()).map(r => `${r.class}.${r.field}=${r.value}`), ["Boss.hp=450"]);
+  assert.equal((await request("fields.reset", {engine})).first_done, false);
+});
+
 await session(noFromType, async ({request, classPage, dump}) => {
   assert.ok((await request("discover", {engine: "unity"})).categories.length);
   assert.ok((await classPage("Player")).methods.length);

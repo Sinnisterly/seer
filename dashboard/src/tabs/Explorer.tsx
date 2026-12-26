@@ -19,6 +19,7 @@ import { ShapePanel, shapePick } from "./ShapePanel";
 import { ShapeSwitches, defaultFilters, type ShapeFilters } from "./ShapeSwitches";
 import { emptyShape } from "../lib/shape";
 import { Inspector } from "./explorer/Inspector";
+import type { FieldLimit } from "./Fields";
 import { NativeTools, type Tool } from "./explorer/Native";
 import { Tree } from "./explorer/Tree";
 
@@ -247,7 +248,9 @@ function SearchDialog({ engine, open, onClose, onOpen, onCode, onWatch, filters,
 export type Jump = { engine: EngineId; id: string; name: string; member?: string; n: number };
 
 // initial and searchSignal are one-time requests: onUsed clears them so coming back does not repeat them.
-export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump | null; searchSignal?: number; onUsed: (which: "jump" | "search") => void }) {
+export function Explorer({ initial, searchSignal = 0, onUsed, onFindValue }: {
+  initial?: Jump | null; searchSignal?: number; onUsed: (which: "jump" | "search") => void; onFindValue?: (limit: FieldLimit) => void;
+}) {
   const { t, hello } = useStore();
   const toast = useToast();
   const engines = (hello?.engines ?? []).map((e) => e.id);
@@ -413,6 +416,7 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
               <NativeTools lead={viewSeg} tool={tool} setTool={setTool} expr={expr} setExpr={setExpr} onFeature={setFeature} onPin={setPin} onWatch={watch} onUsedBy={setUsedBy} />
             ) : current ? (
               <Inspector
+                onFindValue={onFindValue}
                 key={engine + current.id}
                 engine={engine}
                 id={current.id}

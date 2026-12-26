@@ -1,7 +1,7 @@
 // Find a value: the classic memory scan, explained step by step. Works in every
 // game, even ones with no names to go on.
-import { useCallback, useEffect, useState } from "react";
-import type { Json, ScanMode, ScanResults, ScanRow, ScanStatus, ScanType } from "../protocol";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import type { EngineId, FieldStatus, Json, ScanMode, ScanResults, ScanRow, ScanStatus, ScanType } from "../protocol";
 import { useEvent, useLoad, useStore } from "../lib/store";
 import type { Picked } from "../lib/refs";
 import { parseValue } from "../lib/num";
@@ -11,6 +11,7 @@ import { Term } from "../ui/Term";
 import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
 import { FeatureDialog } from "./dialogs";
+import { FieldSearch, type FieldLimit } from "./Fields";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -23,7 +24,7 @@ const typeOptions: { value: ScanType; label: string; tip: string }[] = [
   { value: "int8", label: "Tiny whole number", tip: "Values that never go past 127, like a level." },
 ];
 
-const modes: { value: ScanMode; label: string; tip: string }[] = [
+export const modes: { value: ScanMode; label: string; tip: string }[] = [
   { value: "exact", label: "It is now...", tip: "Type the new number you see." },
   { value: "decreased", label: "It went down", tip: "For bars without a number: take some damage, then pick this." },
   { value: "increased", label: "It went up", tip: "Heal or earn some, then pick this." },
@@ -40,7 +41,39 @@ function pickedOf(r: ScanRow, type: ScanType): Picked {
 // A string is a 64-bit value too large for a double: show it as it is.
 const shown = (v: number | string) => (typeof v === "string" ? v : String(Math.round(v * 1000) / 1000));
 
-export function Scanner() {
+// "Where to look": the game's objects when the engine can read them, else (or by choice) all of memory.
+export function Scanner({ limit, onAll, openInExplorer }: {
+  limit: FieldLimit | null; onAll: () => void; openInExplorer: (engine: EngineId, id: string, name: string, member?: string) => void;
+}) {
+  const { t, hello } = useStore();
+  const ids = (hello?.engines ?? []).map((e) => e.id);
+  const engine = limit?.engine ?? (["unity", "dotnet", "unreal", "godot"] as const).find((e) => ids.includes(e));
+  const [answer, setAnswer] = useState<{ engine: EngineId; status: FieldStatus } | null>(null);
+  const [chosen, setChosen] = useState(() => sessionStorage.getItem("seer.where"));
+  useLoad(() => engine && t.request<FieldStatus>("fields.status", { engine }).then((status) => setAnswer({ engine, status }))
+    .catch((e) => setAnswer({ engine, status: { can: false, running: false, note: errText(e) } })), [t, engine]);
+  useEffect(() => { if (limit) setChosen(null); }, [limit]);
+
+  const can = !!answer?.status.can && answer.engine === engine;
+  const objects = can && chosen !== "memory";
+  const choose = (w: string) => { sessionStorage.setItem("seer.where", w); setChosen(w); };
+  const where = engine && (
+    <div className="row wrap" style={{ gap: 10, marginBottom: 12 }}>
+      <strong id="where-h">Where to look</strong>
+      <div className="seg" role="radiogroup" aria-labelledby="where-h">
+        <button role="radio" aria-checked={objects} disabled={!can} onClick={() => choose("objects")}>In the game's objects (shows names)</button>
+        <button role="radio" aria-checked={!objects} onClick={() => choose("memory")}>Everywhere in memory</button>
+      </div>
+      {!can && answer?.status.note && <span className="faint">{answer.status.note}</span>}
+    </div>
+  );
+  if (engine && answer?.engine !== engine) return <div className="page" />;
+  return objects
+    ? <FieldSearch engine={engine!} limit={limit} onAll={onAll} openInExplorer={openInExplorer} where={where} />
+    : <MemorySearch where={where} />;
+}
+
+function MemorySearch({ where }: { where: ReactNode }) {
   const { t } = useStore();
   const toast = useToast();
   const [type, setType] = useState<ScanType>("int32");
@@ -122,6 +155,8 @@ export function Scanner() {
           </Tip>
         )}
       </div>
+
+      {where}
 
       <ol className="scan-steps">
         <li className={!started ? "now" : "done"}><strong>1.</strong> Look at a number in the game, like your gold, and search for it.</li>
