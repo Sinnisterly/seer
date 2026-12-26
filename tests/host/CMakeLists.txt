@@ -342,6 +342,7 @@ if(MSVC AND NOT CMAKE_CROSSCOMPILING)
   target_link_libraries(seer_typelist_test PRIVATE loathe_runtime)
   target_include_directories(seer_typelist_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
   add_test(NAME seer.typelist COMMAND seer_typelist_test)
+  set_tests_properties(seer.typelist PROPERTIES RESOURCE_LOCK seer_menu)  # both write mod_features.json
   add_executable(seer_menu_managed_test menu_managed.cpp)
   target_link_libraries(seer_menu_managed_test PRIVATE loathe_runtime)
   target_include_directories(seer_menu_managed_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
