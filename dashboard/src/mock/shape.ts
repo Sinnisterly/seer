@@ -18,6 +18,9 @@ export class Shape {
     const engine = String(a.engine ?? "unity");
     const e = this.engines[engine];
     const list = this.step6.status(false);
+    // .NET without Unity or Godot keeps no list of live objects.
+    const cannot = a.live && engine === "dotnet" ? "Seer cannot tell which classes are in use in this kind of game." : "";
+    const live = !!a.live && !cannot;
     const rows: ShapeRow[] = [];
     for (const c of e ? [...this.step6.classes(engine), ...(list.state === "ready" ? unloaded : [])] : []) {
       const info = c.id ? (e.classInfo(c.id) as { base?: string[]; methods?: { returns: string; params: string[] }[] }) : {};
@@ -28,6 +31,9 @@ export class Shape {
       const params = (a.params as string[] | undefined)?.map(norm);
       const returns = a.returns === undefined ? undefined : norm(String(a.returns));
       if (a.base && !chain.some((b) => b.toLowerCase() === String(a.base).toLowerCase() || short(b) === String(a.base).toLowerCase())) continue;
+      if (a.name && !c.full.toLowerCase().includes(String(a.name).toLowerCase())) continue;
+      if (a.hide_empty && !c.fields.length && !c.methods.length) continue;
+      if (live && !c.id) continue; // only loaded classes can have objects
       if (a.module && !"assembly-csharp".includes(String(a.module).toLowerCase())) continue;
       if (!((a.fields as ({ type: string } & Range)[] | undefined) ?? []).every((w) => within(types.filter((t) => t === norm(w.type)).length, w))) continue;
       if (ordered && !types.some((_, i) => ordered.every((t, n) => types[i + n] === t))) continue;
@@ -37,10 +43,10 @@ export class Shape {
         (!params || (m.params.length === params.length && params.every((p, i) => p === "*" || norm(m.params[i].split(" ")[0]) === p))))) continue;
       rows.push({
         type: typeRef(c), title: c.name, subtitle: c.full, kind: "class", base: chain[0] ?? "", fields: c.fields.length, methods: c.methods.length,
-        sample: c.fields.slice(0, 3).map((f) => `${f.type} ${f.name}`),
+        sample: c.fields.slice(0, 3).map((f) => `${f.type} ${f.name}`), ...(live ? { live: 1 + (c.name.length % 3) } : {}),
       });
     }
-    const limit = Math.min(Number(a.limit ?? 200), 200);
-    return { results: rows.slice(0, limit), total: rows.length, partial: rows.length > limit, list };
+    const limit = Math.min(Number(a.limit ?? 200), 500);
+    return { results: rows.slice(0, limit), total: rows.length, partial: rows.length > limit, list, ...(cannot ? { live_note: cannot } : {}) };
   }
 }

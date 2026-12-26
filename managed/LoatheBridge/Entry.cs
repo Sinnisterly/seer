@@ -59,6 +59,7 @@ namespace Loathe.Bridge
                 case "set": return Explorer.Set(a);
                 case "invoke": return Explorer.Invoke(a);
                 case "classes": return Explorer.Classes(a);
+                case "livetypes": return Explorer.LiveTypes();
                 case "class": return Explorer.ClassInfo(a);
                 case "script.chain": return Explorer.ScriptChain(a);
                 case "script.find": return Explorer.ScriptFind(a);

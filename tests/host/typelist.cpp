@@ -58,6 +58,9 @@ struct Fake : Engine
     {
         return { { "results", { { { "group", "class" }, { "title", "live class" } }, { { "group", "object" }, { "title", "Bag (1)" } } } } };
     }
+    json live;          // what live_types answers, null: it cannot tell
+    int asked = 0;      // how often it was asked
+    json live_types(const json&) override { return ++asked, live; }
     bool types(const types::Sink& sink) override
     {
         for (auto& t : list) {
@@ -171,7 +174,10 @@ static void time_search(Fake& fake)
         for (int i = 0; i < 5; i++) worst = std::max(worst, took([&] { self::explorer_search(fake, { { "query", query } }); }));
         std::printf("search %-26s %.0f ms\n", query, worst);
     }
+    fake.live = { { "types", { { { "module", "Assembly-CSharp" }, { "ns", "Game.Systems" }, { "name", "InventoryController7" }, { "count", 1 } } } } };
     const std::pair<const char*, const char*> shapes[] = {
+        { "class list, both switches", R"({"classes": true, "live": true, "hide_empty": true, "game_only": false, "limit": 500})" },
+        { "class list, empty hidden", R"({"classes": true, "hide_empty": true, "game_only": false, "limit": 500})" },
         { "base", R"({"base": "MonoBehaviour"})" }, { "name", R"({"name": "controller4999"})" },
         { "fields", R"({"fields": [{"type": "List<Game.Items.Item>", "min": 7}], "ordered": ["List<Game.Items.Item>", "List<Game.Items.Item>"]})" },
         { "function", R"({"returns": "void", "params": ["int", "*", "bool"]})" },
@@ -359,6 +365,23 @@ int main(int argc, char**)
     rejects([&] { return shape(R"({"ordered": "int"})"); }, "list", "not a list");
     rejects([&] { return shape(R"({"field_count": {"min": -1}})"); }, "whole number", "a negative count");
     rejects([&] { return shape(R"({"name": 4})"); }, "must be text", "a name that is not text");
+
+    // ---- hiding empty classes, and only those in use ----
+    check(found(R"({"name": "noth"})") == "Nothing " && found(R"({"name": "noth", "hide_empty": true})").empty(), "an empty class is hidden");
+    check(found(R"({"classes": true, "hide_empty": true, "game_only": false})") == "Qx Zz MonoBehaviour ", "the class list needs no condition");
+    rejects([&] { return shape(R"({"hide_empty": true})"); }, "at least one", "hiding is no condition");
+    rejects([&] { return shape(R"({"live": "yes"})"); }, "true or false", "live that is not a switch");
+    Fake unsure;  // of the same game, but it cannot tell
+    reply = self::explorer_shape(unsure, { { "live", true } });
+    check(reply["total"] == 3 && has(reply.value("live_note", ""), "cannot tell") && !reply["results"][0].contains("live"),
+          "a game that cannot tell keeps every class");
+    fake.live = { { "types", { { { "module", "Assembly-CSharp.dll" }, { "ns", "Game" }, { "name", "Qx" }, { "count", 3 } },
+                               { { "ns", "Game" }, { "name", "Nothing" }, { "count", 1 } } } },
+                  { "partial", false }, { "note", "" } };
+    reply = shape(R"({"live": true})");
+    check(reply["total"] == 2 && reply["live_note"] == "" && reply["results"][0]["title"] == "Qx" && reply["results"][0]["live"] == 3,
+          "only classes with an object, each for its own class");
+    check(found(R"({"live": true, "hide_empty": true})") == "Qx " && fake.asked == 1, "both switches, asking the game once in 2 seconds");
     fake.list = sample_types();
     self::types_build(fake, { { "refresh", true } });
     wait_built(fake);

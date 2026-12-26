@@ -248,7 +248,7 @@ struct Hit
     size_t length = 0;
     std::string title, head, member, sig;
     char what = 0;  // 0 for a type, else the member's letter
-    size_t fields = 0, methods = 0;  // a shape row's counts
+    size_t fields = 0, methods = 0, live = 0;  // a shape row's counts
     auto order() const { return std::tie(rank, system, length, title); }
 };
 
@@ -501,11 +501,13 @@ struct Shape
     Range field_count, method_count;
     std::optional<std::vector<std::optional<TypeWant>>> params;  // an empty one is "*"
     bool game_only = true, counted = false;
+    bool hide_empty = false, live = false, class_list = false;
     size_t limit = 200;
 
     bool conditions() const
     {
-        return !name.empty() || !module.empty() || base || returns || params || !fields.empty() || !ordered.empty() || counted;
+        return !name.empty() || !module.empty() || base || returns || params || !fields.empty() || !ordered.empty() || counted || live ||
+               class_list;
     }
 };
 
@@ -578,6 +580,9 @@ Shape shape_of(const json& args)
             s.counted = s.counted || range->min > 0 || range->max != SIZE_MAX;
         }
     s.game_only = flag(args, "game_only", true);
+    s.hide_empty = flag(args, "hide_empty", false);
+    s.live = flag(args, "live", false);
+    s.class_list = flag(args, "classes", false);
     if (const json* n = given(args, "limit")) s.limit = std::clamp<size_t>(whole_number(*n, "limit"), 1, 1000);
     return s;
 }
@@ -643,7 +648,40 @@ bool built_on(std::string_view base, const TypeWant& want, const Parents& parent
     return false;
 }
 
-json shape_search(const fs::path& file, const Shape& want, bool unreal)
+// How many objects of each class there are, by the class's path, or else its file, namespace and name.
+using Live = std::unordered_map<std::string, size_t>;
+
+std::string live_key(std::string_view module, std::string_view ns, std::string_view name)
+{
+    std::string file = util::lower(std::string(module));
+    if (file.ends_with(".dll")) file.resize(file.size() - 4);
+    return std::format("{}|{}|{}", file, ns, name);
+}
+
+// 0 when the type has no object. An engine that cannot name a class's file leaves it out.
+size_t live_count(const Live& live, std::string_view head)
+{
+    const std::string_view path = cell(head, 4), ns = cell(head, 3), name = cell(head, 2);
+    for (const std::string& key : { std::string(path), live_key(module_of(head), ns, name), live_key("", ns, name) })
+        if (const auto found = live.find(key); !key.empty() && found != live.end()) return found->second;
+    return 0;
+}
+
+// The engine's live objects, kept for 2 seconds: a search box asks again with every letter.
+json live_now(Engine& e)
+{
+    static std::mutex mutex;
+    static std::map<const Engine*, std::pair<std::chrono::steady_clock::time_point, json>> cache;
+    std::lock_guard lock(mutex);
+    const auto found = cache.find(&e);
+    if (found != cache.end() && std::chrono::steady_clock::now() - found->second.first < std::chrono::seconds(2)) return found->second.second;
+    json now = readable(e.live_types(json::object()));
+    cache[&e] = { std::chrono::steady_clock::now(), now };
+    return now;
+}
+
+// live: null to keep classes with no object in the game too.
+json shape_search(const fs::path& file, const Shape& want, bool unreal, const Live* live)
 {
     std::lock_guard lock(lists_mutex());
     const Parents parents = want.base ? parents_of(file) : Parents();
@@ -652,12 +690,13 @@ json shape_search(const fs::path& file, const Shape& want, bool unreal)
     std::string head, sample;
     std::vector<std::string> types;  // instance fields in order, only when asked for
     std::vector<size_t> counts;
-    size_t fields = 0, methods = 0, shown = 0;
-    bool wanted = false, method_found = false;
+    size_t fields = 0, methods = 0, objects = 0, shown = 0;
+    bool wanted = false, method_found = false, members = false;
 
     auto finish = [&] {
         if (!wanted) return;
         wanted = false;
+        if (want.hide_empty && !members) return;
         if (!want.field_count.has(fields) || !want.method_count.has(methods)) return;
         if ((want.returns || want.params) && !method_found) return;
         for (size_t i = 0; i < counts.size(); i++)
@@ -671,7 +710,7 @@ json shape_search(const fs::path& file, const Shape& want, bool unreal)
         const int rank = want.name.empty() ? 0 : better(match(title, want.name), match(cell(head, 1), want.name));
         found.total++;
         if (!found.wants(rank, system, title.size())) return;
-        found.add({ rank, system, title.size(), std::string(title), head, sample, "", 0, fields, methods });
+        found.add({ rank, system, title.size(), std::string(title), head, sample, "", 0, fields, methods, objects });
     };
 
     each_line(file, [&](std::string_view line) {
@@ -682,17 +721,19 @@ json shape_search(const fs::path& file, const Shape& want, bool unreal)
             if (!want.module.empty() && match(module, want.module) < 0) return;
             if (!want.name.empty() && match(cell(line, 2), want.name) < 0 && match(cell(line, 1), want.name) < 0) return;
             if (want.base && !built_on(cell(line, 6), *want.base, parents)) return;
+            if (live && !(objects = live_count(*live, line))) return;
             wanted = true;
             head = line;
             sample.clear();
             types.clear();
             counts.assign(want.fields.size(), 0);
             fields = methods = shown = 0;
-            method_found = false;
+            method_found = members = false;
             return;
         }
         if (line.starts_with("END ")) return finish();
         if (!wanted || line.size() < 2 || line[1] != '\t') return;
+        members = true;
         if (line[0] == 'm') {
             methods++;
             if ((want.returns || want.params) && !method_found) method_found = method_fits(cell(line, 2), want, unreal);
@@ -718,6 +759,7 @@ json shape_search(const fs::path& file, const Shape& want, bool unreal)
         row["base"] = cell(hit.head, 6);
         row["fields"] = hit.fields;
         row["methods"] = hit.methods;
+        if (live) row["live"] = hit.live;
         row["sample"] = json::array();
         for (std::string_view rest = hit.member; !rest.empty();) {
             const size_t end = rest.find('\n');
@@ -849,7 +891,36 @@ json explorer_shape(Engine& e, const json& args)
     fs::path file;
     ListInfo info;
     json out = { { "results", json::array() }, { "total", 0 }, { "partial", false }, { "live_note", "" }, { "note", "" } };
-    if (!detail::player() && ready_list(e, file, info)) out = shape_search(file, want, e.id() == "unreal");
+    if (!detail::player() && ready_list(e, file, info)) {
+        // Asked before the list is locked: it waits for the game's own thread.
+        std::optional<Live> live;
+        std::string live_note, note;
+        bool cut = false;
+        if (want.live) {
+            try {
+                const json now = live_now(e);
+                if (now.is_null()) {
+                    live_note = "Seer cannot tell which classes are in use in this kind of game.";
+                } else {
+                    live.emplace();
+                    for (auto& t : now.value("types", json::array())) {
+                        const std::string path = t.value("path", "");
+                        (*live)[path.empty() ? live_key(t.value("module", ""), t.value("ns", ""), t.value("name", "")) : path] +=
+                            t.value("count", size_t(0));
+                    }
+                    note = now.value("note", "");
+                    cut = now.value("partial", false);
+                }
+            } catch (const std::exception& x) {
+                live.emplace();  // nothing is known to be in use
+                note = std::format("The objects in the game could not be looked at: {}", x.what());
+            }
+        }
+        out = shape_search(file, want, e.id() == "unreal", live ? &*live : nullptr);
+        out["live_note"] = live_note;
+        out["note"] = note;
+        if (cut) out["partial"] = true;
+    }
     out["list"] = types_status(e);
     return readable(out);
 }

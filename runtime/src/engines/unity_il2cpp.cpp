@@ -476,6 +476,23 @@ public:
         }, 8000);
     }
 
+    json live_types(const json&) override
+    {
+        Operation lock(*this);
+        need();
+        return on_main([&] {
+            std::unordered_map<void*, size_t> counts;
+            for (const char* root : { "MonoBehaviour", "ScriptableObject" })
+                if (void* k = unity_class(root))
+                    for (uintptr_t o : all_of(k, 500000))
+                        if (void* own = class_of(o)) counts[own]++;
+            json types = json::array();
+            for (auto& [k, count] : counts)
+                types.push_back({ { "ns", safe(m_api.class_get_namespace(k)) }, { "name", class_label(k) }, { "count", count } });
+            return json{ { "types", types }, { "partial", false }, { "note", "" } };
+        }, 8000);
+    }
+
     json classes(const json& a) override
     {
         Operation lock(*this);
@@ -1912,19 +1929,19 @@ private:
         return most;
     }
 
-    std::vector<uintptr_t> all_of(void* k)
+    std::vector<uintptr_t> all_of(void* k, size_t limit = 5000)
     {
         // Item definitions (ScriptableObject) are loaded but in no scene.
         void* scriptable = unity_class("ScriptableObject");
         void* resources = unity_class("Resources");
         void* find = scriptable && resources && is_a(k, scriptable) ? find_method(resources, "FindObjectsOfTypeAll", 1, json::array({ "Type" })) : nullptr;
-        if (!find) return instances(k, 5000);
+        if (!find) return instances(k, limit);
         void* a[1] = { type_object(k) };
         void* arr = a[0] ? invoke(find, nullptr, a) : nullptr;
         std::vector<uintptr_t> out;
         if (!arr) return out;
         const size_t n = m_api.array_length ? m_api.array_length(arr) : (size_t)val_at<uintptr_t>((uintptr_t)arr + 3 * P);
-        for (size_t i = 0; i < n && i < 5000; i++)
+        for (size_t i = 0; i < n && i < limit; i++)
             if (const uintptr_t o = ptr_at((uintptr_t)arr + 4 * P + i * P)) out.push_back(o);
         return out;
     }
@@ -3376,10 +3393,13 @@ private:
         void* arr = nullptr;
         uint8_t inactive = include_inactive ? 1 : 0;
         int32_t sort_none = 0;
-        if (void* m = include_inactive ? find_method(uo, "FindObjectsOfType", 2) : nullptr) {
+        // A game keeps only the overloads it uses.
+        void* both = find_method(uo, "FindObjectsOfType", 2);
+        void* m1 = find_method(uo, "FindObjectsOfType", 1);
+        if (both && (include_inactive || !m1)) {
             void* args[2] = { type_obj, &inactive };
-            arr = invoke(m, nullptr, args);
-        } else if (void* m1 = find_method(uo, "FindObjectsOfType", 1)) {
+            arr = invoke(both, nullptr, args);
+        } else if (m1) {
             void* args[1] = { type_obj };
             arr = invoke(m1, nullptr, args);
         } else if (void* m2 = find_method(uo, "FindObjectsByType", 2)) {

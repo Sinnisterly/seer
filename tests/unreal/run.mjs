@@ -43,6 +43,16 @@ async function check(version) {
       assert.deepEqual(list.classes.map((c) => c.name), ["Pawn"]);
       const info = await g.ask("explorer.class", { engine, id: list.classes[0].id });
       assert.deepEqual(info.base, ["Actor", "Object"]);
+      await g.ask("types.build", { engine });
+      await g.until("The list", async () => (await g.ask("types.status", { engine })).state === "ready", 30);
+      const shape = async (args) => (await g.ask("explorer.shape", { engine, ...args }));
+      const used = (await shape({ base: "Actor", live: true })).results;
+      assert.deepEqual(used.map((r) => [r.title, r.live]).filter(([t]) => t === "ACrate" || t === "ABP_Hero_C"), [["ACrate", 70000], ["ABP_Hero_C", 1]]);
+      assert.ok(used.length < (await shape({ base: "Actor" })).total, "classes with no object are left out");
+      // Unreal keeps the return value among the parameters. It is not one of what a function takes.
+      const takes = async (params) => (await shape({ returns: "float", params, game_only: false })).results.map((r) => r.title);
+      assert.ok((await takes(["float", "bool", "string"])).includes("APawn"));
+      assert.deepEqual(await takes(["float", "bool", "string", "float"]), []);
       assert.deepEqual(info.fields.slice(0, 5).map((f) => `${f.name} ${f.type}`),
         ["Health FloatProperty", "Gold Int64Property", "Stats StructProperty", "Location StructProperty", "Scores ArrayProperty"]);
       const f = info.methods.find((m) => m.name === "SetHealth");

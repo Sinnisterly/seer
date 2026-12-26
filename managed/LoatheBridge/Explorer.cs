@@ -663,6 +663,42 @@ namespace Loathe.Bridge
             return J.Obj("classes", list);
         }
 
+        // How many objects of each class the game has right now. Null when it has no list of its objects.
+        public static object LiveTypes()
+        {
+            if (Unity.UObject == null && !GodotApi.Present) return null;
+            var counts = new Dictionary<Type, int>();
+            Action<System.Collections.IEnumerable> count = objects =>
+            {
+                if (objects == null) return;
+                foreach (var o in objects)
+                {
+                    if (o == null) continue;
+                    var t = o.GetType();
+                    int n;
+                    counts.TryGetValue(t, out n);
+                    counts[t] = n + 1;
+                }
+            };
+            var behaviour = Unity.T("UnityEngine.MonoBehaviour");
+            if (behaviour != null) count(Unity.CallStatic(Unity.UObject, "FindObjectsOfType", behaviour) as Array);
+            // Assets such as item definitions are in no scene.
+            var scriptable = Unity.T("UnityEngine.ScriptableObject");
+            if (scriptable != null) count(Unity.CallStatic(Unity.T("UnityEngine.Resources"), "FindObjectsOfTypeAll", scriptable) as Array);
+            if (GodotApi.Present) count(GodotApi.FindAll(typeof(object), 50000));
+            var list = new List<object>();
+            foreach (var pair in counts)
+            {
+                try
+                {
+                    list.Add(J.Obj("module", pair.Key.Assembly.GetName().Name, "ns", pair.Key.Namespace ?? "",
+                                   "name", Dumper.Name(pair.Key), "count", pair.Value));
+                }
+                catch (TypeLoadException) { }  // broken in the game itself
+            }
+            return J.Obj("types", list, "partial", false, "note", "");
+        }
+
         public static object ClassInfo(Dictionary<string, object> a)
         {
             var t = TypeOf(J.Str(a, "id"));

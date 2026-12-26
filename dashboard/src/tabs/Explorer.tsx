@@ -1,7 +1,7 @@
 // Live Explorer: pick an engine, browse its objects, edit values, call methods,
 // then pin what you found or save it as a feature.
 import { useCallback, useEffect, useState } from "react";
-import type { ClassRow, EngineId, SearchReply, SearchResult, TypesStatus, UsedRow } from "../protocol";
+import type { ClassRow, EngineId, SearchReply, ShapeReply, ShapeRow, SearchResult, TypesStatus, UsedRow } from "../protocol";
 import { useStore } from "../lib/store";
 import { type Picked } from "../lib/refs";
 import { classRef, followList, pickFunction, kindOf, type ClassRef, type SearchKind, type UsedTarget } from "../lib/usedby";
@@ -15,7 +15,8 @@ import { FeatureDialog, PinDialog } from "./dialogs";
 import { UsedByDialog } from "./UsedByDialog";
 import { CodeDialog, type CodeTarget } from "./CodeDialog";
 import { WatchDialog } from "./Trace";
-import { ShapePanel } from "./ShapePanel";
+import { ShapePanel, shapePick } from "./ShapePanel";
+import { ShapeSwitches, defaultFilters, type ShapeFilters } from "./ShapeSwitches";
 import { emptyShape } from "../lib/shape";
 import { Inspector } from "./explorer/Inspector";
 import { NativeTools, type Tool } from "./explorer/Native";
@@ -30,17 +31,45 @@ const engineTip: Record<EngineId, string> = {
   native: "Modules, targets, structs and raw memory",
 };
 
-function ClassesDialog({ engine, open, onClose, onOpen }: { engine: EngineId; open: boolean; onClose: () => void; onOpen: (id: string, name: string) => void }) {
+type ClassLine = ClassRow & { pick?: ShapeRow };
+type Filtered = { filters: ShapeFilters; setFilters: (v: ShapeFilters) => void };
+
+function ClassesDialog({ engine, open, onClose, onOpen, onPick, filters, setFilters }: { engine: EngineId; open: boolean; onClose: () => void; onOpen: (id: string, name: string) => void; onPick: (r: SearchResult) => void } & Filtered) {
   const { t } = useStore();
   const [q, setQ] = useState("");
-  const [rows, setRows] = useState<ClassRow[] | null>(null);
+  const [rows, setRows] = useState<ClassLine[] | null>(null);
+  const [note, setNote] = useState("");
+  const [list, setList] = useState<TypesStatus | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const live = filters.liveOnly && !filters.liveNote;
+  // With a switch on, the rows come from the whole-game list. Both off: the plain class list, as before.
+  const filtered = engine !== "native" && (filters.hideEmpty || live);
+  useEffect(() => {
+    setList(null);
+    if (!open || !filtered) { setRefresh(0); return; }
+    return followList(t, engine, refresh > 0, setList, () => setList(null));
+  }, [t, engine, open, filtered, refresh]);
+  const listReady = list?.state === "ready";
   useEffect(() => {
     if (!open) return;
+    let alive = true;
+    const plain = () => t.request<{ classes: ClassRow[] }>("explorer.classes", { engine, filter: q }).then((r) => { if (alive) { setRows(r.classes); setNote(""); } });
     const id = setTimeout(() => {
-      t.request<{ classes: ClassRow[] }>("explorer.classes", { engine, filter: q }).then((r) => setRows(r.classes)).catch(() => setRows([]));
+      const found = !filtered ? plain() : t.request<ShapeReply>("explorer.shape", { engine, name: q, hide_empty: filters.hideEmpty, live, game_only: false, limit: 500, classes: true })
+        .then((r) => {
+          if (!alive) return;
+          if (r.live_note) setFilters({ ...filters, liveOnly: false, liveNote: r.live_note });
+          // No whole-game list yet: show the plain one until it has been read.
+          if (r.list && r.list.state !== "ready") return plain();
+          setRows(r.results.map((x) => ({ id: `${x.type.module}:${x.type.full}`, name: x.title, ns: x.type.ns ?? "", assembly: x.type.module ?? "", pick: x })));
+          setNote(r.note || (r.partial ? "Showing the first matches. Type more to narrow it down." : ""));
+        })
+        .catch(plain); // an older runtime
+      found.catch(() => { if (alive) setRows([]); });
     }, 180);
-    return () => clearTimeout(id);
-  }, [t, engine, q, open]);
+    return () => { alive = false; clearTimeout(id); };
+  }, [t, engine, q, open, filtered, filters.hideEmpty, live, listReady]);
+  const pick = (c: ClassLine) => { if (c.pick) onPick(shapePick(c.pick)); else onOpen(c.id, c.name); onClose(); };
   return (
     <Dialog open={open} onClose={onClose} wide title={<span className="row"><Icon name="code" size={18} /> Find a class</span>}>
       <label className="search">
@@ -48,14 +77,17 @@ function ClassesDialog({ engine, open, onClose, onOpen }: { engine: EngineId; op
         <span className="sr-only">Class name</span>
         <input className="input" autoFocus placeholder="Type part of a class name" value={q} onChange={(e) => setQ(e.target.value)} />
       </label>
+      {engine !== "native" && <ShapeSwitches value={filters} onChange={setFilters} />}
+      {list && !listReady && <ListLine list={list} onRefresh={() => setRefresh((n) => n + 1)} />}
+      {note && <p className="faint" style={{ margin: 0 }}>{note}</p>}
       <div style={{ maxHeight: 380, overflow: "auto" }}>
         {rows === null ? <div className="skeleton" style={{ height: 120 }} /> : rows.length === 0 ? <Empty icon="search" title="No class found" /> : (
           <table className="table">
             <thead><tr><th>Class</th><th>Namespace</th><th>Assembly</th></tr></thead>
             <tbody>
               {rows.map((c) => (
-                <tr key={c.id} style={{ cursor: "pointer" }} tabIndex={0} onClick={() => { onOpen(c.id, c.name); onClose(); }} onKeyDown={(e) => { if (e.key === "Enter") { onOpen(c.id, c.name); onClose(); } }}>
-                  <td style={{ fontWeight: 600 }}>{c.name}</td>
+                <tr key={c.id} style={{ cursor: "pointer" }} tabIndex={0} onClick={() => pick(c)} onKeyDown={(e) => { if (e.key === "Enter") pick(c); }}>
+                  <td style={{ fontWeight: 600 }}>{c.name}{!!c.pick?.live && <span className="faint" style={{ fontWeight: 400 }}> {num(c.pick.live)} in use</span>}</td>
                   <td className="num muted">{c.ns || "-"}</td>
                   <td className="muted">{c.assembly || "-"}</td>
                 </tr>
@@ -110,7 +142,7 @@ function arrows(e: React.KeyboardEvent<HTMLElement>) {
   all[Math.max(0, Math.min(all.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))].focus();
 }
 
-function SearchDialog({ engine, open, onClose, onOpen, onCode, onWatch }: { engine: EngineId; open: boolean; onClose: () => void; onOpen: (r: SearchResult) => void; onCode: (r: SearchResult) => void; onWatch: (r: SearchResult) => void }) {
+function SearchDialog({ engine, open, onClose, onOpen, onCode, onWatch, filters, setFilters }: { engine: EngineId; open: boolean; onClose: () => void; onOpen: (r: SearchResult) => void; onCode: (r: SearchResult) => void; onWatch: (r: SearchResult) => void } & Filtered) {
   const { t } = useStore();
   const [q, setQ] = useState("");
   const [kind, setKind] = useState<SearchKind | "all">("all");
@@ -155,8 +187,8 @@ function SearchDialog({ engine, open, onClose, onOpen, onCode, onWatch }: { engi
       {byShape ? (
         <div className="col" style={{ gap: 8 }}>
           <button type="button" className="btn ghost sm" style={{ alignSelf: "flex-start" }} onClick={() => setByShape(false)}>Back to search</button>
-          {list && <ListLine list={list} onRefresh={() => setRefresh((n) => n + 1)} />}
-          <ShapePanel engine={engine} form={shape} setForm={setShape} listReady={listReady} onPick={pick} />
+          {list && !listReady && <ListLine list={list} onRefresh={() => setRefresh((n) => n + 1)} />}
+          <ShapePanel engine={engine} form={shape} setForm={setShape} filters={filters} setFilters={setFilters} listReady={listReady} onPick={pick} />
         </div>
       ) : (
       <div className="col" style={{ gap: 8 }} onKeyDown={arrows}>
@@ -224,6 +256,9 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
   const [history, setHistory] = useState<{ id: string; name: string }[]>([]);
   const [reloadKey, setReloadKey] = useState(0);
   const [classes, setClasses] = useState(false);
+  const [filters, setFilters] = useState(defaultFilters);
+  // Whether a game can tell what is in use is a fact about the engine.
+  useEffect(() => setFilters((f) => ({ ...f, liveNote: "" })), [engine]);
   const [search, setSearch] = useState(false);
   const [highlight, setHighlight] = useState<string | undefined>();
   useEffect(() => { if (searchSignal) { setSearch(true); onUsed("search"); } }, [searchSignal, onUsed]);
@@ -285,6 +320,14 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
   }, []);
+
+  // A class row or a search row: by id when it has one, else the game looks it up by type.
+  const openRow = (r: SearchResult) => {
+    const ref = classRef(r);
+    if (!ref) return;
+    if (r.group !== "member" && "id" in ref) { setHighlight(undefined); open(ref.id, r.title, true); }
+    else goTo(engine, ref, r.title, r.member);
+  };
 
   const current = history[history.length - 1];
   const open = (id: string, name: string, reset = false) => {
@@ -395,13 +438,8 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
       <SearchDialog engine={engine} open={search} onClose={() => setSearch(false)}
         onCode={(r) => setCode({ engine, name: r.title, on: classRef(r)!, member: r.member, isFunction: true })}
         onWatch={(r) => setCalls({ engine, name: r.title, on: classRef(r)!, member: r.member })}
-        onOpen={(r) => {
-          const ref = classRef(r);
-          if (!ref) return;
-          if (r.group !== "member" && "id" in ref) { setHighlight(undefined); open(ref.id, r.title, true); }
-          else goTo(engine, ref, r.title, r.member);
-        }} />
-      <ClassesDialog engine={engine} open={classes} onClose={() => setClasses(false)} onOpen={(id, name) => open(id, name, true)} />
+        onOpen={openRow} filters={filters} setFilters={setFilters} />
+      <ClassesDialog engine={engine} open={classes} onClose={() => setClasses(false)} onOpen={(id, name) => open(id, name, true)} onPick={openRow} filters={filters} setFilters={setFilters} />
       <FeatureDialog picked={feature} onClose={() => setFeature(null)} />
       <UsedByDialog target={usedBy} onClose={() => setUsedBy(null)} onOpen={openUsed} onFeature={featureFrom}
         onCode={(eng, r) => setCode({ engine: eng, name: r.title, on: classRef(r)!, member: r.member, isFunction: true })}

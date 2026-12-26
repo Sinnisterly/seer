@@ -482,6 +482,21 @@ public:
         return { { "type", obj_id(type) }, { "objects", objects } };
     }
 
+    json live_types(const json&) override
+    {
+        std::lock_guard lock(m_mutex);
+        need_ready();
+        std::unordered_map<uintptr_t, size_t> counts;
+        for (uintptr_t o : all_objects()) {
+            // A class's own default object is there even when the game never uses the class.
+            const uintptr_t c = class_of(o);
+            if (c && !name_of(o).starts_with("Default__") && !is_template(o)) counts[c]++;
+        }
+        json types = json::array();
+        for (auto& [c, count] : counts) types.push_back({ { "path", path_of(c) }, { "name", name_of(c) }, { "count", count } });
+        return { { "types", types }, { "partial", false }, { "note", "" } };
+    }
+
     json classes(const json& a) override
     {
         std::lock_guard lock(m_mutex);

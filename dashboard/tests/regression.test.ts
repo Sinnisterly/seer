@@ -1127,3 +1127,16 @@ test("find by shape asks only for what was filled in, and the mock finds classes
     stop();
   }
 });
+
+test("the mock hides what is not in use, and says so when it cannot tell", () => {
+  const { call, stop } = pieceMock();
+  try {
+    const shape = (engine: string, live: boolean) => call<ShapeReply>("explorer.shape", { engine, classes: true, live, hide_empty: true });
+    assert.ok(shape("unity", true).results.every((r) => r.live! > 0));
+    assert.equal(shape("unity", false).results[0].live, undefined);
+    assert.equal(shape("unity", true).live_note, undefined);
+    assert.ok(shape("dotnet", true).live_note);
+  } finally {
+    stop();
+  }
+});

@@ -296,6 +296,23 @@ public:
         });
     }
 
+    json live_types(const json&) override
+    {
+        return on_main([&] {
+            std::map<std::string, size_t> counts;  // by script file
+            size_t nodes = 0;
+            each_node([&](const Var& n) {
+                if (const std::string path = script_path(n); !path.empty()) counts[path]++;
+                return ++nodes < 200000;
+            });
+            json types = json::array();
+            for (auto& [path, s] : scripts())
+                if (const auto found = counts.find(path); found != counts.end())
+                    types.push_back({ { "module", path }, { "name", s.name }, { "count", found->second } });
+            return json{ { "types", types }, { "partial", nodes >= 200000 }, { "note", "" } };
+        }, 8000);
+    }
+
     json classes(const json& a) override
     {
         std::string f = util::lower(a.value("filter", ""));

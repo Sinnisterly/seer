@@ -77,6 +77,10 @@ try {
   assert.ok(s.alive());
   done("calls with arguments");
 
+  await godot("types.build");
+  while ((await godot("types.status")).state === "building") await new Promise((r) => setTimeout(r, 50));
+  const used = (await godot("explorer.shape", { live: true })).results;
+  assert.ok(used.some((r) => r.type.module === "res://player.gd" && r.live === 1), "a script with a node in the scene");
   const search = (await godot("explorer.search", { query: "health" })).results;
   assert.ok(search.some((r) => r.title === "Player" || /health/i.test(r.title)));
   assert.ok((await godot("explorer.search", { query: "Label" })).results.some((r) => r.group === "object"));

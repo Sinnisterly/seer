@@ -82,6 +82,7 @@ public:
     json set(const json& a) override { return call("set", a); }
     json invoke(const json& a) override { return call("invoke", a); }
     json classes(const json& a) override { return call("classes", a); }
+    json live_types(const json& a) override { return call("livetypes", a); }
     json class_info(const json& a) override { return call("class", a); }
     json script_chain(const json& a) override { return call("script.chain", a); }
     json script_find(const json& a) override { return call("script.find", a); }

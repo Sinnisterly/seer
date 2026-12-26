@@ -47,7 +47,7 @@ namespace Loathe.Bridge
         }
 
         // "Outer<T>.Inner<U>": a type's name without its namespace.
-        static string Name(Type t)
+        internal static string Name(Type t)
         {
             string name = t.Name;
             int tick = name.IndexOf('`');

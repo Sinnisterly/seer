@@ -5,6 +5,7 @@ import { shapeArgs, typeChoices, type ShapeForm, type TypeChoice } from "../lib/
 import { useStore } from "../lib/store";
 import { Icon } from "../ui/Icon";
 import { Empty, IconBtn } from "../ui/controls";
+import { ShapeSwitches, type ShapeFilters } from "./ShapeSwitches";
 
 const bases: Partial<Record<EngineId, string[]>> = {
   unity: ["MonoBehaviour", "ScriptableObject"],
@@ -17,14 +18,16 @@ const plural = (n: number, word: string) => `${num(n)} ${word}${n === 1 ? "" : "
 
 export const shapePick = (r: ShapeRow): SearchResult => ({ group: "class", type: r.type, title: r.title, subtitle: r.subtitle, kind: r.kind });
 
-export function ShapePanel({ engine, form, setForm, listReady, onPick }: {
-  engine: EngineId; form: ShapeForm; setForm: (f: ShapeForm) => void; listReady: boolean; onPick: (r: SearchResult) => void;
+export function ShapePanel({ engine, form, setForm, filters, setFilters, listReady, onPick }: {
+  engine: EngineId; form: ShapeForm; setForm: (f: ShapeForm) => void; filters: ShapeFilters; setFilters: (v: ShapeFilters) => void; listReady: boolean; onPick: (r: SearchResult) => void;
 }) {
   const { t } = useStore();
   const [reply, setReply] = useState<ShapeReply | null>(null);
   const [err, setErr] = useState("");
   const args = shapeArgs(form, engine);
-  const asked = args ? JSON.stringify(args) : "";
+  const live = filters.liveOnly && !filters.liveNote;
+  // "In use right now" is a condition of its own. "Hide empty" is not.
+  const asked = args || live ? JSON.stringify({ ...args, hide_empty: filters.hideEmpty, live }) : "";
   useEffect(() => {
     setReply(null);
     setErr("");
@@ -32,7 +35,11 @@ export function ShapePanel({ engine, form, setForm, listReady, onPick }: {
     let alive = true;
     const id = setTimeout(() => {
       t.request<ShapeReply>("explorer.shape", { engine, ...JSON.parse(asked), limit: 200 })
-        .then((r) => { if (alive) setReply(r); })
+        .then((r) => {
+          if (!alive) return;
+          setReply(r);
+          if (r.live_note) setFilters({ ...filters, liveOnly: false, liveNote: r.live_note });
+        })
         .catch((e) => { if (alive) setErr(e instanceof Error ? e.message : String(e)); });
     }, 300);
     return () => { alive = false; clearTimeout(id); };
@@ -46,6 +53,7 @@ export function ShapePanel({ engine, form, setForm, listReady, onPick }: {
   return (
     <div className="col" style={{ gap: 12 }}>
       <p className="muted" style={{ margin: 0 }}>Find a class by what is inside it. Handy when the game's names are scrambled.</p>
+      <ShapeSwitches value={filters} onChange={setFilters} />
       <label className="field">
         <span>Built on</span>
         <input className="input" list="shape-bases" autoFocus placeholder={bases[engine] ? `Like ${bases[engine][0]}` : "A class name"} value={form.base} onChange={(e) => set({ base: e.target.value })} />
@@ -113,7 +121,7 @@ export function ShapePanel({ engine, form, setForm, listReady, onPick }: {
                     <button type="button" className="search-hit" onClick={() => onPick(shapePick(r))}>
                       <span className="grow">
                         <strong>{r.title}</strong>
-                        <small>{[r.base && `built on ${r.base}`, plural(r.fields, "field"), r.sample.join(", ")].filter(Boolean).join(" · ")}</small>
+                        <small>{[r.base && `built on ${r.base.split(".").pop()}`, plural(r.fields, "field"), r.sample.join(", ")].filter(Boolean).join(" · ")}</small>
                       </span>
                       {!!r.live && <span className="faint">{num(r.live)} in use</span>}
                       <Icon name="chevron" size={14} />

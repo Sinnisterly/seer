@@ -193,6 +193,16 @@ await session(assembly, async ({request, refused, classPage, dump}) => {
   assert.equal(await named({}), undefined);
   assert.equal((await named({member: "name"}))?.type, "String");
 
+  // Classes by what is inside them, and only those with an object in the game.
+  const built = async () => { while ((await request("types.status", {engine: "unity"})).state === "building") await sleep(50); };
+  await request("types.build", {engine: "unity"});
+  await built();
+  const shape = args => request("explorer.shape", {engine: "unity", ...args});
+  const every = await shape({classes: true, limit: 1000});
+  const inUse = await shape({base: "MonoBehaviour", live: true, hide_empty: true, limit: 1000});
+  assert.deepEqual(inUse.results.map(r => [r.title, r.live]).sort(), [["Boss", 1], ["Phantom", 1], ["Player", 1]]);
+  assert.ok(every.total > inUse.total && inUse.live_note === "", "classes with no object are left out");
+
   // Which code uses a member, from the calls in the compiled code.
   const relay = (await request("explorer.classes", {engine: "unity", filter: "Relay"})).classes.find(c => c.name === "Relay" && c.assembly === "Assembly-CSharp.dll");
   const usedBy = async (member, dir) => {
@@ -278,6 +288,16 @@ await session(assembly, async ({request, refused, classPage, dump}) => {
   assert.match(header, /Il2CppValue_8 bonus;/);
   compile(d);
 });
+
+// Tale of Immortal has FindObjectsOfType(type, includeInactive) and not FindObjectsOfType(type).
+process.env.FAKE_NO_SHORT_FIND = "1";
+await session(assembly, async ({request}) => {
+  await request("types.build", {engine: "unity"});
+  while ((await request("types.status", {engine: "unity"})).state === "building") await sleep(50);
+  const inUse = await request("explorer.shape", {engine: "unity", base: "MonoBehaviour", live: true});
+  assert.deepEqual([inUse.live_note, ...inUse.results.map(r => r.title).sort()], ["", "Boss", "Phantom", "Player"]);
+});
+delete process.env.FAKE_NO_SHORT_FIND;
 
 await session(noFromType, async ({request, classPage, dump}) => {
   assert.ok((await request("discover", {engine: "unity"})).categories.length);

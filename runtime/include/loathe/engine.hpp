@@ -33,6 +33,9 @@ public:
     virtual json set(const json& args) = 0;         // {id,member,value}
     virtual json invoke(const json& args) = 0;      // {id,member,args}
     virtual json classes(const json& args) = 0;     // {filter} -> {classes:[...]}
+    // {types:[{module,ns,name,path?,count}], partial, note}: the classes with an object in the game right
+    // now, each object counted for its own class. Null when Seer cannot tell in this kind of game.
+    virtual json live_types(const json&) { return nullptr; }
     virtual json class_info(const json& args) = 0;  // {id} -> {fields,methods}
 
     // Engine bindings from mod_offsets.json (its own section), with repair.

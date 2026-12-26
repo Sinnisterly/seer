@@ -7,6 +7,7 @@ New:
 - 64-bit Unity IL2CPP games that hide or rename the `il2cpp_` functions can work in the Explorer. Seer finds the functions through `UnityPlayer.dll` or the game's own data, checks them, and stays off if it cannot trust them.
 - Home warns you when a well-known anti-cheat is next to the game. Seer does not block anything and never touches the anti-cheat.
 - **Find by shape** finds a class by what is inside it: what it is built on, the kinds of values it has, and what its functions take and give back. It helps when names are scrambled.
+- Classes can hide the empty ones, and show only those with an object in the game right now.
 - Menu Builder has ready-made pieces: Items with search and pictures, Teleport with saved spots, ESP, radar and aim assist. ESP, radar, aim and spots work in Unity, Unreal 4 and 5 and Godot. Aim assist is for single player games and turns itself off when Seer can tell that other players are connected.
 - Every menu has search, favorites, pins, profiles, notices and keyboard control.
 - Features have **More options**: ask first, repeat, turn off after a time, and do it to every object of a kind.

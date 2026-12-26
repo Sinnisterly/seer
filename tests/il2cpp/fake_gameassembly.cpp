@@ -419,7 +419,8 @@ void build()
         }
         return array(k, hits);
     };
-    method(u_object, "FindObjectsOfType", u_object, { { g_type, "type" } }, [find](void*, void** a) { return find(at<Type*>(a[0], H)->klass, false); }, true, true);
+    if (!getenv("FAKE_NO_SHORT_FIND"))  // a game keeps only the overloads it uses
+        method(u_object, "FindObjectsOfType", u_object, { { g_type, "type" } }, [find](void*, void** a) { return find(at<Type*>(a[0], H)->klass, false); }, true, true);
     method(u_object, "FindObjectsOfType", u_object, { { g_type, "type" }, { g_bool, "includeInactive" } },
            [find](void*, void** a) { return find(at<Type*>(a[0], H)->klass, *(uint8_t*)a[1] != 0); }, true, true);
     // Component

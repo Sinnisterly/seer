@@ -1010,6 +1010,18 @@ class Regression
         Expect(found != null && J.Str(found, "type").StartsWith("t:ScriptTwin,"), "a script found " + (found == null ? "nothing" : J.Str(found, "type")));
     }
 
+    // Which classes have an object right now, each object counted for its own class.
+    static void CheckLiveTypes()
+    {
+        var things = new[] { new FakeThing(), new FakeThing() };
+        UnityEngine.Object.All.AddRange(things);
+        var reply = World("livetypes", "{}").GetProperty("types").EnumerateArray()
+            .Where(t => t.GetProperty("name").GetString() == "Regression.FakeThing").ToList();
+        foreach (var thing in things) UnityEngine.Object.All.Remove(thing);
+        Expect(reply.Count == 1 && reply[0].GetProperty("count").GetInt32() == 2 && reply[0].GetProperty("module").GetString() == "Regression",
+               "live types " + reply.Count);
+    }
+
     // The page leaves the engine's own values out. A script that names one gets it, but never a plain .NET one.
     static void CheckScriptValue()
     {
@@ -1023,6 +1035,7 @@ class Regression
     static void Main()
     {
         CheckScriptFind();
+        CheckLiveTypes();
         CheckScriptValue();
         Entry.Handle("{\"op\":\"set\",\"args\":{\"id\":\"t:" + typeof(Regression).AssemblyQualifiedName + "\",\"member\":\"Big\",\"value\":18446744073709551615}}");
         if (Big != ulong.MaxValue) throw new Exception("A large unsigned value arrived as " + Big);
