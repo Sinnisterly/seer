@@ -10,6 +10,7 @@
 
 #include "loathe/engine.hpp"
 #include "loathe/json.hpp"
+#include "loathe/scan.hpp"
 
 namespace loathe::self {
 
@@ -20,6 +21,8 @@ bool rtti_types(const types::Sink& sink);  // C++ classes found through RTTI. Fa
 // Engine guess from files and strings: unity-mono, unity-il2cpp, ue3, ue4, ue5, godot or native.
 std::string detect_engine();
 std::string unreal_build_version();
+std::string unreal_release_in(const std::vector<scan::Range>& data);  // "4.25" from the "++UE4+Release-" text, or ""
+bool unreal3_in(const std::vector<scan::Range>& data);                // Unreal 3's own texts, and no UE4 or UE5 release text
 json game_info();                 // everything the Home page shows
 std::vector<std::string> anticheat_in(const std::filesystem::path& exe_folder);  // names of the anti-cheats shipped there
 const std::vector<std::string>& anticheat();  // the same for this game, logged once

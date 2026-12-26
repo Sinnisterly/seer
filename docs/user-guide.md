@@ -354,6 +354,8 @@ Saves what the game knows about itself to the `dump` folder next to the DLL. Pic
 
 `types.jsonl` has one type on each line, in the same form for every engine: its members, their types and offsets, functions with their inputs, and enum values. It is easy to read from your own scripts.
 
+An Unreal game with `.pak` files also gets `paks.txt`: each file's size, pak version and mount point, and whether its file list is locked. The mount point is the folder inside the game where the pak's content goes, so give your mod pak the same one as the game's pak. A locked list is encrypted, and Seer does not show what is inside it. For `.utoc` files it lists only the version.
+
 ### What changed since the last version
 
 Seer keeps a small list of the game's types for each version you dump or search. After an update, dump again and the page shows what was added, removed, moved or changed type, with anything your features use at the top. The full list is in `changes.txt`. Seer keeps the last five versions, and [Patch Diff](#game-versions) compares any two of them. **Forget this game** on Start here deletes them all, and exported menus keep none.
@@ -418,7 +420,7 @@ Press **Code** on a function in the Explorer or in a search result, or the code 
 | Unity Mono, .NET, Godot C# | C#, or the IL it was compiled to |
 | Unity IL2CPP | Assembly, with calls named where Seer knows them. Calls through virtual methods or delegates have no name |
 | Unreal 4 and 5 | The Blueprint's steps as a readable list. For a C++ function, its assembly |
-| Unreal 3 | An UnrealScript listing. Not tested in a real Unreal 3 game |
+| Unreal 3 | An UnrealScript listing. In some games, such as Dishonored, it can stop early, and a note says why |
 | Godot GDScript | The script's source when the game has it. Otherwise it is rebuilt from the compiled script, without comments or the original spacing. Encrypted scripts show names only |
 | Native | Assembly |
 

@@ -4,6 +4,9 @@
 
 New:
 
+- More Unreal 3 games work, 64-bit ones included: Seer measures where a game keeps its data when the usual layout does not fit. Tested in A Hat in Time and Dishonored. Calling functions there still needs `UObject.ProcessEvent` set by hand.
+- When the usual scan of an Unreal game finds nothing, Seer follows known engine texts in the game to its objects and names. It checks what it finds, and takes nothing if two places fit.
+- An Unreal dump lists each `.pak` file in `paks.txt`: its mount point, version and whether its file list is locked.
 - 64-bit Unity IL2CPP games that hide or rename the `il2cpp_` functions can work in the Explorer. Seer finds the functions through `UnityPlayer.dll` or the game's own data, checks them, and stays off if it cannot trust them.
 - Home warns you when a well-known anti-cheat is next to the game. Seer does not block anything and never touches the anti-cheat.
 - **Find by shape** finds a class by what is inside it: what it is built on, the kinds of values it has, and what its functions take and give back. It helps when names are scrambled.
@@ -42,6 +45,7 @@ New:
 
 Fixes:
 
+- Unreal games without a version file show the right engine version on Home, read from the game itself. 64-bit Unreal 3 games are no longer taken for Unreal 5.
 - A menu that fails to draw, at the start or later, now moves to the window over the game. Seer used to say it was showing when nothing was.
 - Exported menus leave out features that use a memory address from one run of the game. On another PC they could change something else in the game's memory. The Share window names them.
 - The menu in Unity games is as tall as its rows and has a solid background.

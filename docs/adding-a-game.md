@@ -24,7 +24,7 @@ games/my-game/
 
 - `native`
 - `unity`, `unity-mono`, `unity-il2cpp`
-- `unreal`, `ue3`, `ue4`, `ue5`. Use `ue3` for Unreal Engine 3, because `unreal` assumes UE4 or 5.
+- `unreal`, `ue3`, `ue4`, `ue5`. Use `ue3` for Unreal Engine 3, because `unreal` starts with the UE4 and 5 layouts.
 - `godot`, `godot3`, `godot4`
 - `dotnet`
 - `detect`, to let Seer work it out from the game's files

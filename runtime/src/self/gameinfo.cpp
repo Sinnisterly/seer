@@ -8,6 +8,7 @@
 #include "loathe/game.hpp"
 #include "loathe/image.hpp"
 #include "loathe/log.hpp"
+#include "loathe/memory.hpp"
 #include "loathe/paths.hpp"
 #include "loathe/scan.hpp"
 #include "loathe/util.hpp"
@@ -47,6 +48,27 @@ bool exe_has_string(const std::string& s)
         return img && !img->find_string(s, false).empty();
     }
     return false;
+}
+
+std::vector<scan::Range> exe_data()
+{
+    for (auto& m : scan::modules()) {
+        if (!util::iequals(m.name, paths::exe_name())) continue;
+        auto img = Image::open(m);
+        return img ? img->data() : std::vector<scan::Range>{};
+    }
+    return {};
+}
+
+// Wide text anywhere in the data, also in the middle of a longer string.
+std::vector<uintptr_t> find_wide(const std::vector<scan::Range>& data, std::wstring_view text)
+{
+    scan::Pattern p;
+    for (wchar_t c : text) {
+        p.bytes.push_back(static_cast<uint8_t>(c));
+        p.bytes.push_back(static_cast<uint8_t>(c >> 8));
+    }
+    return scan::find(p, data, 8);
 }
 
 std::string exe_find_prefixed(const std::string& prefix, size_t max_len = 48)
@@ -109,8 +131,33 @@ std::string version_string(const fs::path& file, const wchar_t* key)
     return "";
 }
 
-// Shipping executables often expose the game version in ProductVersion.
-std::string unreal_build_version()
+// Read from the loaded exe when the game ships no Build.version.
+std::string unreal_release_in(const std::vector<scan::Range>& data)
+{
+    for (wchar_t major : { L'4', L'5' }) {
+        const std::wstring prefix = std::wstring(L"++UE") + major + L"+Release-";
+        for (uintptr_t at : find_wide(data, prefix)) {
+            std::string text;  // "4.25", from "4.25Plus"
+            for (size_t i = 0; i < 6; i++) {
+                wchar_t c = 0;
+                if (!mem::read(at + (prefix.size() + i) * sizeof(wchar_t), &c, sizeof c)) break;
+                if (!(c >= L'0' && c <= L'9') && c != L'.') break;
+                text += static_cast<char>(c);
+            }
+            if (text.size() > 2 && text[0] == major && text[1] == '.' && text.find('.', 2) == std::string::npos) return text;
+        }
+    }
+    return {};
+}
+
+bool unreal3_in(const std::vector<scan::Range>& data)
+{
+    return !find_wide(data, L"UnrealEngine3").empty() && !find_wide(data, L"Hardcoded name '%s'").empty() &&
+           find_wide(data, L"++UE4+").empty() && find_wide(data, L"++UE5+").empty();
+}
+
+namespace {
+std::string version_from_file()
 {
     auto file = exe_dir().parent_path().parent_path().parent_path() / L"Engine/Build/Build.version";
     std::error_code ec;
@@ -126,6 +173,14 @@ std::string unreal_build_version()
     auto major = build->at("MajorVersion").get<int>();
     if (major != 4 && major != 5) return {};
     return std::format("{}.{}.{}", major, build->at("MinorVersion").get<int>(), build->at("PatchVersion").get<int>());
+}
+}
+
+std::string unreal_build_version()
+{
+    if (auto v = version_from_file(); !v.empty()) return v;
+    static const std::string from_exe = unreal_release_in(exe_data());  // one scan of the exe
+    return from_exe;
 }
 
 std::string detect_engine()
@@ -147,6 +202,7 @@ std::string detect_engine()
         auto version = unreal_build_version();
         if (!version.empty()) e = version.front() == '4' ? "ue4" : "ue5";
         else if (pv.find("UE4") != std::string::npos || pv.find("Release-4.") != std::string::npos) e = "ue4";
+        else if ((path.find("\\binaries\\win64\\") != std::string::npos || path.find("\\binaries\\win32\\") != std::string::npos) && unreal3_in(exe_data())) e = "ue3";
         else if (pv.find("UE3") != std::string::npos || (path.find("\\binaries\\win32\\") != std::string::npos && (pv.empty() || file_exists(dir.parent_path().parent_path() / L"Engine/Config/Xenon")))) e = "ue3";
         else e = "ue5";
     } else if (file_exists(dir / (exe_stem() + L".pck")) || exe_has_string("Godot Engine")) {

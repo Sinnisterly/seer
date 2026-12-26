@@ -67,7 +67,8 @@ inline Layout layout_for(const std::string& id)
         l.objects = Objects::Array;
         l.props = Props::UProperty;
         if (P == 4) l.index = 0x04, l.outer = 0x28, l.oname = 0x2C, l.cls = 0x34, l.entry_name = 0x10;
-        else l.index = 0x08, l.outer = 0x40, l.oname = 0x48, l.cls = 0x50, l.entry_name = 0x10;
+        // Packed to 4 bytes. Index and entry text were read in A Hat in Time, the rest is measured.
+        else l.index = 0x38, l.outer = 0x40, l.oname = 0x48, l.cls = 0x50, l.entry_name = 0x14;
         l.field_next = P == 4 ? 0x3C : 0x60;
         l.super = P == 4 ? 0x44 : 0x70;
         l.children = P == 4 ? 0x48 : 0x78;
@@ -290,7 +291,8 @@ inline int64_t find_func_flags(const Layout& l, const std::vector<uintptr_t>& fu
 // ---- reflection -----------------------------------------------------------------
 
 // Fills in every offset below the object and name tables. Returns what could not be
-// found, or an empty string. The layout only changes on success.
+// found, or an empty string. The layout only changes on success, except that 64-bit Unreal 3
+// keeps the object's own fields as soon as they are found, since names need them.
 inline std::string measure(Layout& out, const std::vector<uintptr_t>& objects, const std::function<std::string(int32_t)>& text)
 {
     constexpr int64_t S = P;
@@ -298,10 +300,13 @@ inline std::string measure(Layout& out, const std::vector<uintptr_t>& objects, c
     const std::unordered_set<uintptr_t> live(objects.begin(), objects.end());
     auto word = [&](uintptr_t at) { return text(val_at<int32_t>(at, -1)); };
     if (objects.size() < 64) return "enough objects";
+    // 64-bit Unreal 3 packs to 4 bytes, its fields sit further in, and a class is a state.
+    const bool ue3 = out.names == Names::Array;
+    const int64_t step = ue3 ? 4 : S, reach = ue3 ? 0x70 : 0x40;
 
     // The class of a class is Class, and Class is its own class.
     uintptr_t meta = 0;
-    for (int64_t c = S; c <= 0x40 && !meta; c += S) {
+    for (int64_t c = step; c <= reach && !meta; c += step) {
         std::map<uintptr_t, int> votes;
         for (size_t i = 0; i < 64; i++)
             if (uintptr_t m = ptr_at(ptr_at(objects[i] + c) + c); live.contains(m) && ptr_at(m + c) == m) ++votes[m];
@@ -311,23 +316,24 @@ inline std::string measure(Layout& out, const std::vector<uintptr_t>& objects, c
     if (!meta) return "the class pointer";
     auto apart = [&](int64_t a, int64_t size, int64_t b, int64_t bsize) { return a + size <= b || b + bsize <= a; };
     int64_t found = -1;
-    for (int64_t n = S; n <= 0x40 && found < 0; n += 4)
+    for (int64_t n = step; n <= reach && found < 0; n += 4)
         if (apart(n, 4, l.cls, S) && n != l.index && word(meta + n) == "Class") found = n;
     if (found < 0) return "object names";
     l.oname = found;
     auto name = [&](uintptr_t o) { return o ? word(o + l.oname) : std::string(); };
     auto kind = [&](uintptr_t o) { return name(ptr_at(o + l.cls)); };
     found = -1;
-    for (int64_t c = S; c <= 0x48 && found < 0; c += S) {
+    for (int64_t c = step; c <= std::max<int64_t>(reach, 0x48) && found < 0; c += step) {
         const uintptr_t package = ptr_at(meta + c);
         if (c != l.cls && live.contains(package) && kind(package) == "Package" && !ptr_at(package + c)) found = c;
     }
     if (found < 0) return "the outer pointer";
     l.outer = found;
+    if (ue3) out.cls = l.cls, out.oname = l.oname, out.outer = l.outer;
     auto outer = [&](uintptr_t o) { return ptr_at(o + l.outer); };
 
     // One pass over the objects collects everything the rest needs.
-    uintptr_t s_struct = 0, s_field = 0, s_object = 0, guid = 0, color = 0;
+    uintptr_t s_struct = 0, s_field = 0, s_object = 0, s_state = 0, guid = 0, color = 0;
     std::vector<uintptr_t> records, enums;
     std::unordered_set<uintptr_t> functions;
     std::unordered_map<uintptr_t, std::map<std::string, uintptr_t>> owned;  // UObject properties of Guid and Color
@@ -345,6 +351,7 @@ inline std::string measure(Layout& out, const std::vector<uintptr_t>& objects, c
             if (n == "Struct") s_struct = o;
             else if (n == "Field") s_field = o;
             else if (n == "Object") s_object = o;
+            else if (n == "State") s_state = o;
             records.push_back(o);
         } else if (k == "ScriptStruct") {
             const auto n = name(o);
@@ -360,8 +367,10 @@ inline std::string measure(Layout& out, const std::vector<uintptr_t>& objects, c
     }
     if (!guid || !color || !s_struct || !s_field || !s_object) return "the Guid and Color structs";
     found = -1;
-    for (int64_t c = l.outer + S; c <= 0x90 && found < 0; c += S)
-        if (ptr_at(meta + c) == s_struct && ptr_at(s_struct + c) == s_field && ptr_at(s_field + c) == s_object) found = c;
+    for (int64_t c = l.outer + step; c <= (ue3 ? 0xC0 : 0x90) && found < 0; c += step) {
+        const bool from_meta = ue3 ? s_state && ptr_at(meta + c) == s_state && ptr_at(s_state + c) == s_struct : ptr_at(meta + c) == s_struct;
+        if (from_meta && ptr_at(s_struct + c) == s_field && ptr_at(s_field + c) == s_object) found = c;
+    }
     if (found < 0) return "the super pointer";
     l.super = found;
 
@@ -380,13 +389,13 @@ inline std::string measure(Layout& out, const std::vector<uintptr_t>& objects, c
     };
     std::map<std::string, uintptr_t> g, c4;
     bool linked = false;
-    for (int64_t c = l.super + S; c <= 0xC0 && !linked; c += S) {
+    for (int64_t c = l.super + step; c <= 0xC0 && !linked; c += step) {
         const uintptr_t f = ptr_at(guid + c);
         if (!f) continue;
         const bool object = live.contains(f);
         for (int64_t n = object ? l.oname : S; n <= (object ? l.oname : 0x50) && !linked; n += 4) {
             if (auto w = word(f + n); w != "A" && w != "D") continue;
-            for (int64_t x = S; x <= 0x60 && !linked; x += S) {
+            for (int64_t x = step; x <= (ue3 ? 0x90 : 0x60) && !linked; x += step) {
                 g = list(f, x, n);
                 if (!complete(g, "abcd")) continue;
                 c4 = list(ptr_at(color + c), x, n);
@@ -402,7 +411,7 @@ inline std::string measure(Layout& out, const std::vector<uintptr_t>& objects, c
         g = owned[guid], c4 = owned[color];
         if (!complete(g, "abcd") || !complete(c4, "bgra")) return "the members of Guid";
         l.props = Props::UProperty;
-        for (int64_t c = l.super + S; c <= 0xC0; c += S)
+        for (int64_t c = l.super + step; c <= 0xC0; c += step)
             if (uintptr_t f = ptr_at(guid + c); live.contains(f) && outer(f) == guid) { l.children = c; break; }
     }
     const bool ffield = l.props == Props::FField;
@@ -466,7 +475,8 @@ inline std::string measure(Layout& out, const std::vector<uintptr_t>& objects, c
         l.array_dim = search(l.elem_size - 0x10, l.elem_size + 0x10, [&](int64_t at) { return holds(at, { 1, 1, 1, 1 }, { 1, 1, 1, 1 }); });
         if (l.array_dim < 0) return "array sizes";
     }
-    l.property_flags = search(l.elem_size + 4, l.offset - 8, [&](int64_t at) {  // CPF_Edit and CPF_ZeroConstructor
+    // Unreal 3 uses other bits: measure_ue3 finds its flags.
+    l.property_flags = ue3 ? -1 : search(l.elem_size + 4, l.offset - 8, [&](int64_t at) {  // CPF_Edit and CPF_ZeroConstructor
         for (auto& [_, f] : g)
             if ((val_at<uint64_t>(f + at) & 0x201) != 0x201) return false;
         return true;
@@ -480,12 +490,12 @@ inline std::string measure(Layout& out, const std::vector<uintptr_t>& objects, c
         if (!ffield) return live.contains(q) && outer(q) == owner && kind(q).ends_with("Property");
         return !live.contains(q) && word(ptr_at(q + l.ff_class) + l.ffc_name).ends_with("Property");
     };
-    const int64_t start = (l.offset + 4 + S - 1) & ~(S - 1);
+    const int64_t start = (l.offset + 4 + step - 1) & ~(step - 1);
     auto vote = [&](const char* which, int64_t from, auto&& test) -> int64_t {
         std::map<int64_t, int> votes;
         for (auto& p : samples)
             if (p.kind == which)
-                for (int64_t at = from; at <= 0xC8; at += S)
+                for (int64_t at = from; at <= 0xC8; at += step)
                     if (test(p.at, at)) ++votes[at];
         int64_t best = -1;
         int most = 0;
@@ -497,6 +507,7 @@ inline std::string measure(Layout& out, const std::vector<uintptr_t>& objects, c
         const uintptr_t q = ptr_at(p + at);
         return live.contains(q) && kind(q) == "ScriptStruct" && val_at<int32_t>(q + l.props_size) == val_at<int32_t>(p + l.elem_size);
     });
+    if (payload < 0 && ue3) return "property data";
     if (payload < 0) payload = l.offset + (P == 8 ? 0x2C : 0x20);  // holds for 4.20 to 5.8
     l.obj_class = l.bool_bytes = payload;
     int good = 0, bad = 0;
@@ -509,6 +520,11 @@ inline std::string measure(Layout& out, const std::vector<uintptr_t>& objects, c
     l.array_inner = vote("ArrayProperty", payload, [&](uintptr_t p, int64_t at) { return is_property(ptr_at(p + at), p); });
     l.map_key = vote("MapProperty", payload, [&](uintptr_t p, int64_t at) { return is_property(ptr_at(p + at), p) && is_property(ptr_at(p + at + S), p); });
     l.set_element = vote("SetProperty", payload, [&](uintptr_t p, int64_t at) { return is_property(ptr_at(p + at), p); });
+    if (ue3) {  // the rest is UE4 and 5 only
+        l.bool_bytes = -1;  // measure_ue3 finds the mask
+        out = l;
+        return "";
+    }
 
     // A name is an index, plus a number unless the pool holds it, plus a display index in case-preserving builds.
     for (auto& p : samples)

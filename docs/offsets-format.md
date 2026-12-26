@@ -111,7 +111,7 @@ When two methods share a name and a parameter count, add `"signature": ["Single"
 }
 ```
 
-Leave `layout` and `offsets` out unless detection fails. For Unreal 4 and 5, Seer measures the layout in the running game from types every game has, so it also handles versions and studio changes that no table lists. It finds `UObject.ProcessEvent` the same way. You can set only that one and keep detection on.
+Leave `layout` and `offsets` out unless detection fails. For Unreal 4 and 5, Seer measures the layout in the running game from types every game has, so it also handles versions and studio changes that no table lists. It finds `UObject.ProcessEvent` the same way. You can set only that one and keep detection on. In 64-bit Unreal 3 games Seer also measures the layout, but it does not find `UObject.ProcessEvent` there, so calling functions needs that one set by hand.
 
 The layouts are `ue3`, `ue4.13` (to 4.19), `ue4` (4.20 to 4.22), `ue4.23` (and 4.24), `ue4.25` (to 4.27), `ue5` (5.0 to 5.2), `ue5.3` (to 5.6), `ue5.7` and `ue5.8`.
 

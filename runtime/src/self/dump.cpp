@@ -7,6 +7,7 @@
 //   dump/unreal/...       Unreal objects and SDK headers
 //   dump/classes.txt      generic class list for engines without a dumper (Godot)
 // Every file says how it was made. Nothing here changes the game.
+#include "self/paks.hpp"
 #include "self/self.hpp"
 #include "self/metadata_layout.hpp"
 #include "self/writers.hpp"
@@ -352,6 +353,12 @@ void run(Formats formats)
             });
         }
     }
+    if (code && detect_engine().starts_with("ue")) attempt("Pak files", [&] {
+        // The exe sits in <project>/Binaries/<platform>.
+        const fs::path paks = paths::exe_path().parent_path().parent_path().parent_path() / L"Content/Paks";
+        const std::string text = paks_text(paks);
+        if (!text.empty() && files::write_atomic(dir / L"paks.txt", text)) files.push_back("paks.txt");
+    });
     if (formats.contains("metadata") && detect_engine() == "unity-il2cpp") {
         attempt("IL2CPP metadata", [&] {
             json r = dump_il2cpp_metadata();

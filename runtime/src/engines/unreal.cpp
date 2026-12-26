@@ -10,6 +10,7 @@
 #include "engines/field_scan.hpp"
 #include "self/self.hpp"
 #include "engines/unreal_layout.hpp"
+#include "engines/unreal_anchors.hpp"
 #include "engines/unreal_sdk.hpp"
 #include "engines/factories.hpp"
 #include "loathe/world.hpp"
@@ -123,27 +124,28 @@ public:
         apply_overrides(m_l, offsets);
         const bool detect = sec.value("layout", "").empty() && offsets.empty();
         // Respect supplied layouts and bindings. Only try alternatives for
-        // automatically selected UE4/5 tables, never for explicit offsets.
-        bool automatic = detect && !sec.contains("GObjects") && !sec.contains("GNames") && lay != "ue3";
-        m_fit = detect && lay != "ue3";
-        m_objects = find_global(sec, "GObjects");
-        if (m_fit && m_objects) fit_objects(m_l, m_objects);
-        if (m_l.names == Names::Chunked && (m_l.objects == Objects::Flat) != (m_l.name == "ue4.13"))
-            use_layout(m_l.objects == Objects::Flat ? "ue4.13" : "ue4.20");
-        m_names = find_global(sec, "GNames");
-        if (automatic && m_objects && !m_names) {
-            // UE4.23 changed the name table independently of the object table.
-            auto original = m_l;
-            use_layout(original.names != Names::Pool ? "ue4.23" : original.objects == Objects::Flat ? "ue4.13" : "ue4.20");
-            m_names = find_global(sec, "GNames");
-            if (!m_names) m_l = original;
+        // automatically selected tables, never for explicit offsets.
+        const bool automatic = detect && !sec.contains("GObjects") && !sec.contains("GNames");
+        find_tables(sec, lay, detect);
+        if (automatic && !(m_objects && m_names)) {
+            // The engine kind can be wrong: try Unreal 3 for 4 and 5, and the other way round.
+            const Layout first = m_l;
+            const bool fit = m_fit;
+            const auto objects = m_objects, names = m_names;
+            const auto via = m_via;
+            const std::string other = lay == "ue3" ? "ue5" : "ue3";
+            m_l = layout_for(other);
+            find_tables(sec, other, detect);
+            if (m_objects && m_names) log::info("Unreal", "The tables are not laid out like {}, but like {}", lay, m_l.name);
+            else {
+                m_l = first, m_fit = fit, m_objects = objects, m_names = names, m_via = via;
+                m_name_cache.clear();
+            }
         }
-        if (m_fit && m_names && m_l.names == Names::Pool) fit_pool(m_l, m_names);
-        m_name_cache.clear();
-        m_index_time = {};
         m_children.clear();
         m_ref_cache.clear();
-        if (automatic && ready()) {
+        m_index_time = {};
+        if (automatic && m_l.name != "ue3" && ready()) {
             int named = 0;
             for (int i = 0; i < 16; ++i) {
                 auto o = object_at_from(m_objects, i);
@@ -156,6 +158,8 @@ public:
                 m_name_cache.clear();
             }
         }
+        report_table("GObjects", m_objects);
+        report_table("GNames", m_names);
         if (m_objects && count() < 0) {
             targets::Target t;
             t.name = "GObjects";
@@ -418,7 +422,9 @@ public:
             lock.unlock();
             auto r = guarded([&] {
 #ifdef _WIN64
-                reinterpret_cast<void(*)(uintptr_t, uintptr_t, void*)>(pe)(o, f, params.data());
+                // UE3 also takes a Result pointer.
+                if (ue3) reinterpret_cast<void(*)(uintptr_t, uintptr_t, void*, void*)>(pe)(o, f, params.data(), nullptr);
+                else reinterpret_cast<void(*)(uintptr_t, uintptr_t, void*)>(pe)(o, f, params.data());
 #else
                 // ProcessEvent is thiscall: the object in ECX, the rest on the stack for it to clean.
                 // __fastcall does the same when EDX is a spare. UE3 also takes a Result pointer.
@@ -2676,6 +2682,9 @@ private:
         validated_properties = select_properties(adaptive_properties);
     }
     uintptr_t m_objects = 0, m_names = 0;
+    bool m_detect = false;  // the layout was not set by hand
+    std::map<std::string, std::string> m_via;  // how a scanned table was found
+    std::map<std::string, std::vector<uintptr_t>> m_anchor_slots;  // where the engine texts lead, by table
     json m_dump_offsets = json::object(), m_world;
     // The tables appear a while after the game starts. The runtime looks again after 10 and 30
     // seconds, so only what is still missing on the second look counts as broken.
@@ -2701,7 +2710,39 @@ private:
         return static_cast<uintptr_t>(util::parse_hex(id.substr(5)).value_or(0));
     }
 
-    // GObjects / GNames: anchors first, then a scan of the exe's data.
+    // Finds both tables, starting from the layout in m_l.
+    void find_tables(const json& sec, const std::string& lay, bool detect)
+    {
+        m_detect = detect;
+        m_fit = detect && lay != "ue3";
+        m_via.clear();
+        m_name_cache.clear();
+        const bool automatic = detect && !sec.contains("GObjects") && !sec.contains("GNames") && lay != "ue3";
+        m_objects = find_global(sec, "GObjects");
+        if (m_fit && m_objects) fit_objects(m_l, m_objects);
+        if (m_l.names == Names::Chunked && (m_l.objects == Objects::Flat) != (m_l.name == "ue4.13"))
+            use_layout(m_l.objects == Objects::Flat ? "ue4.13" : "ue4.20");
+        m_names = find_global(sec, "GNames");
+        if (automatic && m_objects && !m_names) {
+            // UE4.23 changed the name table independently of the object table.
+            auto original = m_l;
+            use_layout(original.names != Names::Pool ? "ue4.23" : original.objects == Objects::Flat ? "ue4.13" : "ue4.20");
+            m_names = find_global(sec, "GNames");
+            if (!m_names) m_l = original;
+        }
+        if (m_fit && m_names && m_l.names == Names::Pool) fit_pool(m_l, m_names);
+    }
+
+    // For checking the other ways in a game where the scan works: SEER_UNREAL_SKIP="scan,names".
+    static bool skipped(const char* way)
+    {
+        char text[32]{};
+        GetEnvironmentVariableA("SEER_UNREAL_SKIP", text, sizeof text - 1);
+        const auto skips = util::split(text, ',');
+        return std::find(skips.begin(), skips.end(), way) != skips.end();
+    }
+
+    // GObjects / GNames: mod_offsets.json first, then a scan of the exe's data, then engine texts.
     uintptr_t find_global(const json& sec, const std::string& what)
     {
         if (sec.contains(what) && sec[what].is_object()) {
@@ -2711,7 +2752,32 @@ private:
                 return sec[what].value("deref", false) ? ptr_at(t.address) : t.address;
             }
         }
-        uintptr_t found = what == "GNames" ? scan_names() : scan_objects();
+        const bool names = what == "GNames", no_scan = skipped("scan");
+        const Layout before = m_l;
+        uintptr_t found = scan_data([&](uintptr_t a) { return names ? names_at(a) : objects_at(a); });
+        m_via[what] = "data scan";
+        if (no_scan || (!found && !still_starting())) {
+            const uintptr_t scanned = found;
+            m_l = before;
+            found = anchored(what);
+            m_via[what] = "engine text";
+            if (no_scan)
+                log::info("Unreal", "{}: the engine text gave {}, the skipped data scan {} ({})", what, util::hex(found), util::hex(scanned),
+                          found == scanned ? "the same" : "not the same");
+            if (!found) m_l = before;
+        }
+        if (names && found && skipped("names")) {
+            log::info("Unreal", "GNames at {} is left out on request", util::hex(found));
+            found = 0;
+        }
+        return found;
+    }
+
+    void report_table(const std::string& what, uintptr_t found)
+    {
+        const auto via = m_via.find(what);
+        if (found) log::info("Unreal", "{} at {}, found by {}", what, util::hex(found), via == m_via.end() ? "mod_offsets.json" : via->second);
+        if (via == m_via.end()) return;  // resolve_def has reported it
         targets::Target t;
         t.name = what;
         t.section = "unreal";
@@ -2721,19 +2787,46 @@ private:
             t.address = found;
             t.rva = exe && found > exe->base && found - exe->base < exe->size ? static_cast<uint32_t>(found - exe->base) : 0;
             t.module = exe ? exe->name : "";
-            t.via = "data scan";
+            t.via = via->second;
         } else if (still_starting()) {
             log::info("Unreal", "{} is not there yet. Seer looks again shortly.", what);
-            return 0;
+            return;
         } else {
             t.status = targets::Status::Broken;
-            t.reason = "not found by anchors or by the data scan";
+            t.reason = "not found by anchors, by the data scan or by engine texts";
         }
         targets::report(t);
-        return found;
     }
 
-    template <class F> uintptr_t scan_data(F&& looks_right)
+    // Every place the engine's own texts lead to gets the data scan's check. Exactly one table must pass.
+    uintptr_t anchored(const std::string& what)
+    {
+        const bool names = what == "GNames";
+        const auto texts = names ? std::vector<std::string>{ "Hardcoded name '", "ERROR_NAME_SIZE_EXCEEDED" }
+                                 : std::vector<std::string>{ "MaxObjectsNotConsideredByGC" };
+        const Layout before = m_l;
+        std::map<uintptr_t, std::pair<uintptr_t, Layout>> found;  // by what the table holds, so one table counts once
+        auto& slots = m_anchor_slots[what];  // reading a large game's code takes seconds, and it does not change
+        if (slots.empty()) slots = anchor_slots(texts);
+        for (uintptr_t a : slots) {
+            m_l = before;
+            auto g = guarded([&] {
+                const uintptr_t hit = names ? names_at(a) : objects_at(a);
+                if (!hit) return;
+                const uintptr_t holds = !names ? object_at_from(hit, 1) : m_l.names == Names::Array ? ptr_at(hit) : hit;
+                found.try_emplace(holds, hit, m_l);
+            });
+            (void)g;
+        }
+        m_l = before;
+        if (found.size() > 1)
+            log::warn("Unreal", "{}: {} different tables next to engine texts pass the check, so none is taken", what, found.size());
+        if (found.size() != 1) return 0;
+        m_l = found.begin()->second.second;
+        return found.begin()->second.first;
+    }
+
+    template <class F> uintptr_t scan_data(F&& table_at)
     {
         auto exe = scan::module();
         if (!exe) return 0;
@@ -2742,9 +2835,7 @@ private:
         uintptr_t hit = 0;
         for (auto& r : img->data()) {
             for (uintptr_t a = r.begin; a + 0x40 < r.end && !hit; a += P) {
-                auto g = guarded([&] {
-                    if (looks_right(a)) hit = a;
-                });
+                auto g = guarded([&] { hit = table_at(a); });
                 (void)g;
             }
             if (hit) break;
@@ -2758,62 +2849,73 @@ private:
         return mem::read_cstr(text, 8) == "None";
     }
 
-    uintptr_t scan_names()
+    // The name table if `a` holds it, or 0.
+    uintptr_t names_at(uintptr_t a)
     {
         switch (m_l.names) {
-        case Names::Pool:
+        case Names::Pool: {
             // Blocks[0] starts with the "None" entry: its header, then the text.
-            return scan_data([&](uintptr_t a) {
-                uintptr_t b0 = ptr_at(a + m_l.pool_blocks);
-                if (!b0 || !(m_fit ? fit_pool(m_l, a) : is_none(b0 + m_l.pool_text))) return false;
-                // The current block, then the byte cursor in it. Small games fit in block 0.
-                return val_at<uint32_t>(a + 8) > 0 || (val_at<uint32_t>(a + 12) > 0x1000 && !ptr_at(a + m_l.pool_blocks + P));
-            });
+            uintptr_t b0 = ptr_at(a + m_l.pool_blocks);
+            if (!b0 || !(m_fit ? fit_pool(m_l, a) : is_none(b0 + m_l.pool_text))) return 0;
+            // The current block, then the byte cursor in it. Small games fit in block 0.
+            return val_at<uint32_t>(a + 8) > 0 || (val_at<uint32_t>(a + 12) > 0x1000 && !ptr_at(a + m_l.pool_blocks + P)) ? a : 0;
+        }
         case Names::Chunked: {
             // GNames is a pointer to TNameEntryArray, whose first chunk's first entry is "None".
-            auto slot = scan_data([&](uintptr_t a) {
-                uintptr_t arr = ptr_at(a);
-                uintptr_t chunk = ptr_at(arr);
-                uintptr_t e0 = ptr_at(chunk);
-                if (!e0) return false;
-                if (is_none(e0 + m_l.entry_name)) return true;
-                if (m_fit)
-                    for (int64_t at : { 0x08, 0x0C, 0x14, 0x18 })
-                        if (is_none(e0 + at)) { m_l.entry_name = at; return true; }
-                return false;
-            });
             // name_text indexes the chunk array, not the slot holding its address.
-            return slot ? ptr_at(slot) : 0;
+            uintptr_t arr = ptr_at(a);
+            uintptr_t chunk = ptr_at(arr);
+            uintptr_t e0 = ptr_at(chunk);
+            if (!e0) return 0;
+            if (is_none(e0 + m_l.entry_name)) return arr;
+            if (m_fit)
+                for (int64_t at : { 0x08, 0x0C, 0x14, 0x18 })
+                    if (is_none(e0 + at)) { m_l.entry_name = at; return arr; }
+            return 0;
         }
-        case Names::Array:
-            return scan_data([&](uintptr_t a) {
-                uintptr_t data = ptr_at(a);
-                int32_t num = val_at<int32_t>(a + P), max = val_at<int32_t>(a + P + 4);
-                if (!data || num < 100 || num > max || max > 10'000'000) return false;
-                uintptr_t e0 = ptr_at(data), e1 = ptr_at(data + P);
-                return e0 && e1 && (is_none(e0 + m_l.entry_name) || is_none(e0 + m_l.entry_name, true));
-            });
+        case Names::Array: {
+            uintptr_t data = ptr_at(a);
+            int32_t num = val_at<int32_t>(a + P), max = val_at<int32_t>(a + P + 4);
+            if (!data || num < 100 || num > max || max > 10'000'000) return 0;
+            uintptr_t e0 = ptr_at(data), e1 = ptr_at(data + P);
+            if (!e0 || !e1) return 0;
+            if (P == 4 || !m_detect) return is_none(e0 + m_l.entry_name) || is_none(e0 + m_l.entry_name, true) ? a : 0;
+            // 64-bit builds put the text in different places: entry 1 is always "ByteProperty".
+            for (int64_t at : { m_l.entry_name, int64_t(0x14), int64_t(0x10), int64_t(0x0C), int64_t(0x18), int64_t(0x1C) })
+                if ((is_none(e0 + at) && mem::read_cstr(e1 + at, 16) == "ByteProperty") ||
+                    (is_none(e0 + at, true) && mem::read_wstr(e1 + at, 16) == "ByteProperty")) {
+                    m_l.entry_name = at;
+                    return a;
+                }
+            return 0;
+        }
         }
         return 0;
     }
 
-    uintptr_t scan_objects()
+    // The object table if `a` holds it, or 0.
+    uintptr_t objects_at(uintptr_t a)
     {
-        if (m_fit)
-            return scan_data([&](uintptr_t a) { return fit_objects(m_l, a); });
+        if (m_fit) return fit_objects(m_l, a) ? a : 0;
+        const int32_t n = count_from(a);
+        if (n <= 100 || n >= 10'000'000) return 0;
         // The first two indices alone also matched unrelated arrays at UE3 startup.
         // Require independent samples before exposing this table to Explorer.
-        auto ok = [&](uintptr_t base) {
+        auto ok = [&](int64_t index) {
             for (int i : {0, 1, 3, 7, 15}) {
-                uintptr_t o = object_at_from(base, i);
-                if (!o || val_at<int32_t>(o + m_l.index, -1) != i) return false;
+                uintptr_t o = object_at_from(a, i);
+                if (!o || val_at<int32_t>(o + index, -1) != i) return false;
             }
             return true;
         };
-        return scan_data([&](uintptr_t a) {
-            int32_t n = count_from(a);
-            return n > 100 && n < 10'000'000 && ok(a);
-        });
+        if (ok(m_l.index)) return a;
+        if (P == 8 && m_detect && m_l.objects == Objects::Array)
+            for (int64_t index = 4; index <= 0x60; index += 4)
+                if (ok(index)) {
+                    m_l.index = index;
+                    return a;
+                }
+        return 0;
     }
 
     // ---- objects ------------------------------------------------------------
@@ -3048,8 +3150,11 @@ private:
         for (auto o : all_objects()) {
             const auto kind = name_of(class_of(o));
             if (!kind.ends_with("Property")) continue;
+            // A game class can be called SomethingProperty, and default objects hold no layout: only declared ones count.
+            const auto owner = name_of(class_of(outer_of(o)));
+            if (owner != "Function" && owner != "Class" && owner != "ScriptStruct") continue;
             if (kind == "BoolProperty") bools.push_back(o);
-            if (name_of(class_of(outer_of(o))) != "Function") members.push_back(o);
+            if (owner != "Function") members.push_back(o);
             else if (name_of(o) == "ReturnValue") returns.push_back(o);
             else inputs.push_back(o);
         }
@@ -3088,7 +3193,8 @@ private:
 
     bool validate_properties(bool adaptive)
     {
-        if (adaptive && m_fit) {
+        const bool ue3_64 = adaptive && P == 8 && m_l.name == "ue3";  // nothing there is known without measuring
+        if ((adaptive && m_fit) || ue3_64) {
             const auto objects = all_objects();
             const auto missing = measure(m_l, objects, [&](int32_t i) { return name_text(i); });
             if (missing.empty()) {
@@ -3098,9 +3204,29 @@ private:
                           m_l.process_event < 0 ? "not found" : std::to_string(m_l.process_event));
                 return true;
             }
+            if (ue3_64) {
+                m_name_cache.clear();
+                log::info("Unreal", "Could not measure the layout yet: {} not found. Properties stay off", missing);
+                // Without these three even the names of classes would be guesses.
+                if (missing == "the class pointer" || missing == "object names" || missing == "the outer pointer") m_names = 0;
+                return false;
+            }
             log::info("Unreal", "Could not measure the layout yet: {} not found. Trying the known ones", missing);
         }
         auto canvas = find_class("Canvas");
+        if (!canvas && adaptive && P == 4 && m_l.name == "ue3") {
+            // Some 32-bit games, such as Dishonored, keep an object's name and class elsewhere, so no class is found by name.
+            const Layout known = m_l;
+            const auto missing = measure(m_l, all_objects(), [&](int32_t i) { return name_text(i); });
+            m_name_cache.clear();
+            m_index_time = {};
+            if (missing.empty()) {
+                log::info("Unreal", "Measured the UE3 layout: names at 0x{:X}, properties at 0x{:X}", m_l.oname, m_l.offset);
+                return true;
+            }
+            m_l = known;
+            log::info("Unreal", "Could not measure the layout yet: {} not found", missing);
+        }
         if (!canvas) { log::info("Unreal", "Waiting for Canvas before validating reflection"); return false; }
         const Layout original = m_l;
         auto matches = [&]() {

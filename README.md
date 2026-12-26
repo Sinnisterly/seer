@@ -16,7 +16,7 @@ A modding SDK that builds into one proxy DLL (`version.dll` by default). The uni
 - **Hooks.** MinHook (default) or SafetyHook.
 - **Unity Mono support.** A C# bridge plus Harmony, embedded in the DLL.
 - **Unity IL2CPP support.** Scene objects, components, properties, structs, enums and calls with arguments, read through the game's own `il2cpp_` functions. Calls run on the game's main thread.
-- **Unreal Engine 3, 4 and 5.** For UE4 and 5, Seer measures the memory layout in the running game, so there are no per-version offsets to set. UE3 uses a fixed layout. Seer reads and edits properties, structs and array elements, and calls functions with values.
+- **Unreal Engine 3, 4 and 5.** For UE4 and 5, Seer measures the memory layout in the running game, so there are no per-version offsets to set. For UE3 it measures the layout in 64-bit games, and in 32-bit games that do not fit the usual one. When the usual scan finds nothing, Seer follows known engine texts in the game to the same data. Seer reads and edits properties, structs and array elements, and calls functions with values.
 - **.NET and Godot C# support.** The same C# bridge, loaded into the game's .NET runtime.
 - **GDScript support.** In Godot 4.1 and later, Seer reads and edits script variables, runs methods and makes features through Godot's own extension interface, with no offsets to find. Older Godot versions need a SceneTree address by hand.
 - **32-bit games.** A `win32-universal` build for old 32-bit games.
@@ -142,8 +142,8 @@ This table lists only the tests recorded in this repository.
 | --- | --- | --- |
 | Unity (Mono) | Valheim 1.0.32 | Valheim, Citizen Sleeper 2 |
 | Unity (IL2CPP) | a fake `GameAssembly.dll` test program | Vampire Survivors 1.17, Tale of Immortal |
-| Unreal 4 and 5 | a fake game with the layouts of UE4.18 to 5.8 | Dragon Quest XI (UE4), Pseudoregalia, Hellblade |
-| Unreal 3 | no recorded test | Not tested in a real game |
+| Unreal 4 and 5 | a fake game with the layouts of UE4.18 to 5.8 | Dragon Quest XI and Hellblade (UE4), Pseudoregalia and RoboCop: Rogue City (UE5) |
+| Unreal 3 | a fake game with the 32-bit and 64-bit layouts | A Hat in Time (64-bit), Dishonored (32-bit) |
 | Godot GDScript 4.1+ | a small test project in Godot 4.1.4, 4.3, 4.8 and 32-bit 4.8 | Not tested in a real game |
 | Godot 4.0 and 3.x | no recorded test | Not tested in a real game |
 | Godot C# | no recorded test in Godot | Slay the Spire 2 |
