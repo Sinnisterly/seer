@@ -75,6 +75,7 @@ json types_status(Engine& e);
 json types_build(Engine& e, const json& args);  // {refresh?}
 void types_stop();
 json explorer_search(Engine& e, const json& args);
+json explorer_shape(Engine& e, const json& args);  // classes by what is inside them
 // args as explorer.usedby, with id filled in when the game has the type.
 json explorer_used_by(Engine& e, const json& args);
 

@@ -14,10 +14,12 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
 
 namespace loathe::self {
 
@@ -246,6 +248,7 @@ struct Hit
     size_t length = 0;
     std::string title, head, member, sig;
     char what = 0;  // 0 for a type, else the member's letter
+    size_t fields = 0, methods = 0;  // a shape row's counts
     auto order() const { return std::tie(rank, system, length, title); }
 };
 
@@ -442,6 +445,290 @@ json readable(const json& j)
 {
     return json::parse(j.dump(-1, ' ', false, json::error_handler_t::replace));
 }
+
+// ---------- find by shape ----------
+
+bool same_text(std::string_view text, std::string_view lower) { return text.size() == lower.size() && match(text, lower) == 0; }
+
+std::string_view leaf_of(std::string_view type) { return type.substr(type.find_last_of(".+") + 1); }
+
+// A type as the user typed it. "int" also means Int32, and a short name means it in any namespace.
+struct TypeWant
+{
+    std::vector<std::string> names;  // lower case
+    bool whole = false;              // generic arguments count
+    bool full = false;               // the namespace counts
+
+    explicit TypeWant(std::string query)
+    {
+        query = util::lower(util::trim(query));
+        if (query.starts_with("system.")) query = query.substr(7);
+        whole = query.find('<') != std::string::npos;
+        full = !whole && query.find_first_of(".+") != std::string::npos;
+        names = { query };
+        if (const std::string other = other_name(query); other != query) names.push_back(other);
+        static const std::pair<const char*, const char*> more[] = {
+            { "string", "fstring" }, { "vector3", "fvector" }, { "vector", "fvector" }, { "vector2", "fvector2d" }, { "byte", "uint8" }, { "sbyte", "int8" } };
+        for (auto& [a, b] : more) {
+            if (query == a) names.push_back(b);
+            if (query == b) names.push_back(a);
+        }
+    }
+
+    bool is(std::string_view type) const
+    {
+        if (!whole) type = type.substr(0, type.find('<'));
+        while (!type.empty() && (type.back() == '&' || type.back() == '*')) type.remove_suffix(1);
+        if (!whole && !full) type = leaf_of(type);
+        for (auto& name : names)
+            if (same_text(type, name)) return true;
+        return false;
+    }
+};
+
+struct Range
+{
+    size_t min = 0, max = SIZE_MAX;
+    bool has(size_t n) const { return n >= min && n <= max; }
+};
+
+struct Shape
+{
+    std::string name, module;  // lower case
+    std::optional<TypeWant> base, returns;
+    std::vector<std::pair<TypeWant, Range>> fields;
+    std::vector<TypeWant> ordered;
+    Range field_count, method_count;
+    std::optional<std::vector<std::optional<TypeWant>>> params;  // an empty one is "*"
+    bool game_only = true, counted = false;
+    size_t limit = 200;
+
+    bool conditions() const
+    {
+        return !name.empty() || !module.empty() || base || returns || params || !fields.empty() || !ordered.empty() || counted;
+    }
+};
+
+size_t whole_number(const json& v, const char* what)
+{
+    if (!v.is_number_integer() || v.get<int64_t>() < 0) throw std::runtime_error(std::format("{} must be a whole number, 0 or more.", what));
+    return static_cast<size_t>(v.get<int64_t>());
+}
+
+const json* given(const json& args, const char* key)
+{
+    const auto it = args.find(key);
+    return it == args.end() || it->is_null() ? nullptr : &*it;
+}
+
+bool flag(const json& args, const char* key, bool fallback)
+{
+    const json* v = given(args, key);
+    if (!v) return fallback;
+    if (!v->is_boolean()) throw std::runtime_error(std::format("{} must be true or false.", key));
+    return v->get<bool>();
+}
+
+const json& short_list(const json& v, const char* what)
+{
+    if (!v.is_array() || v.size() > 32) throw std::runtime_error(std::format("{} must be a list of up to 32.", what));
+    return v;
+}
+
+std::string type_name(const json& v, const char* what)
+{
+    if (!v.is_string() || util::trim(v.get<std::string>()).empty()) throw std::runtime_error(std::format("{} must be the name of a type.", what));
+    return v.get<std::string>();
+}
+
+Range range_of(const json& v, const char* what, size_t min)
+{
+    if (!v.is_object()) throw std::runtime_error(std::format("{} must have a min or a max.", what));
+    Range out{ min };
+    if (const json* n = given(v, "max")) out.max = whole_number(*n, what), out.min = std::min(out.min, out.max);
+    if (const json* n = given(v, "min")) out.min = whole_number(*n, what);
+    return out;
+}
+
+Shape shape_of(const json& args)
+{
+    Shape s;
+    s.name = util::lower(util::trim(text_of(args, "name")));
+    s.module = util::lower(util::trim(text_of(args, "module")));
+    if (const std::string base = util::trim(text_of(args, "base")); !base.empty()) s.base.emplace(base);
+    if (const std::string returns = util::trim(text_of(args, "returns")); !returns.empty()) s.returns.emplace(returns);
+    if (const json* list = given(args, "fields"))
+        for (auto& f : short_list(*list, "fields")) {
+            if (!f.is_object() || !f.contains("type")) throw std::runtime_error("Each of fields needs a type.");
+            s.fields.emplace_back(TypeWant(type_name(f["type"], "A field's type")), range_of(f, "fields", 1));
+        }
+    if (const json* list = given(args, "ordered"))
+        for (auto& t : short_list(*list, "ordered")) s.ordered.emplace_back(type_name(t, "Each of ordered"));
+    if (const json* list = given(args, "params")) {
+        s.params.emplace();
+        for (auto& t : short_list(*list, "params")) {
+            const std::string type = type_name(t, "Each of params");
+            if (type == "*") s.params->emplace_back();
+            else s.params->emplace_back(TypeWant(type));
+        }
+    }
+    for (auto [key, range] : { std::pair{ "field_count", &s.field_count }, std::pair{ "method_count", &s.method_count } })
+        if (const json* v = given(args, key)) {
+            *range = range_of(*v, key, 0);
+            s.counted = s.counted || range->min > 0 || range->max != SIZE_MAX;
+        }
+    s.game_only = flag(args, "game_only", true);
+    if (const json* n = given(args, "limit")) s.limit = std::clamp<size_t>(whole_number(*n, "limit"), 1, 1000);
+    return s;
+}
+
+// The parts of a saved method: "static Dictionary<int, int> (string, bool&)".
+bool method_fits(std::string_view sig, const Shape& want, bool unreal)
+{
+    if (sig.starts_with("static ")) sig.remove_prefix(7);
+    const size_t open = sig.rfind(" (");
+    if (open == std::string_view::npos || !sig.ends_with(')')) return false;
+    const std::string_view ret = sig.substr(0, open), inside = sig.substr(open + 2, sig.size() - open - 3);
+    if (want.returns && !want.returns->is(ret)) return false;
+    if (!want.params) return true;
+    std::vector<std::string_view> params;
+    for (size_t from = 0, i = 0, depth = 0; i <= inside.size() && !inside.empty(); i++) {
+        if (i < inside.size() && (inside[i] == '<' || inside[i] == '[')) depth++;
+        else if (i < inside.size() && (inside[i] == '>' || inside[i] == ']') && depth) depth--;
+        else if (i == inside.size() || (inside[i] == ',' && !depth)) {
+            std::string_view p = inside.substr(from, i - from);
+            while (p.starts_with(' ')) p.remove_prefix(1);
+            params.push_back(p);
+            from = i + 1;
+        }
+    }
+    // Unreal keeps what a function gives back as its last parameter.
+    if (unreal && ret != "void" && !params.empty() && params.back() == ret) params.pop_back();
+    if (params.size() != want.params->size()) return false;
+    for (size_t i = 0; i < params.size(); i++)
+        if (const auto& w = (*want.params)[i]; w && !w->is(params[i])) return false;
+    return true;
+}
+
+// What each class is built on, by full name, to follow a chain of bases.
+struct Parent
+{
+    std::string base, leaf;  // leaf: Actor for /Script/Engine.Actor, which the list calls AActor
+};
+using Parents = std::unordered_map<std::string, Parent>;
+
+std::string parent_key(std::string_view name) { return dotted(std::string(name.substr(0, name.find('<')))); }
+
+Parents parents_of(const fs::path& file)
+{
+    Parents out;
+    each_line(file, [&](std::string_view line) {
+        if (!line.starts_with('@')) return;
+        const std::string_view path = cell(line, 4);
+        out.emplace(parent_key(cell(line, 1)),
+                    Parent{ std::string(cell(line, 6)), path.empty() ? std::string() : std::string(path.substr(path.find_last_of("./") + 1)) });
+    });
+    return out;
+}
+
+bool built_on(std::string_view base, const TypeWant& want, const Parents& parents)
+{
+    for (int depth = 0; !base.empty() && depth < 64; depth++) {  // a damaged list could go in a circle
+        if (want.is(base)) return true;
+        const auto found = parents.find(parent_key(base));
+        if (found == parents.end()) return false;
+        if (!found->second.leaf.empty() && want.is(found->second.leaf)) return true;
+        base = found->second.base;
+    }
+    return false;
+}
+
+json shape_search(const fs::path& file, const Shape& want, bool unreal)
+{
+    std::lock_guard lock(lists_mutex());
+    const Parents parents = want.base ? parents_of(file) : Parents();
+    Best found{ want.limit };
+
+    std::string head, sample;
+    std::vector<std::string> types;  // instance fields in order, only when asked for
+    std::vector<size_t> counts;
+    size_t fields = 0, methods = 0, shown = 0;
+    bool wanted = false, method_found = false;
+
+    auto finish = [&] {
+        if (!wanted) return;
+        wanted = false;
+        if (!want.field_count.has(fields) || !want.method_count.has(methods)) return;
+        if ((want.returns || want.params) && !method_found) return;
+        for (size_t i = 0; i < counts.size(); i++)
+            if (!want.fields[i].second.has(counts[i])) return;
+        if (!want.ordered.empty() &&
+            std::search(types.begin(), types.end(), want.ordered.begin(), want.ordered.end(),
+                        [](const std::string& type, const TypeWant& w) { return w.is(type); }) == types.end())
+            return;
+        const std::string_view title = cell(head, 2);
+        const bool system = system_module(module_of(head));
+        const int rank = want.name.empty() ? 0 : better(match(title, want.name), match(cell(head, 1), want.name));
+        found.total++;
+        if (!found.wants(rank, system, title.size())) return;
+        found.add({ rank, system, title.size(), std::string(title), head, sample, "", 0, fields, methods });
+    };
+
+    each_line(file, [&](std::string_view line) {
+        if (line.starts_with('@')) {
+            finish();
+            const std::string_view module = module_of(line);
+            if (want.game_only && system_module(module)) return;
+            if (!want.module.empty() && match(module, want.module) < 0) return;
+            if (!want.name.empty() && match(cell(line, 2), want.name) < 0 && match(cell(line, 1), want.name) < 0) return;
+            if (want.base && !built_on(cell(line, 6), *want.base, parents)) return;
+            wanted = true;
+            head = line;
+            sample.clear();
+            types.clear();
+            counts.assign(want.fields.size(), 0);
+            fields = methods = shown = 0;
+            method_found = false;
+            return;
+        }
+        if (line.starts_with("END ")) return finish();
+        if (!wanted || line.size() < 2 || line[1] != '\t') return;
+        if (line[0] == 'm') {
+            methods++;
+            if ((want.returns || want.params) && !method_found) method_found = method_fits(cell(line, 2), want, unreal);
+        } else if (line[0] == 'f') {
+            const std::string_view sig = cell(line, 2);
+            if (sig.starts_with("static ") || sig.starts_with("const ")) return;
+            const std::string_view type = value_type('f', sig);
+            fields++;
+            bool asked = want.fields.empty() && want.ordered.empty();
+            for (size_t i = 0; i < counts.size(); i++)
+                if (want.fields[i].first.is(type)) counts[i]++, asked = true;
+            for (auto& w : want.ordered) asked = asked || w.is(type);
+            if (asked && ++shown <= 3) sample += std::format("{}{} {}", sample.empty() ? "" : "\n", type, cell(line, 1));
+            if (!want.ordered.empty()) types.emplace_back(type);
+        }
+    });
+
+    found.trim();
+    json results = json::array();
+    for (auto& hit : found.hits) {
+        json row = result_row(Hit{ .title = hit.title, .head = hit.head });
+        row.erase("group");
+        row["base"] = cell(hit.head, 6);
+        row["fields"] = hit.fields;
+        row["methods"] = hit.methods;
+        row["sample"] = json::array();
+        for (std::string_view rest = hit.member; !rest.empty();) {
+            const size_t end = rest.find('\n');
+            row["sample"].push_back(rest.substr(0, end));
+            rest.remove_prefix(end == std::string_view::npos ? rest.size() : end + 1);
+        }
+        results.push_back(std::move(row));
+    }
+    const bool partial = found.total > results.size();
+    return { { "results", std::move(results) }, { "total", found.total }, { "partial", partial }, { "live_note", "" }, { "note", "" } };
+}
 }
 
 json types_status(Engine& e)
@@ -552,6 +839,18 @@ json explorer_search(Engine& e, const json& args)
             out["note"] = std::format("Objects in the game could not be searched: {}", x.what());
         }
     }
+    return readable(out);
+}
+
+json explorer_shape(Engine& e, const json& args)
+{
+    const Shape want = shape_of(args);
+    if (!want.conditions()) throw std::runtime_error("Say at least one thing about the class to look for.");
+    fs::path file;
+    ListInfo info;
+    json out = { { "results", json::array() }, { "total", 0 }, { "partial", false }, { "live_note", "" }, { "note", "" } };
+    if (!detail::player() && ready_list(e, file, info)) out = shape_search(file, want, e.id() == "unreal");
+    out["list"] = types_status(e);
     return readable(out);
 }
 

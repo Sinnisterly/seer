@@ -378,6 +378,7 @@ std::map<std::string, Handler>& table()
             return e->class_info(live_args(*e, a));
         };
         h["explorer.search"] = [](const json& a) { return self::explorer_search(*engine_arg(a), a); };
+        h["explorer.shape"] = [](const json& a) { return self::explorer_shape(*engine_arg(a), a); };
 
         // ---- the search list and saved versions ----
         h["types.status"] = [](const json& a) { return self::types_status(*engine_arg(a)); };

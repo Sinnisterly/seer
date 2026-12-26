@@ -10,13 +10,13 @@ export interface Step6Options { list?: string; usedby?: string; versions?: strin
 interface Cls { full: string; name: string; id?: string; fields: { name: string; type: string }[]; methods: { name: string }[] }
 
 // In the game's files but not loaded right now: only the whole-game list knows these.
-const unloaded: Cls[] = [
+export const unloaded: Cls[] = [
   { full: "Game.Shop.Merchant", name: "Merchant", fields: [{ name: "gold", type: "Int32" }, { name: "prices", type: "Int32[]" }], methods: [{ name: "BuyItem" }] },
   { full: "Game.UI.InventoryScreen", name: "InventoryScreen", fields: Array.from({ length: 320 }, (_, i) => ({ name: `slotIcon${i}`, type: "Sprite" })), methods: [{ name: "RefreshSlots" }] },
 ];
 
 export const fullName = (ref: TypeRef) => ref.full ?? [ref.ns, ref.name].filter(Boolean).join(".");
-const typeRef = (c: Cls): TypeRef => {
+export const typeRef = (c: Cls): TypeRef => {
   const dot = c.full.lastIndexOf(".");
   return { module: "Assembly-CSharp", ...(dot > 0 ? { ns: c.full.slice(0, dot) } : {}), name: c.name, full: c.full };
 };
@@ -55,7 +55,7 @@ export class Step6 {
     return c.id;
   }
 
-  private status(poll: boolean): TypesStatus {
+  status(poll: boolean): TypesStatus {
     if (this.opt.list === "failed") return { state: "failed", count: 0, note: "The game's files could not be read." };
     if (this.opt.list === "building") return { state: this.building ? "building" : "none", count: 41250 };
     if (poll && this.building && ++this.built >= 3) this.building = false;
@@ -63,7 +63,7 @@ export class Step6 {
     return this.built >= 3 ? { state: "ready", count: 45127 } : { state: "none", count: 0 };
   }
 
-  private classes(engine: string): Cls[] {
+  classes(engine: string): Cls[] {
     const e = this.engines[engine];
     if (!e) return [];
     return e.classes("").map((c) => {

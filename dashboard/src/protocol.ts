@@ -170,6 +170,10 @@ export interface TypeRef { module?: string; ns?: string; name?: string; full?: s
 export interface SearchResult { group: "object" | "class" | "member"; id?: string; type?: TypeRef; title: string; subtitle: string; kind: string; member?: string }
 export interface SearchReply { results: SearchResult[]; query?: string; more?: { class: number; member: number }; partial?: boolean; note?: string; list?: TypesStatus }
 
+// explorer.shape: classes found by what is inside them.
+export interface ShapeRow { type: TypeRef; title: string; subtitle: string; kind: string; base: string; fields: number; methods: number; sample: string[]; live?: number }
+export interface ShapeReply { results: ShapeRow[]; total?: number; partial?: boolean; live_note?: string; note?: string; list?: TypesStatus }
+
 // The whole-game list that search and "Used by" read.
 export interface TypesStatus { state: "none" | "building" | "ready" | "failed"; count: number; label?: string; note?: string }
 

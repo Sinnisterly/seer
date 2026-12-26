@@ -15,6 +15,8 @@ import { FeatureDialog, PinDialog } from "./dialogs";
 import { UsedByDialog } from "./UsedByDialog";
 import { CodeDialog, type CodeTarget } from "./CodeDialog";
 import { WatchDialog } from "./Trace";
+import { ShapePanel } from "./ShapePanel";
+import { emptyShape } from "../lib/shape";
 import { Inspector } from "./explorer/Inspector";
 import { NativeTools, type Tool } from "./explorer/Native";
 import { Tree } from "./explorer/Tree";
@@ -117,6 +119,9 @@ function SearchDialog({ engine, open, onClose, onOpen, onCode, onWatch }: { engi
   const [all, setAll] = useState<Record<string, boolean>>({});
   const [list, setList] = useState<TypesStatus | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const [byShape, setByShape] = useState(false);
+  const [shape, setShape] = useState(emptyShape);
+  useEffect(() => setShape(emptyShape), [engine]);
   useEffect(() => {
     setList(null);
     if (!open) { setRefresh(0); return; }
@@ -146,7 +151,14 @@ function SearchDialog({ engine, open, onClose, onOpen, onCode, onWatch }: { engi
   const more = (reply?.more?.class ?? 0) + (reply?.more?.member ?? 0);
   const pick = (r: SearchResult) => { onOpen(r); onClose(); };
   return (
-    <Dialog open={open} onClose={onClose} wide title={<span className="row"><Icon name="search" size={18} /> Search the game</span>}>
+    <Dialog open={open} onClose={onClose} wide title={<span className="row"><Icon name="search" size={18} /> {byShape ? "Find by shape" : "Search the game"}</span>}>
+      {byShape ? (
+        <div className="col" style={{ gap: 8 }}>
+          <button type="button" className="btn ghost sm" style={{ alignSelf: "flex-start" }} onClick={() => setByShape(false)}>Back to search</button>
+          {list && <ListLine list={list} onRefresh={() => setRefresh((n) => n + 1)} />}
+          <ShapePanel engine={engine} form={shape} setForm={setShape} listReady={listReady} onPick={pick} />
+        </div>
+      ) : (
       <div className="col" style={{ gap: 8 }} onKeyDown={arrows}>
         <label className="search">
           <Icon name="search" size={14} />
@@ -157,6 +169,7 @@ function SearchDialog({ engine, open, onClose, onOpen, onCode, onWatch }: { engi
           {chips.map((c) => <button key={c.value} className={`chip ${kind === c.value ? "on" : ""}`} aria-pressed={kind === c.value} onClick={() => setKind(c.value)}>{kind === c.value && <Icon name="check" size={11} />} {c.label}</button>)}
         </div>
         <p className="faint" style={{ margin: 0 }}>Try a plain word for what you want to change. To find values of one type, write <span className="mono">type:</span> first, like <span className="mono">type: float</span>.</p>
+        {engine !== "native" && <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setByShape(true)}><Icon name="code" size={12} /> Find by shape</button>}
         {list && <ListLine list={list} onRefresh={() => setRefresh((n) => n + 1)} />}
         <div style={{ maxHeight: 360, overflow: "auto" }} aria-live="polite">
           {short ? null : reply === null ? <div className="skeleton" style={{ height: 120 }} /> : err ? <Empty icon="alert" title="Search failed">{err}</Empty> : groups.length === 0 ? (
@@ -194,6 +207,7 @@ function SearchDialog({ engine, open, onClose, onOpen, onCode, onWatch }: { engi
           )}
         </div>
       </div>
+      )}
     </Dialog>
   );
 }

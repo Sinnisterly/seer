@@ -28,6 +28,8 @@ import { CodeLine } from "../src/tabs/CodeDialog";
 import { featureExtras } from "../src/tabs/dialogs";
 import type { CodeReply, ResolvedMenu, RowsReply, WorldFrame, WorldStatus } from "../src/protocol";
 import type { MenuLayout, MenuPack, OpenCheck, OpenResult } from "../src/protocol";
+import { emptyShape, shapeArgs } from "../src/lib/shape";
+import type { ShapeReply } from "../src/protocol";
 
 test("expired and closed requests cannot reach the socket", async () => {
   let expire!: () => void;
@@ -1107,4 +1109,21 @@ test("one Add button lists features, then pieces, then layout rows", () => {
   assert.deepEqual(names, ["Feature", "All features", "Ready-made pieces", "Items", "Teleport", "ESP", "Radar", "Aim assist", "Layout", "Section", "Subtab", "Heading", "Text", "Line", "Reset"]);
   // A piece this game cannot have says why.
   assert.ok(html.includes('aria-disabled="true"') && html.includes("No camera here."));
+});
+
+test("find by shape asks only for what was filled in, and the mock finds classes by what is inside", () => {
+  assert.equal(shapeArgs(emptyShape, "unity"), null);
+  const form = { ...emptyShape, base: "MonoBehaviour", contains: [{ type: "float" as const, other: "", min: "2" }], ordered: "Decimal, Yes or no" };
+  assert.deepEqual(shapeArgs(form, "unity"), { base: "MonoBehaviour", fields: [{ type: "float", min: 2 }], ordered: ["float", "bool"] });
+  assert.deepEqual(shapeArgs({ ...emptyShape, contains: [{ type: "position", other: "", min: "" }], params: "none" }, "unreal"), { fields: [{ type: "Vector", min: 1 }], params: [] });
+  const { call, stop } = pieceMock();
+  try {
+    const titles = (a: Record<string, unknown>) => call<ShapeReply>("explorer.shape", { engine: "unity", ...a }).results.map((r) => r.title);
+    assert.ok(titles({ params: ["float"], returns: "Void" }).includes("PlayerHealth"));
+    assert.ok(!titles({ returns: "bool", params: ["float"] }).includes("PlayerHealth"), "one function has to do both");
+    assert.ok(titles({ fields: [{ type: "int", min: 1 }] }).length > 0);
+    assert.deepEqual(titles({ field_count: { min: 1000 } }), []);
+  } finally {
+    stop();
+  }
 });

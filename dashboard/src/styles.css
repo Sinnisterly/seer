@@ -800,3 +800,8 @@ textarea.piece-typed { height: auto; padding: 6px 10px; resize: vertical; }
 .trace-rows .grow { min-width: 180px; overflow-wrap: anywhere; }
 .trace-rows strong { display: block; font-weight: 600; }
 .trace-rows small { color: var(--muted); }
+
+/* Find by shape */
+.shape-group { display: flex; flex-direction: column; gap: 8px; border: 0; margin: 0; padding: 0; min-width: 0; }
+.shape-group legend { font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 5px; padding: 0; }
+.input.shape-num { width: 80px; }

@@ -105,6 +105,23 @@ static std::vector<types::Type> sample_types()
     return { player("float", 0x10), item, sword, slot, engine, kind };
 }
 
+// Scrambled names: only what is inside tells these apart.
+static std::vector<types::Type> shape_types()
+{
+    auto behaviour = type("UnityEngine", "MonoBehaviour", "UnityEngine.CoreModule");
+    behaviour.fields = { { "float", "m_cache", "private", 0x10 } };
+    auto actor = type("Game", "Qx");
+    actor.base = "UnityEngine.MonoBehaviour";
+    actor.fields = { { "System.Int32", "a", "private", 0x18 }, { "float", "b", "private", 0x1C }, { "System.Boolean", "c", "private", 0x20 },
+                     { "float", "shared", "public", -1, 0, 1, 0, true } };
+    actor.methods = { { "bool", "d", "public", { { "float", "x" } } }, { "void", "e", "public", { { "Dictionary<int, string>", "m" }, { "float&", "y" } } } };
+    auto child = type("Game", "Zz");
+    child.base = "Game.Qx";
+    child.fields = { { "Single", "f", "private", 0x28 } };
+    auto empty = type("Game", "Nothing");
+    return { behaviour, actor, child, empty };
+}
+
 static std::vector<std::string> titles(const json& reply, const char* group = nullptr)
 {
     std::vector<std::string> out;
@@ -124,7 +141,7 @@ static json wait_built(Engine& e)
     return { { "state", "still building" } };
 }
 
-// A list the size of a big game's: 45,000 types and 600,000 members.
+// A list the size of a big game's: 50,000 types and 600,000 members.
 static void time_search(Fake& fake)
 {
     const fs::path file = self::current_list("il2cpp");
@@ -132,7 +149,7 @@ static void time_search(Fake& fake)
     {
         std::ofstream out(file, std::ios::binary);
         out << "SEERTYPES 1\n" << json{ { "build", self::current_build().key }, { "label", "1.0" } }.dump() << '\n';
-        for (int t = 0; t < 45000; t++) {
+        for (int t = 0; t < 50000; t++) {
             const std::string name = std::format("InventoryController{}", t);
             out << std::format("@Assembly-CSharp|Game.Systems.{0}\tGame.Systems.{0}\t{0}\tGame.Systems\t\tclass\tUnityEngine.MonoBehaviour\n", name);
             for (int m = 0; m < 14; m += 2) {
@@ -141,7 +158,7 @@ static void time_search(Fake& fake)
                     out << std::format("m\tRefreshTheDisplayedValue{}\tvoid (System.Int32, Game.Items.Item, System.Boolean)\t\n", m);
             }
         }
-        out << "END 45000\n";
+        out << "END 50000\n";
     }
     auto took = [](auto&& call) {
         const auto from = std::chrono::steady_clock::now();
@@ -149,10 +166,20 @@ static void time_search(Fake& fake)
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
     };
     std::printf("list: %.1f MB, first check %.0f ms\n", fs::file_size(file) / 1e6, took([&] { self::types_status(fake); }));
-    for (const char* query : { "health", "thing4", "in", "type:item", "InventoryController44999" }) {
+    for (const char* query : { "health", "thing4", "in", "type:item", "InventoryController49999" }) {
         double worst = 0;
         for (int i = 0; i < 5; i++) worst = std::max(worst, took([&] { self::explorer_search(fake, { { "query", query } }); }));
         std::printf("search %-26s %.0f ms\n", query, worst);
+    }
+    const std::pair<const char*, const char*> shapes[] = {
+        { "base", R"({"base": "MonoBehaviour"})" }, { "name", R"({"name": "controller4999"})" },
+        { "fields", R"({"fields": [{"type": "List<Game.Items.Item>", "min": 7}], "ordered": ["List<Game.Items.Item>", "List<Game.Items.Item>"]})" },
+        { "function", R"({"returns": "void", "params": ["int", "*", "bool"]})" },
+        { "all", R"({"base": "MonoBehaviour", "fields": [{"type": "float"}], "field_count": {"min": 1}, "returns": "bool"})" } };
+    for (auto& [name, args] : shapes) {
+        double worst = 0;
+        for (int i = 0; i < 5; i++) worst = std::max(worst, took([&] { self::explorer_shape(fake, json::parse(args)); }));
+        std::printf("shape %-27s %.0f ms\n", name, worst);
     }
     std::printf("used by: %.0f ms\n", took([&] { self::explorer_used_by(fake, { { "type", { { "full", "InventoryController1" } } } }); }));
 }
@@ -293,6 +320,49 @@ int main(int argc, char**)
     rejects([&] { return self::explorer_search(fake, { { "query", "ab" }, { "kinds", "type" } }); }, "kinds", "kinds not a list");
     rejects([&] { return self::explorer_search(fake, { { "query", "ab" }, { "kinds", { "all" } } }); }, "kinds", "unknown kind");
     rejects([&] { return self::types_build(fake, { { "refresh", "yes" } }); }, "refresh", "bad refresh");
+
+    // ---- find by shape ----
+    {
+    fake.list = shape_types();
+    self::types_build(fake, { { "refresh", true } });
+    wait_built(fake);
+    auto shape = [&](const char* args) { return self::explorer_shape(fake, json::parse(args)); };
+    auto found = [&](const char* args) {
+        std::string out;
+        for (auto& title : titles(shape(args))) out += title + " ";
+        return out;
+    };
+    json reply = shape(R"({"ordered": ["int", "float", "bool"]})");
+    check(reply["total"] == 1 && reply["results"][0]["title"] == "Qx" && reply["list"]["state"] == "ready", "types next to each other");
+    const json& row = reply["results"][0];
+    check(row["base"] == "UnityEngine.MonoBehaviour" && row["fields"] == 3 && row["methods"] == 2 && row["type"]["full"] == "Game.Qx" &&
+              row["sample"] == json({ "System.Int32 a", "float b", "System.Boolean c" }),
+          "a shape row");
+    check(found(R"({"ordered": ["int", "bool"]})").empty(), "not next to each other");
+    check(shape(R"({"name": "Qx", "fields": [{"type": "float"}]})")["results"][0]["sample"] == json({ "float b" }), "a row shows the fields that were asked for");
+    check(found(R"({"base": "MonoBehaviour"})") == "Qx Zz ", "built on, through the whole chain");
+    check(found(R"({"base": "UnityEngine.MonoBehaviour", "name": "z"})") == "Zz ", "built on a full name, and a name");
+    check(found(R"({"base": "Behaviour"})").empty(), "part of a base name is not a base");
+    check(found(R"({"fields": [{"type": "Single"}]})") == "Qx Zz ", "float is Single, and engine types are left out");
+    check(found(R"({"fields": [{"type": "float"}], "game_only": false})") == "Qx Zz MonoBehaviour ", "engine types come last");
+    check(found(R"({"fields": [{"type": "float", "min": 2}]})").empty(), "a static field does not count");
+    check(found(R"({"fields": [{"type": "int", "max": 0}, {"type": "float"}]})") == "Zz ", "none of one type");
+    check(found(R"({"field_count": {"min": 3, "max": 3}})") == "Qx ", "how many fields");
+    check(found(R"({"method_count": {"max": 0}, "module": "csharp"})") == "Zz Nothing ", "how many functions, in a file");
+    check(found(R"({"returns": "Boolean", "params": ["float"]})") == "Qx ", "one function gives back and takes");
+    check(found(R"({"returns": "void", "params": ["*", "float"]})") == "Qx ", "any type, and a by-reference one");
+    check(found(R"({"returns": "bool", "params": ["*", "float"]})").empty(), "both from the same function");
+    check(shape(R"({"name": "z", "limit": 1})")["total"] == 1 && shape(R"({"module": "Assembly", "limit": 1})")["partial"] == true, "a limit");
+    rejects([&] { return shape("{}"); }, "at least one", "no condition");
+    rejects([&] { return shape(R"({"game_only": false, "field_count": {}})"); }, "at least one", "an empty count is no condition");
+    rejects([&] { return shape(R"({"fields": [{"min": 1}]})"); }, "needs a type", "a field with no type");
+    rejects([&] { return shape(R"({"ordered": "int"})"); }, "list", "not a list");
+    rejects([&] { return shape(R"({"field_count": {"min": -1}})"); }, "whole number", "a negative count");
+    rejects([&] { return shape(R"({"name": 4})"); }, "must be text", "a name that is not text");
+    fake.list = sample_types();
+    self::types_build(fake, { { "refresh", true } });
+    wait_built(fake);
+    }
 
     // ---- used by ----
     fake.used = nullptr;
