@@ -8,6 +8,7 @@ New:
 - Every menu has search, favorites, pins, profiles, notices and keyboard control.
 - Features have **More options**: ask first, repeat, turn off after a time, and do it to every object of a kind.
 - Menus can carry Lua scripts, with a limited set of functions. Scripts from a shared menu start turned off.
+- **Code** shows what a function does: C# and IL, IL2CPP and native assembly, Blueprint and UnrealScript listings, or GDScript. The C# view uses a helper program that Seer writes next to its own files.
 - Seer remembers each game. Start here says whether Seer has seen the game before, when, and what changed since last time: the version, the Steam build, the engine, the folder or the game's code files. **Forget this game** deletes the record. Exported menus keep no record.
 - Discover lists only what you can change or run right now, and each row names the object it acts on. Everything else is under **Not usable right now**, with the reason. Constants are left out.
 - Discover can run functions that take up to six numbers, true or false values, text or named choices. It asks for each value and shows what the function returned. Save one as a feature and it sends the same values every time.

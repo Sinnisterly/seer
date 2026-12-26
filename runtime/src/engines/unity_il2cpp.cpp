@@ -28,6 +28,7 @@
 #include <bit>
 #include <windows.h>
 #include "core/internal.hpp"
+#include "self/code.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -2322,6 +2323,60 @@ public:
         if (shared) note += " Some methods share the same compiled code, so a row may stand for another method with the same code.";
         if (targets.empty()) note += " There is no compiled code of its own to look for here, which is usual for generic methods.";
         return { { "ready", true }, { "rows", out.rows }, { "more", out.more }, { "code", true }, { "note", note } };
+    }
+
+    // Compiled code keeps no C#, so this is the signature and assembly with the calls named.
+    json code(const json& a) override
+    {
+        Attached attached(*this);
+        const std::string id = a.value("id", ""), member = a.value("member", "");
+        Operation lock(*this);
+        need();
+        void* k = cls_from_id(id);
+        if (const uintptr_t o = obj_from_id(id)) k = class_of(o);
+        if (!k) return code::note(member, "The game has not loaded that class right now.");
+        const std::string title = class_label(k) + (member.empty() ? "" : "." + member);
+
+        auto signature = [&](void* m) {
+            const json row = method_row(m);
+            std::string params;
+            for (const auto& p : row["params"]) params += (params.empty() ? "" : ", ") + p.get<std::string>();
+            return std::string(is_static(m) ? "static " : "") + row.value("type", "") + " " + row.value("name", "") + "(" + params + ")";
+        };
+        code::Listing out;
+        if (member.empty()) {
+            for (void* m : methods_of(k)) {
+                out.link(signature(m), { { "id", cls_id(k) }, { "member", safe(m_api.method_get_name(m)) } });
+                out.add("\n");
+            }
+            if (out.text.empty()) return code::note(title, "This type has no methods, so there is no code to show.");
+            return code::reply("signature", title, std::move(out), "Pick a method to see its code.");
+        }
+        std::vector<void*> methods;
+        if (void* m = find_method(k, member, -1, a.value("signature", json()))) methods.push_back(m);
+        else if (const auto property = prop_named(k, member)) {
+            if (property->get) methods.push_back(property->get);
+            if (property->set) methods.push_back(property->set);
+        }
+        if (methods.empty()) return code::note(title, "Only methods have code, and this class has no method called " + member + ".");
+        if (!advance_code(std::chrono::milliseconds(100))) return { { "ready", false }, { "note", "Listing the game's methods..." } };
+
+        const code::Namer namer = [&](uintptr_t to) -> std::optional<code::Named> {
+            const auto it = std::lower_bound(m_code.begin(), m_code.end(), std::make_pair(to, (void*)nullptr));
+            if (it == m_code.end() || it->first != to) return std::nullopt;
+            std::optional<code::Named> named;
+            guarded([&] {
+                auto [owner, name] = written_in(m_owner[it->second], it->second);
+                named = code::Named{ class_label(owner) + "." + name, { { "id", cls_id(owner) }, { "member", name } } };
+            });
+            return named;
+        };
+        for (void* m : methods) {
+            out.add("// " + signature(m) + "\n");
+            if (const uintptr_t at = ptr_at((uintptr_t)m)) code::assembly(out, at, namer);
+            else out.add("(no compiled code of its own, which is usual for generic methods)\n");
+        }
+        return code::reply("asm", title, std::move(out), "Calls through virtual methods or delegates have no name here.");
     }
 
     std::string class_id(const json& type) override

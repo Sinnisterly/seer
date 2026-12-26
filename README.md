@@ -8,6 +8,7 @@ A modding SDK that builds into one proxy DLL (`version.dll` by default). The uni
 - **An in-game menu builder.** Lay out your features, preview them, and send the menu to the game. Pick a layout and a theme, then change the colors, background, font, icons and logo. Seer draws it on DirectX 9, 11 and 12, Vulkan and OpenGL. In other games the menu opens in a window on top.
 - **Ready-made menu pieces.** Items, Teleport, ESP, radar and aim assist for single player games, plus search, favorites, pins, profiles and notices in every menu. Which pieces work depends on the engine.
 - **Lua scripts** for menus, with a limited set of functions.
+- **View code.** See what a function does as C#, Blueprint steps, GDScript or assembly.
 - **Menus you can share.** Export a DLL for players, or a menu file that other menu makers can open in Seer and build on.
 - **Dumpers.** Unity Mono, .NET and Godot C# as readable code. IL2CPP adds `il2cpp.h`, signatures and text for IDA and Ghidra. Unreal gets a C++ SDK with callable functions, global offsets, function addresses and a `.usmap` file. There are Godot scripts too, and a native scan for any game: modules, exports, C++ classes, strings and a starter file of offsets. After a game update, Seer shows what changed. Everything goes in a `dump` folder next to the DLL.
 - **In-game status text.** The top left of the game shows the dashboard key and whether it is ready. Ctrl+F7 hides it.
@@ -23,6 +24,29 @@ A modding SDK that builds into one proxy DLL (`version.dll` by default). The uni
 By loathe. GPL-3.0.
 
 ![Start here](docs/screenshots/20-start-here.png)
+## What Seer does on your PC, and why antivirus tools flag it
+
+Seer does the same kinds of things some harmful programs do, so antivirus tools may flag or remove it:
+
+- It is a DLL that the game loads because it has the name of a Windows system DLL, such as `version.dll`. It passes the real functions on.
+- It reads and changes the game's memory.
+- It hooks functions in the game, which means it redirects them through its own code.
+- It opens a dashboard that only this PC can reach. The server listens on `127.0.0.1` and every request needs a random key made for that run. See [Security](docs/security.md).
+- It starts one helper program to show C# code.
+
+About the helper:
+
+- It is built on the ILSpy decompiler engine (ICSharpCode.Decompiler, MIT license).
+- It starts only when someone opens C# code.
+- Seer writes it to `seer_helper/<hash>/` in its data folder, which is the game's folder, or `%AppData%\Seer\<game>\` when that one is not writable.
+- Before each start, Seer checks every file of the helper by SHA-256 against the copy inside the DLL. A changed file is not run.
+- It talks to Seer over private pipes, with no window.
+- It opens only code files inside the game's folder. It has no code that writes files or uses the network.
+- It closes when the game closes.
+- Exported player DLLs do not contain it.
+- Its source is in [managed/SeerCode](managed/SeerCode). Building Seer with the .NET SDK builds it too. A build without the SDK has no C# view.
+
+To check that a download is the one built from this source, see [how to check a download](#use-the-ready-made-dll). Each release also lists SHA-256 hashes in `SHA256SUMS.txt`.
 
 ## Quick start
 
@@ -94,6 +118,7 @@ For 32-bit games, use `win32` in place of `win64`. MinGW then needs its i686 com
 | `mod_menu_files/` | Pictures and fonts you added to the menu |
 | `seer_menu.json` | Where you moved the menu in the game, and its size |
 | `mod_scripts.json` | Which scripts you turned on or off |
+| `seer_helper/` | The C# code reader, written when you first view C# code |
 | `dump/` | Output of the Dumper page. Safe to delete |
 
 Any of these can be deleted or hand-edited. A missing file means defaults. A broken file is moved to `*.broken.<date>.*`, a clean one is written from what still loaded, and the last good copy stays as `.bak`.

@@ -14,7 +14,7 @@ In game, the top left shows "Ctrl+F8 opens the web dashboard - Ready". It says *
 
 ## Uninstalling
 
-Close the game. In the game's folder, delete the DLL you added, under whatever name you gave it. Then delete the files Seer wrote: `seer.ini`, `seer.log`, `seer.prev.log`, `mod_offsets.json`, any `mod_offsets(date_time).json`, `mod_features.json`, `mod_menu.json`, `mod_scripts.json`, `seer_menu.json`, the `mod_menu_files` and `dump` folders, and any `.bak` or `.broken.*` copies of these. An exported menu DLL also writes `seer_player.json`. If you replaced a file that was already there, put your backup back.
+Close the game. In the game's folder, delete the DLL you added, under whatever name you gave it. Then delete the files Seer wrote: `seer.ini`, `seer.log`, `seer.prev.log`, `mod_offsets.json`, any `mod_offsets(date_time).json`, `mod_features.json`, `mod_menu.json`, `mod_scripts.json`, `seer_menu.json`, the `mod_menu_files`, `dump` and `seer_helper` folders, and any `.bak` or `.broken.*` copies of these. The `seer_helper` folder holds the C# code reader. An exported menu DLL also writes `seer_player.json`. If you replaced a file that was already there, put your backup back.
 
 If the game's folder was not writable, those files are in `%AppData%\Seer\` instead. Seer also keeps one small record per game in `%AppData%\Seer\games\`. Press **Forget this game** on Start here to delete it, or delete the folder. .NET and Godot C# games also leave a copy of the C# bridge in `%TEMP%\Seer\`.
 
@@ -385,6 +385,21 @@ Press **Used by** on a value, a function or a class to see which parts of the ga
 A class also shows its child classes, where it is used as a type, and which of your features use it. The window says what Seer could not see, so an empty list does not always mean that nothing uses it.
 
 ![Used by](screenshots/27-used-by.png)
+
+### View code
+
+Press **Code** on a function in the Explorer or in a search result, or the code button in Discover, to see what it does. **Used by** results have it too. Names in the code are links: press one to open it, and **Back** to return. **Copy** takes the text, and **Make a feature** works from there.
+
+| Game | What you see |
+| --- | --- |
+| Unity Mono, .NET, Godot C# | C#, or the IL it was compiled to |
+| Unity IL2CPP | Assembly, with calls named where Seer knows them. Calls through virtual methods or delegates have no name |
+| Unreal 4 and 5 | The Blueprint's steps as a readable list. For a C++ function, its assembly |
+| Unreal 3 | An UnrealScript listing. Not tested in a real Unreal 3 game |
+| Godot GDScript | The script's source when the game has it. Otherwise it is rebuilt from the compiled script, without comments or the original spacing. Encrypted scripts show names only |
+| Native | Assembly |
+
+C# code is read by a small helper program that Seer starts the first time you ask for it. See [What Seer does on your PC](../README.md#what-seer-does-on-your-pc-and-why-antivirus-tools-flag-it). If Windows or your antivirus blocks it, you see only the function's signature, and everything else keeps working.
 
 ### Native tools
 

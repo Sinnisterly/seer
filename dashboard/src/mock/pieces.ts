@@ -1,5 +1,6 @@
-// Mock answers for the menu pieces (world, lists, the player's own choices).
-import type { EspGroup, Json, ListRow, ListSource, ResolvedItem, ScriptCheck, ScriptLog, WorldStatus } from "../protocol";
+// Mock answers for the menu pieces (world, lists, the player's own choices) and the code view.
+import type { CodeLink, CodeReply, EspGroup, Json, ListRow, ListSource, ResolvedItem, ScriptCheck, ScriptLog, TypeRef, WorldStatus } from "../protocol";
+import type { MockEngine } from "./engines";
 
 type Args = Record<string, unknown>;
 
@@ -18,11 +19,12 @@ export class MockPieces {
   private spots: { name: string; map: string }[] = [];
   private back = false;
   private notices: { text: string; kind: "info" | "good" | "bad" }[] = [];
+  private read = new Set<string>();
   private lines: ScriptLog["lines"] = [];
   private running = new Set<string>();
   private seq = 0;
 
-  constructor(private unsupported = false) {}
+  constructor(private engines: Record<string, MockEngine>, private unsupported = false) {}
 
   private notify(text: string, kind: "info" | "good" | "bad" = "info") {
     this.notices = [...this.notices, { text, kind }].slice(-4);
@@ -34,6 +36,7 @@ export class MockPieces {
       case "world.preview": return this.preview((a.groups ?? []) as EspGroup[]);
       case "list.rows": return this.rows(a);
       case "list.icon": return { png: PNGS[String(a.value).length % PNGS.length] };
+      case "explorer.code": return this.code(a);
       case "script.check": return this.check(String(a.text ?? ""));
       case "script.run": return this.run(String(a.id ?? "script"), String(a.text ?? ""));
       case "script.stop": {
@@ -140,5 +143,45 @@ export class MockPieces {
     this.say(id, "Started.");
     for (const m of text.matchAll(/(?:log|notify)\("([^"\n]*)"/g)) this.say(id, m[1]);
     return { id };
+  }
+
+  // Made-up C# for whatever was asked, long enough to scroll when the name says Update.
+  private code(a: Args): CodeReply {
+    const engine = String(a.engine ?? "unity");
+    const type = (a.type as TypeRef | undefined)?.full ?? (a.type as TypeRef | undefined)?.name;
+    let cls = type ?? "Game";
+    if (!type && a.id) {
+      try { cls = this.engines[engine]?.inspect(String(a.id)).title ?? cls; }
+      catch { cls = String(a.id).split(/[.:]/).pop()!; }
+    }
+    const member = String(a.member ?? "");
+    const view = String(a.view ?? "csharp");
+    const key = `${engine}/${cls}/${member}/${view}`;
+    // The first answer says it is still reading, like the real one.
+    if (!this.read.has(key)) { this.read.add(key); return { ready: false, note: "Reading the game's code..." }; }
+
+    const name = member || "Awake";
+    const long = /update/i.test(name) ? Array.from({ length: 3000 }, (_, i) => `    frame += ${i}; // step ${i}`) : [];
+    const lines = view === "il"
+      ? [`.method public hidebysig instance void ${name}() cil managed`, "{", "    IL_0000: ldarg.0", "    IL_0001: call instance void Wallet::AddGold(int32)", "    IL_0006: ret", "}"]
+      : [
+        `// ${cls}`,
+        `public void ${name}()`,
+        "{",
+        "    var wallet = GetComponent<Wallet>();",
+        "    if (health <= 0) return;",
+        "    wallet.AddGold(25);",
+        '    Debug.Log("paid <b>25</b> gold");',
+        ...long,
+        "}",
+      ];
+    const text = lines.join("\n");
+    const links: CodeLink[] = [];
+    const link = (word: string, to: CodeLink["to"]) => {
+      for (let at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + word.length)) links.push({ start: at, end: at + word.length, to });
+    };
+    if (view !== "il") link("Wallet", { type: { name: "Wallet", full: "Wallet" } });
+    link("AddGold", { type: { name: "Wallet", full: "Wallet" }, member: "AddGold" });
+    return { ready: true, language: view === "il" ? "asm" : "csharp", title: member ? `${cls}.${member}` : cls, text, links: links.sort((x, y) => x.start - y.start), views: ["csharp", "il"], note: "", truncated: false };
   }
 }

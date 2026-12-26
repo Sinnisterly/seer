@@ -310,3 +310,22 @@ get_property(_tests DIRECTORY PROPERTY TESTS)
 if(_tests)
   set_property(TEST ${_tests} APPEND PROPERTY ENVIRONMENT "SEER_GAMES_DIR=${CMAKE_CURRENT_BINARY_DIR}/test-games")
 endif()
+
+# The code view. With the C# reader in this build, the test exe carries it like the DLL does.
+add_executable(seer_code_test code.cpp)
+target_link_libraries(seer_code_test PRIVATE loathe_runtime)
+target_include_directories(seer_code_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
+if(TARGET loathe_helper)
+  file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/code_test.rc CONTENT "${LOATHE_HELPER_RC}\n")
+  target_sources(seer_code_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/code_test.rc)
+  add_dependencies(seer_code_test loathe_helper)
+  add_custom_command(TARGET seer_code_test POST_BUILD
+    COMMAND ${DOTNET_EXE} build ${CMAKE_CURRENT_SOURCE_DIR}/code_fixture/Fixture.csproj -c Release -nologo -v q
+            -p:OutDir=$<TARGET_FILE_DIR:seer_code_test>/
+    VERBATIM)
+endif()
+if(NOT CMAKE_CROSSCOMPILING)
+  add_test(NAME seer.code COMMAND seer_code_test)
+  set_tests_properties(seer.code PROPERTIES TIMEOUT 300)
+endif()
+

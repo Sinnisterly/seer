@@ -106,7 +106,7 @@ export class MockBackend {
   constructor(private emit: Emit, options?: MockOptions) {
     this.engines = { unity: makeUnity(), unreal: makeUnreal(), godot: makeGodot(), native: this.makeNative() };
     this.step6 = new Step6(this.engines, () => this.features.map((f) => f.def), options ?? fromUrl());
-    this.newer = new MockPieces((options ?? fromUrl()).world === "no");
+    this.newer = new MockPieces(this.engines, (options ?? fromUrl()).world === "no");
     this.self = new SelfFind({
       options,
       pieces: this.newer,

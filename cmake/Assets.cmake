@@ -100,4 +100,43 @@ if(LOATHE_WITH_MANAGED)
     message(FATAL_ERROR "LOATHE_WITH_MANAGED needs mcs (Mono) or the dotnet SDK to build the C# bridge.")
   endif()
   add_custom_target(loathe_bridge DEPENDS ${LOATHE_BRIDGE_DLL} ${LOATHE_BRIDGE_NET_DLL})
+
+  # SeerCode, the C# reader behind the code view: a separate program the DLL carries and writes
+  # out only when someone opens C# code. It needs the dotnet SDK for its NuGet package.
+  # LOATHE_HELPER_RC is the line a DLL or test exe adds to its .rc to carry it.
+  set(LOATHE_HELPER_RC "" CACHE INTERNAL "")
+  set(LOATHE_HELPER_DEPS "" CACHE INTERNAL "")
+  if(DOTNET_EXE)
+    set(LOATHE_HELPER_FILES SeerCode.exe SeerCode.exe.config ICSharpCode.Decompiler.dll System.Buffers.dll
+        System.Collections.Immutable.dll System.Memory.dll System.Numerics.Vectors.dll System.Reflection.Metadata.dll
+        System.Runtime.CompilerServices.Unsafe.dll)
+    set(_hbin ${CMAKE_BINARY_DIR}/loathe_assets/helper/bin)
+    set(_hout ${CMAKE_BINARY_DIR}/loathe_assets/helper)
+    string(REPLACE ";" "|" _hfiles "${LOATHE_HELPER_FILES}")
+    string(REPLACE ";" "\n" _hnames "${LOATHE_HELPER_FILES}")
+    file(CONFIGURE OUTPUT ${_hout}/names.txt CONTENT "${_hnames}\n")
+    set(_rc "HELPER_NAMES RCDATA \"${_hout}/names.txt\"\n")
+    set(_gz)
+    set(_i 0)
+    foreach(_f IN LISTS LOATHE_HELPER_FILES)
+      list(APPEND _gz ${_hout}/helper${_i}.gz)
+      string(APPEND _rc "HELPER${_i} RCDATA \"${_hout}/helper${_i}.gz\"\n")
+      math(EXPR _i "${_i} + 1")
+    endforeach()
+    set(_hsrc ${LOATHE_SDK_DIR}/managed/SeerCode)
+    file(GLOB _hcs CONFIGURE_DEPENDS ${_hsrc}/*.cs)
+    add_custom_command(
+      OUTPUT ${_gz}
+      COMMAND ${DOTNET_EXE} build ${_hsrc}/SeerCode.csproj -c Release -nologo -v q -p:OutDir=${_hbin}/
+      COMMAND ${CMAKE_COMMAND} -DBIN=${_hbin} -DOUT=${_hout} "-DFILES=${_hfiles}" -P ${LOATHE_SDK_DIR}/cmake/PackHelper.cmake
+      DEPENDS ${_hcs} ${_hsrc}/SeerCode.csproj ${_mdir}/Json.cs ${LOATHE_SDK_DIR}/cmake/PackHelper.cmake
+      COMMENT "Building the C# reader"
+      VERBATIM)
+    add_custom_target(loathe_helper DEPENDS ${_gz})
+    file(CONFIGURE OUTPUT ${_hout}/helper.rc CONTENT "${_rc}" @ONLY)
+    set(LOATHE_HELPER_RC "#include \"${_hout}/helper.rc\"" CACHE INTERNAL "")
+    set(LOATHE_HELPER_DEPS "${_gz}" CACHE INTERNAL "")
+  else()
+    message(STATUS "Seer: no dotnet SDK, so this build has no C# reader for the code view")
+  endif()
 endif()

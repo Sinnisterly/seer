@@ -224,6 +224,10 @@ export interface WorldFrame {
 }
 export interface ScriptCheck { ok: boolean; line?: number; error?: string }
 export interface ScriptLog { lines: { seq: number; id?: string; level?: "info" | "error"; text: string; line?: number }[]; running?: string[]; next?: number }
+export interface CodeLink { start: number; end: number; to: { id?: string; type?: TypeRef; member?: string } }
+export type CodeReply =
+  | { ready: false; note?: string }
+  | { ready: true; language: string; title: string; text: string; links?: CodeLink[]; views?: string[]; note?: string; truncated?: boolean };
 export type MenuControl = "none" | "slider" | "stepper" | "number" | "dropdown";
 export interface MenuInput { name: string; kind: DiscoverParam["kind"]; value: Json; choices?: Choice[] }
 /** How the menu looks. The runtime fills in and checks every key (clean_look in look.cpp). */

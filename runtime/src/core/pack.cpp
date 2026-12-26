@@ -14,6 +14,7 @@
 #include "loathe/scan.hpp"
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
+#include "self/code.hpp"
 #include "self/look.hpp"
 
 #include <windows.h>
@@ -166,6 +167,7 @@ std::string build_export(std::string& why)
     CloseHandle(f);
     if (bytes.size() < 2 || bytes[0] != 'M' || bytes[1] != 'Z') { why = "could not read this DLL from disk"; return {}; }
     bytes.resize(split(bytes, nullptr));
+    code::strip_helper(bytes);  // the C# reader stays in Seer and never travels with a menu
 
     json layout = menu::layout();
     layout["enabled"] = true;

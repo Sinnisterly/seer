@@ -1,10 +1,10 @@
 // Live Explorer: pick an engine, browse its objects, edit values, call methods,
 // then pin what you found or save it as a feature.
 import { useCallback, useEffect, useState } from "react";
-import type { ClassRow, EngineId, Inspection, SearchReply, SearchResult, TypesStatus, UsedRow } from "../protocol";
+import type { ClassRow, EngineId, SearchReply, SearchResult, TypesStatus, UsedRow } from "../protocol";
 import { useStore } from "../lib/store";
-import { pickMember, type Picked } from "../lib/refs";
-import { classRef, followList, kindOf, type ClassRef, type SearchKind, type UsedTarget } from "../lib/usedby";
+import { type Picked } from "../lib/refs";
+import { classRef, followList, pickFunction, kindOf, type ClassRef, type SearchKind, type UsedTarget } from "../lib/usedby";
 import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { Empty, Seg } from "../ui/controls";
@@ -13,6 +13,7 @@ import { useToast } from "../ui/Toast";
 import { inspectorParams } from "./CallDialog";
 import { FeatureDialog, PinDialog } from "./dialogs";
 import { UsedByDialog } from "./UsedByDialog";
+import { CodeDialog, type CodeTarget } from "./CodeDialog";
 import { Inspector } from "./explorer/Inspector";
 import { NativeTools, type Tool } from "./explorer/Native";
 import { Tree } from "./explorer/Tree";
@@ -106,7 +107,7 @@ function arrows(e: React.KeyboardEvent<HTMLElement>) {
   all[Math.max(0, Math.min(all.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))].focus();
 }
 
-function SearchDialog({ engine, open, onClose, onOpen }: { engine: EngineId; open: boolean; onClose: () => void; onOpen: (r: SearchResult) => void }) {
+function SearchDialog({ engine, open, onClose, onOpen, onCode }: { engine: EngineId; open: boolean; onClose: () => void; onOpen: (r: SearchResult) => void; onCode: (r: SearchResult) => void }) {
   const { t } = useStore();
   const [q, setQ] = useState("");
   const [kind, setKind] = useState<SearchKind | "all">("all");
@@ -167,7 +168,7 @@ function SearchDialog({ engine, open, onClose, onOpen }: { engine: EngineId; ope
                   <h4><Tip content={groupTip[g]}><span tabIndex={0}>{groupTitle[g]}</span></Tip> <span className="faint">{rows.length}</span></h4>
                   <ul>
                     {rows.slice(0, all[g] ? 200 : 8).map((r, i) => (
-                      <li key={`${r.id ?? r.type?.full}:${r.member ?? ""}:${i}`}>
+                      <li key={`${r.id ?? r.type?.full}:${r.member ?? ""}:${i}`} className="used-row">
                         <Tip content={<>{r.title}{r.subtitle && <><br /><span className="mono">{r.subtitle}</span></>}</>}>
                           <button className="search-hit" onClick={() => pick(r)}>
                             <span className="search-kind">{r.kind}</span>
@@ -178,6 +179,7 @@ function SearchDialog({ engine, open, onClose, onOpen }: { engine: EngineId; ope
                             <Icon name="chevron" size={14} />
                           </button>
                         </Tip>
+                        {r.kind === "method" && engine !== "native" && classRef(r) && <button className="btn ghost sm" aria-label={`Code: ${r.title}`} onClick={() => onCode(r)}>Code</button>}
                       </li>
                     ))}
                   </ul>
@@ -212,6 +214,7 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
   const [feature, setFeature] = useState<Picked | null>(null);
   const [pin, setPin] = useState<Picked | null>(null);
   const [usedBy, setUsedBy] = useState<UsedTarget | null>(null);
+  const [code, setCode] = useState<CodeTarget | null>(null);
   const [tool, setTool] = useState<Tool>("memory");
   const [expr, setExpr] = useState("[[ExampleGame.exe+0xC030]+0x8]");
   const [nativeView, setNativeView] = useState<"inspect" | "tools">("tools");
@@ -293,12 +296,8 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
 
   const featureFrom = async (eng: string, r: UsedRow) => {
     try {
-      const at = await t.request<{ id: string }>("explorer.locate", { engine: eng, ...classRef(r), member: r.member });
-      const data = await t.request<Inspection>("explorer.inspect", { engine: eng, id: at.id });
-      const m = data.sections.flatMap((s) => s.members).find((x) => x.kind === "method" && x.name === r.member && x.editable);
-      const picked = m && pickMember(eng as EngineId, data, m);
-      if (!picked) return toast("warn", "Cannot make a feature from this", "Seer cannot call this function, or nothing it belongs to is in the game right now. Try another one, or try again in the game world.");
-      setFeature(Object.assign({}, picked, { params: inspectorParams(m.params ?? 0) }));
+      const { picked, params } = await pickFunction(t, eng as EngineId, classRef(r)!, r.member!);
+      setFeature(Object.assign({}, picked, { params: inspectorParams(params ?? 0) }));
     } catch (e) {
       toast("error", "Cannot make a feature from this", e instanceof Error ? e.message : String(e));
     }
@@ -364,6 +363,7 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
                 onPin={setPin}
                 onWatch={watch}
                 onUsedBy={setUsedBy}
+                onCode={setCode}
                 highlight={highlight}
               />
             ) : (
@@ -375,6 +375,7 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
         </div>
       </div>
       <SearchDialog engine={engine} open={search} onClose={() => setSearch(false)}
+        onCode={(r) => setCode({ engine, name: r.title, on: classRef(r)!, member: r.member, isFunction: true })}
         onOpen={(r) => {
           const ref = classRef(r);
           if (!ref) return;
@@ -383,7 +384,9 @@ export function Explorer({ initial, searchSignal = 0, onUsed }: { initial?: Jump
         }} />
       <ClassesDialog engine={engine} open={classes} onClose={() => setClasses(false)} onOpen={(id, name) => open(id, name, true)} />
       <FeatureDialog picked={feature} onClose={() => setFeature(null)} />
-      <UsedByDialog target={usedBy} onClose={() => setUsedBy(null)} onOpen={openUsed} onFeature={featureFrom} />
+      <UsedByDialog target={usedBy} onClose={() => setUsedBy(null)} onOpen={openUsed} onFeature={featureFrom}
+        onCode={(eng, r) => setCode({ engine: eng, name: r.title, on: classRef(r)!, member: r.member, isFunction: true })} />
+      <CodeDialog target={code} onClose={() => setCode(null)} />
       <PinDialog picked={pin} onClose={() => setPin(null)} />
     </div>
   );

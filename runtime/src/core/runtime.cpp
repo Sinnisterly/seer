@@ -13,6 +13,7 @@
 #include "loathe/settings.hpp"
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
+#include "self/code.hpp"
 #include "self/self.hpp"
 
 #include <windows.h>
@@ -176,6 +177,7 @@ void detach(bool process_exit)
         self::types_stop();
         script::shutdown();  // first: it turns features back off and uses the engines
         features::stop();
+        code::stop();
         hooks::remove_all();
         engines::stop();
         if (auto* g = current_game()) run_shutdown(g->id);

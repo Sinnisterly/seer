@@ -21,8 +21,10 @@ import { fromBase64, kindWords, MAX_PACK, menuFileName, openedIds, packFileNames
 import { EXAMPLES, indentAt, packScripts } from "../src/lib/scripts";
 import type { ScriptCheck, ScriptLog } from "../src/protocol";
 import { newPiece, pieceProblem, typedRows, worldBlock } from "../src/lib/pieces";
+import { codeLines } from "../src/lib/code";
+import { CodeLine } from "../src/tabs/CodeDialog";
 import { featureExtras } from "../src/tabs/dialogs";
-import type { ResolvedMenu, RowsReply, WorldFrame, WorldStatus } from "../src/protocol";
+import type { CodeReply, ResolvedMenu, RowsReply, WorldFrame, WorldStatus } from "../src/protocol";
 import type { MenuLayout, MenuPack, OpenCheck, OpenResult } from "../src/protocol";
 
 test("expired and closed requests cannot reach the socket", async () => {
@@ -926,7 +928,7 @@ test("versions: previous to current by default, filters, pages, one version and 
   }
 });
 
-// ---- menu pieces ----
+// ---- menu pieces and the code view ----
 const pieceMock = () => {
   const backend = new MockBackend(() => {});
   const call = <T,>(op: string, args: object = {}) => {
@@ -965,7 +967,19 @@ test("more options sends only what was turned on, within limits", () => {
   assert.throws(() => featureExtras({ ...off, offAfter: "soon" }, true), /Turn off/);
 });
 
-test("the mock answers the world, lists, and player choices", () => {
+test("code is split into lines with links and colors, and stays text", () => {
+  const text = 'var w = Wallet.Gold; // "<b>"\n/* two\nlines */ return 5;';
+  const at = text.indexOf("Wallet");
+  const lines = codeLines(text, [{ start: at, end: at + 6, to: { member: "Gold" } }, { start: 2, end: 9999, to: {} }, { start: at + 1, end: at + 3, to: {} }], "csharp");
+  assert.equal(lines.map((l) => l.map((p) => p.text).join("")).join("\n"), text);
+  assert.deepEqual(lines.flat().filter((p) => p.to).map((p) => p.text), ["Wallet"], "bad offsets are dropped");
+  assert.equal(lines[1][0].cls, "c");
+  assert.equal(lines[2][0].cls, "c", "a block comment goes on over lines");
+  const html = renderToStaticMarkup(createElement(CodeLine, { n: 1, pieces: lines[0], onLink: () => {} }));
+  assert.ok(html.includes("&lt;b&gt;") && !html.includes("<b>"));
+});
+
+test("the mock answers the world, lists, player choices and code", () => {
   const { call, stop } = pieceMock();
   try {
     assert.equal(call<WorldStatus>("world.status").look?.needed, true);
@@ -986,6 +1000,11 @@ test("the mock answers the world, lists, and player choices", () => {
     assert.equal(items.find((x) => x.type === "esp")!.on, true);
     assert.deepEqual(items.find((x) => x.type === "spots")!.spots, [{ index: 0, name: "Camp", map: "Main" }]);
     assert.ok(menu.notices?.some((n) => n.text === "Saved Camp"));
+
+    const ask = { engine: "unity", type: { full: "Wallet" }, member: "AddGold" };
+    assert.equal(call<CodeReply>("explorer.code", ask).ready, false);
+    const code = call<CodeReply>("explorer.code", ask);
+    assert.ok(code.ready && code.links!.every((l) => code.text.slice(l.start, l.end).length === l.end - l.start));
   } finally {
     stop();
   }

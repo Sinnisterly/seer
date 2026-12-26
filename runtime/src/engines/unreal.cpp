@@ -38,6 +38,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include "self/self.hpp"
+#include "engines/unreal_code.hpp"
 
 namespace loathe::engines {
 
@@ -757,6 +758,105 @@ public:
     {
         if (p < 2 || (s[p - 1] > 0x02 && s[p - 1] != 0x48)) return false;
         return s[p - 2] == 0x14 || s[p - 2] == 0x5F || (p >= 10 && s[p - 10] == 0x0F);
+    }
+
+    // What the code view shows for a function: its script listing, or assembly when it is C++.
+    json code(const json& a) override
+    {
+        std::lock_guard lock(m_mutex);
+        need_ready();
+        retry_properties();
+        const std::string member = a.value("member", "");
+        uintptr_t c = obj_from_id(a.value("id", ""));
+        if (!registered_object(c)) return code::note(member, "That class is not loaded right now.");
+        if (!is_class(c)) c = class_of(c);
+        const std::string title = name_of(c) + (member.empty() ? "" : "." + member);
+        const auto functions = funcs_of(c);
+        if (member.empty()) {
+            code::Listing out;
+            for (auto f : functions) {
+                out.link(name_of(f) + "()", { { "id", obj_id(c) }, { "member", name_of(f) } });
+                out.add("\n");
+            }
+            return code::reply("signature", title, std::move(out), "Pick a function to see its code.");
+        }
+        uintptr_t f = 0;
+        for (auto x : functions)
+            if (name_of(x) == member) { f = x; break; }
+        if (!f) return code::note(title, "Only functions have code, and this class has no function called " + member + ".");
+
+        const bool ue3 = m_l.name == "ue3";
+        std::vector<uint8_t> script;
+        uintptr_t native = 0;
+        std::unordered_map<uintptr_t, uintptr_t> natives;  // code address -> function
+        std::unordered_map<uintptr_t, std::pair<uintptr_t, std::string>> properties;
+        if (!ue3) {
+            if (sizeof(void*) != 8 || !validated_properties)
+                return code::note(title, "Seer cannot read this game's Blueprint code. It only knows how 64-bit Unreal Engine 4 and 5 games store it.");
+            if (!advance_uses()) return { { "ready", false }, { "note", "Reading the game's functions..." } };
+            const auto& u = *m_uses;
+            if (const auto it = u.places.find(f); it != u.places.end()) {
+                const auto& fn = u.functions[it->second];
+                script = fn.script;
+                native = fn.real ? fn.real : fn.thunk;
+            }
+            natives = u.native;
+            properties = u.properties;
+        } else {
+            // TArray<uint8> Script sits shortly after PropertiesSize, and always ends with EX_EndOfScript.
+            for (int64_t at = m_l.props_size + 4; script.empty() && at <= m_l.props_size + 0x30; at += 4) {
+                const uintptr_t array = f + at;
+                const auto num = val_at<int32_t>(array + sizeof(void*), -1), room = val_at<int32_t>(array + sizeof(void*) + 4, -1);
+                if (num <= 0 || num > room || room > 1 << 22) continue;
+                std::vector<uint8_t> bytes(num);
+                if (mem::read(ptr_at(array), bytes.data(), bytes.size()) && bytes.back() == 0x53) script = std::move(bytes);
+            }
+            if (script.empty() && m_l.func >= 0) native = ptr_at(f + m_l.func);
+        }
+        for (const auto& p : props_of(f, true)) properties.try_emplace(p.addr, f, p.name);
+
+        auto function_name = [&](uintptr_t x) {
+            return code::Named{ name_of(outer_of(x)) + "." + name_of(x), { { "id", obj_id(outer_of(x)) }, { "member", name_of(x) } } };
+        };
+        code::Listing out;
+        if (!script.empty()) {
+            ScriptFormat format{ ue3, m_l.name.starts_with("ue5"), (int)sizeof(void*) };
+            ScriptNames names;
+            names.object = [&](uint64_t p) -> std::optional<code::Named> {
+                const auto o = (uintptr_t)p;
+                if (!alive(o)) return std::nullopt;
+                if (name_of(class_of(o)).ends_with("Function")) return function_name(o);
+                return code::Named{ name_of(o), is_class(o) ? json{ { "id", obj_id(o) } } : json() };
+            };
+            names.property = [&](uint64_t p) -> std::optional<code::Named> {
+                const auto at = (uintptr_t)p;
+                if (const auto it = properties.find(at); it != properties.end()) {
+                    const auto& [owner, name] = it->second;
+                    return code::Named{ name, owner == f ? json() : json{ { "id", obj_id(owner) }, { "member", name } } };
+                }
+                // A local of another function, such as the event graph's.
+                const std::string name = m_l.props == Props::FField ? fname(at + m_l.ff_name) : alive(at) ? name_of(at) : "";
+                if (name.empty()) return std::nullopt;
+                return code::Named{ name, nullptr };
+            };
+            names.name = [&](int32_t index, int32_t number) -> std::optional<std::string> {
+                std::string text = name_text(index);
+                if (text.empty()) return std::nullopt;
+                if (number > 0) text += "_" + std::to_string(number - 1);
+                return text;
+            };
+            const std::string why = script_listing(out, script, format, names);
+            return code::reply(ue3 ? "unrealscript" : "blueprint", title, std::move(out), why);
+        }
+        if (!native && !ue3 && val_at<int32_t>(f + m_l.props_size + 16, -1) == 0)
+            return code::note(title, "This function is empty here. The game calls it as an event, and other classes can give it code.");
+        if (!native) return code::note(title, "Seer could not read the code of this function.");
+        code::assembly(out, native, [&](uintptr_t to) -> std::optional<code::Named> {
+            const auto it = natives.find(to);
+            if (it == natives.end() || !alive(it->second)) return std::nullopt;
+            return function_name(it->second);
+        });
+        return code::reply("asm", title, std::move(out), "This function is written in C++, so this is its assembly.");
     }
 
     json used_by(const json& a) override

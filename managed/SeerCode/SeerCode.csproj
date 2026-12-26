@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The C# reader behind Seer's code view. Seer writes it next to its own files and talks to it
+       over stdin and stdout. It only reads the game's assemblies and has no network code. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>SeerCode</AssemblyName>
+    <RootNamespace>Loathe.Code</RootNamespace>
+    <LangVersion>7.3</LangVersion>
+    <Optimize>true</Optimize>
+    <DebugType>none</DebugType>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <AssemblyTitle>Seer C# reader</AssemblyTitle>
+    <Product>Seer C# reader</Product>
+    <Description>Shows the C# of a game's code inside Seer</Description>
+    <Company>Seer</Company>
+    <Copyright>GPL-3.0. Uses ICSharpCode.Decompiler (MIT).</Copyright>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ICSharpCode.Decompiler" Version="10.1.1.8388" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <!-- The decompiler asks for this newer System.Memory; without the line NuGet picks an older one. -->
+    <PackageReference Include="System.Memory" Version="4.6.0" />
+    <Compile Include="../LoatheBridge/Json.cs" />
+  </ItemGroup>
+</Project>

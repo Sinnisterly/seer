@@ -10,6 +10,7 @@ import { Empty, IconBtn } from "../ui/controls";
 import { Term } from "../ui/Term";
 import { Tip } from "../ui/Tooltip";
 import { useToast } from "../ui/Toast";
+import { CodeDialog, type CodeTarget } from "./CodeDialog";
 import { FeatureDialog } from "./dialogs";
 import { CallDialog, show } from "./CallDialog";
 
@@ -143,6 +144,7 @@ export function Discover({ openInExplorer, go }: { openInExplorer: (engine: Engi
   const [engine, setEngine] = useState<EngineId>(engines[0]?.id ?? "native");
   const r = useRequest<DiscoverReply>("discover", engine === "native" ? {} : { engine }, [engine]);
   const [feature, setFeature] = useState<Picked | null>(null);
+  const [code, setCode] = useState<CodeTarget | null>(null);
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const cats = useMemo(() => (r.data?.categories ?? []).filter((c) => c.items.length > 0), [r.data]);
   const empty = (r.data?.categories ?? []).filter((c) => c.items.length === 0).map((c) => c.label);
@@ -240,6 +242,9 @@ export function Discover({ openInExplorer, go }: { openInExplorer: (engine: Engi
                         <Value engine={engine} it={it} live={live[keyOf(it)]} />
                         {it.action && it.ref && <Action engine={engine} it={it} />}
                         {it.ref && <IconBtn icon="features" tip={takesBool(it) ? "Save as an on/off feature" : "Save as a feature"} onClick={() => setFeature(pickedOf(engine, it))} />}
+                        {it.action && engine !== "native" && (
+                          <IconBtn icon="code" tip="See what it does" onClick={() => setCode({ engine, name: `${it.owner}.${it.member}`, on: it.classId ? { id: it.classId } : { type: { full: it.owner } }, member: it.member, isFunction: true })} />
+                        )}
                         {(it.classId || it.ref) && (
                           <IconBtn icon="explorer" tip="Open it in the Explorer" onClick={() => openRow(it)} />
                         )}
@@ -261,6 +266,7 @@ export function Discover({ openInExplorer, go }: { openInExplorer: (engine: Engi
         </>
       )}
       <FeatureDialog picked={feature} onClose={() => setFeature(null)} />
+      <CodeDialog target={code} onClose={() => setCode(null)} />
     </div>
   );
 }

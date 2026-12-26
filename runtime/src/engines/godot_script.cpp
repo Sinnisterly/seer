@@ -1,6 +1,8 @@
 // Godot 4.1 and later, through Godot's own extension interface (godot_api.hpp): the
 // scene tree, script and engine properties, methods, features and dumps, with no
 // offsets to look up. Older games fall back to the memory reader in godot.cpp.
+#include "engines/gdscript_code.hpp"
+#include "loathe/paths.hpp"
 #include "engines/common.hpp"
 #include "godot_hint.hpp"
 #include "engines/factories.hpp"
@@ -878,6 +880,70 @@ private:
     }
 
 public:
+    // The text is put together in gdscript_code.cpp; only collecting it needs the game.
+    json code(const json& a) override
+    {
+        auto [args, files] = scripts_for(a);
+        std::lock_guard lock(m_code_mutex);
+        return m_code.code(args, files);
+    }
+
+    json used_by(const json& a) override
+    {
+        auto [args, files] = scripts_for(a);
+        std::lock_guard lock(m_code_mutex);
+        return m_code.used_by(args, files);
+    }
+
+    static std::pair<json, std::vector<GdFile>> scripts_for(json a)
+    {
+        return on_main([&] {
+            const std::string id = a.value("id", "");
+            if (id.rfind("gd:", 0) == 0)
+                if (const std::string sp = script_path(Var::instance(std::strtoull(id.c_str() + 3, nullptr, 10))); !sp.empty())
+                    a["id"] = "gs:" + sp;
+            std::vector<GdFile> files;
+            for (auto& [path, s] : scripts()) {
+                GdFile f{ path, s.name, s.script.call("get_source_code").str() };
+                for (auto& m : methods(s.script.call("get_script_method_list"))) f.functions.push_back(m["name"]);
+                for (auto& p : script_vars(s)) f.variables.push_back(p.name);
+                files.push_back(std::move(f));
+            }
+            return std::pair{ a, std::move(files) };
+        }, 8000);
+    }
+
+    static bool unzstd(std::span<const uint8_t> packed, size_t size, std::vector<uint8_t>& out)
+    {
+        return on_main([&] {
+            Var in = Var::blank(godot::PackedByteArray);
+            in.call("resize", { Var::of((int64_t)((packed.size() + 7) / 8 * 8)) });
+            for (size_t i = 0; i < packed.size(); i += 8) {
+                int64_t v = 0;
+                std::memcpy(&v, packed.data() + i, (std::min)(packed.size() - i, (size_t)8));
+                in.call("encode_s64", { Var::of((int64_t)i), Var::of(v) });
+            }
+            in.call("resize", { Var::of((int64_t)packed.size()) });
+            const Var plain = in.call("decompress", { Var::of((int64_t)size), Var::of((int64_t)2) });  // 2: zstd
+            if (plain.call("size").i64() != (int64_t)size) return false;
+            out.resize(size);
+            size_t i = 0;
+            for (; i + 8 <= size; i += 8) {
+                const int64_t v = plain.call("decode_s64", { Var::of((int64_t)i) }).i64();
+                std::memcpy(out.data() + i, &v, 8);
+            }
+            for (; i < size; i++) out[i] = (uint8_t)plain.call("decode_u8", { Var::of((int64_t)i) }).i64();
+            return true;
+        }, 8000);
+    }
+
+    static std::filesystem::path pack_file()
+    {
+        auto pck = paths::exe_path().replace_extension(L".pck");
+        std::error_code ec;
+        return std::filesystem::exists(pck, ec) ? pck : paths::exe_path();  // else it is inside the exe
+    }
+
     std::string class_id(const json& type) override
     {
         const std::string module = type.value("module", ""), full = type.value("full", "");
@@ -965,6 +1031,8 @@ private:
 
     godot::Version m_version;
     std::unique_ptr<Engine> m_memory;
+    std::mutex m_code_mutex;
+    GdScripts m_code{ pack_file(), unzstd };
     mutable std::atomic<bool> m_ready{ false };
     mutable std::atomic<ULONGLONG> m_asked{ 0 };
     std::unordered_map<std::string, ULONGLONG> m_missing;  // main thread only: scripts recently found to have no node

@@ -159,6 +159,8 @@ function(loathe_add_mod target)
   if(A_MANAGED)
     string(APPEND _rc "BRIDGE RCDATA \"${LOATHE_BRIDGE_DLL}\"\nBRIDGE_NET RCDATA \"${LOATHE_BRIDGE_NET_DLL}\"\nHARMONY RCDATA \"${LOATHE_HARMONY_DLL}\"\n")
     list(APPEND _deps ${LOATHE_BRIDGE_DLL} ${LOATHE_BRIDGE_NET_DLL} ${LOATHE_HARMONY_DLL})
+    string(APPEND _rc "${LOATHE_HELPER_RC}\n")
+    list(APPEND _deps ${LOATHE_HELPER_DEPS})
   endif()
   string(APPEND _rc "
 1 VERSIONINFO
@@ -207,6 +209,9 @@ END
   endif()
   if(A_MANAGED)
     add_dependencies(${target} loathe_bridge)
+    if(TARGET loathe_helper)
+      add_dependencies(${target} loathe_helper)
+    endif()
   endif()
   if(MSVC)
     target_link_options(${target} PRIVATE /DEBUG /OPT:REF /OPT:ICF /PDBALTPATH:${_outname}.pdb)

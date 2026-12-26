@@ -18,6 +18,7 @@
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
 #include "loathe/world.hpp"
+#include "self/code.hpp"
 #include "self/look.hpp"
 #include "self/self.hpp"
 #include "server/sha1.hpp"
@@ -417,6 +418,12 @@ std::map<std::string, Handler>& table()
                 for (size_t k = 0; k < idx.size() && vals.is_array() && k < vals.size(); k++) out[idx[k]] = vals[k];
             }
             return json{ { "values", out } };
+        };
+        h["explorer.code"] = [](const json& a) {
+            Engine* e = engine_arg(a);
+            json r = e->code(live_args(*e, a, false));
+            if (r.is_null()) return json(code::note("", "Seer cannot show code for this kind of game yet."));
+            return r;
         };
         h["explorer.usedby"] = [](const json& a) {
             Engine* e = engine_arg(a);

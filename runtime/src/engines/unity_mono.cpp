@@ -10,6 +10,7 @@
 #include "loathe/guard.hpp"
 #include "loathe/log.hpp"
 #include "loathe/targets.hpp"
+#include "self/code.hpp"
 
 #include <windows.h>
 
@@ -93,6 +94,7 @@ public:
     json script_find(const json& a) override { return call("script.find", a); }
     json search(const json& a) override { return call("search", a); }
     json used_by(const json& a) override { return call("usedby", a); }
+    json code(const json& a) override { return code::from_bridge(call("code", a)); }
     std::string class_id(const json& type) override { return ready() ? call("classid", type).value("id", "") : ""; }
     json discover(const json& a) override { return call("discover", a); }
     json menu(const json& a) override

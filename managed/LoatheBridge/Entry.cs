@@ -99,6 +99,7 @@ namespace Loathe.Bridge
                 case "dump": return Dumper.Run(a);
                 case "types": return Dumper.Types(a);
                 case "usedby": return UsedBy.Find(a);
+                case "code": return Code.Find(a);
                 case "classid": return Dumper.ClassId(a);
                 default: throw new ArgumentException("unknown op " + op);
             }

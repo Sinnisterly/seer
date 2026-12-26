@@ -56,10 +56,10 @@ function ValueCell({ m, onSave }: { m: Member; onSave: (v: Json) => Promise<void
 }
 
 export function Inspector({
-  engine, id, onOpen, onFeature, onPin, onWatch, onUsedBy, history, onBack, highlight,
+  engine, id, onOpen, onFeature, onPin, onWatch, onUsedBy, onCode, history, onBack, highlight,
 }: {
   engine: EngineId; id: string; onOpen: (id: string, name: string) => void; onFeature: (p: Picked) => void; onPin: (p: Picked) => void;
-  onWatch: (p: Picked) => void; onUsedBy: (u: UsedTarget) => void; history: { id: string; name: string }[]; onBack: (i: number) => void; highlight?: string;
+  onWatch: (p: Picked) => void; onUsedBy: (u: UsedTarget) => void; onCode: (u: UsedTarget) => void; history: { id: string; name: string }[]; onBack: (i: number) => void; highlight?: string;
 }) {
   const { t } = useStore();
   const toast = useToast();
@@ -116,10 +116,11 @@ export function Inspector({
   // Used by asks about the class, not this object: a class page has the id, an object names its type.
   const cls = data.type === "class" ? data.title : data.type;
   const asks = engine !== "native" && !["GameObject", "Assembly", "Scene"].includes(cls);
-  const usedBy = (member?: Member) => onUsedBy({
+  const about = (member?: Member): UsedTarget => ({
     engine, on: data.type === "class" ? { id } : { type: { full: data.type } },
     name: member ? `${cls.split(".").pop()}.${member.name}` : cls, member: member?.name, isFunction: member?.kind === "method",
   });
+  const usedBy = (member?: Member) => onUsedBy(about(member));
 
   return (
     <>
@@ -193,6 +194,11 @@ export function Inspector({
                           {asks && m.type !== "value" && (
                             <Tip content="See what changes, reads or calls this">
                               <button className="btn ghost sm" aria-label={`Used by: ${m.name}`} onClick={() => usedBy(m)}>Used by</button>
+                            </Tip>
+                          )}
+                          {asks && m.kind === "method" && (
+                            <Tip content="See what this function does">
+                              <button className="btn ghost sm" aria-label={`Code: ${m.name}`} onClick={() => onCode(about(m))}>Code</button>
                             </Tip>
                           )}
                           {picked && !picked.isMethod && <IconBtn icon="eye" tip="Watch this value on Offsets & Log" onClick={() => onWatch(picked)} />}

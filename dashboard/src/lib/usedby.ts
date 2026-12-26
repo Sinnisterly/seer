@@ -1,5 +1,6 @@
 // "Used by" and the whole-game list it reads: waiting for answers, grouping rows.
-import type { SearchResult, TypeRef, TypesStatus, UsedHow, UsedRow } from "../protocol";
+import { pickMember } from "./refs";
+import type { EngineId, Inspection, SearchResult, TypeRef, TypesStatus, UsedHow, UsedRow } from "../protocol";
 import type { Transport } from "../transport/client";
 
 // Asks until done() says so. stop() also drops a reply that is already on its way.
@@ -67,4 +68,14 @@ export function groupUsed(rows: UsedRow[], dir: "to" | "from") {
 // or, under "What it uses", something that gets called.
 export function isFunctionRow(r: UsedRow, dir: "to" | "from") {
   return !!r.member && (dir === "from" ? r.how === "calls" : r.how !== "child" && r.how !== "typeof");
+}
+
+// A row only names a function. The open object's row has its parameters, so use that.
+export async function pickFunction(t: Pick<Transport, "request">, engine: EngineId, on: ClassRef, member: string) {
+  const at = await t.request<{ id: string }>("explorer.locate", { engine, ...on, member });
+  const data = await t.request<Inspection>("explorer.inspect", { engine, id: at.id });
+  const m = data.sections.flatMap((s) => s.members).find((x) => x.kind === "method" && x.name === member && x.editable);
+  const picked = m && pickMember(engine, data, m);
+  if (!m || !picked) throw new Error("Seer cannot call this function, or nothing it belongs to is in the game right now. Try another one, or try again in the game.");
+  return { picked, params: m.params };
 }

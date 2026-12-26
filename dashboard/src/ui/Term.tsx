@@ -19,6 +19,7 @@ export const glossary: Record<string, string> = {
   int32: "A whole number, like 100 or -5. Most counters (gold, ammo) use this.",
   esp: "Markers drawn over the game that show where things are, even behind walls.",
   radar: "A small round map in a corner of the screen. You are in the middle and dots show where things are.",
+  assembly: "The lowest level of code, the steps the processor runs. Hard to read, but it names the functions it calls.",
   float: "A number with decimals, like 87.5. Health, speed and timers usually use this.",
 };
 

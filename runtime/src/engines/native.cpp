@@ -9,6 +9,7 @@
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
 #include "self/self.hpp"
+#include "self/code.hpp"
 
 #include <windows.h>
 
@@ -151,6 +152,30 @@ public:
             return { { "title", s->name }, { "type", "struct" }, { "sections", json::array({ { { "name", "Fields" }, { "members", rows } } }) } };
         }
         throw std::runtime_error("pick a module, target or struct");
+    }
+
+    // Assembly of one function, with the calls Seer can name.
+    json code(const json& a) override
+    {
+        uintptr_t at = asked_address(a);
+        if (!at) return code::note("", "Pick a function or an address, such as Game.exe+0x1E40.");
+        const auto module = module_at(at);
+        const auto img = module ? Image::open(*module) : nullptr;
+        if (!img || !img->in_code(at)) return code::note(place(at), "That address is not program code.");
+        if (const auto start = start_of(*img, at)) at = *start;
+
+        std::vector<uintptr_t> targets;
+        code::Listing listing;
+        code::assembly(listing, at, nullptr, &targets);
+        std::set<uintptr_t> wanted(targets.begin(), targets.end());
+        wanted.insert(at);
+        const auto names = function_names(*img, wanted);
+        code::assembly(listing, at, [&](uintptr_t to) -> std::optional<code::Named> {
+            const auto it = names.find(to);
+            if (it == names.end()) return std::nullopt;
+            return code::Named{ it->second, { { "id", util::hex(to) } } };
+        });
+        return code::reply("asm", names.at(at), std::move(listing), "Native code has no source in it, so this is its assembly.");
     }
 
     json used_by(const json& a) override
