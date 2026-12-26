@@ -983,10 +983,14 @@ class Regression
         UnityEngine.Camera.allCameras = new UnityEngine.Camera[0];
     }
 
+    // On its own, so that nothing in GonePicture still holds the object.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void AddPicture() => Gallery.Items.Add(new FakeThing { art = new Picture() });
+
     // A picture whose object is gone answers with a note.
     static void GonePicture()
     {
-        Gallery.Items.Add(new FakeThing { art = new Picture() });
+        AddPicture();
         string holder = "{\"kind\":\"game\",\"icon\":\"art\",\"ref\":{\"class\":\"Regression+Gallery\",\"ns\":\"\",\"assembly\":\"\",\"field\":\"Items\"}}";
         var row = World("world.rows", "{\"source\":" + holder + "}").GetProperty("rows")[0];
         string value = row.GetProperty("value").GetRawText();
