@@ -171,12 +171,15 @@ int main(int argc, char**)
         return 0;
     }
     const fs::path base = self::snapshot_base();
+    const auto same_time = fs::file_time_type::clock::now();
     auto save = [&](const std::vector<types::Type>& list, const std::string& build) {
         self::Written out;
         auto writer = self::make_changes_writer({}, "il2cpp", "Fake", base, { build, "v" + build }, json::object());
         for (auto& t : list) writer->add(t);
         writer->finish(out);
         check(out.changes.empty() && out.files.empty(), "a list alone reports nothing");
+        // As if every save landed in the same clock tick, which a fast machine can do.
+        fs::last_write_time(fs::path(base) += L".il2cpp.types", same_time);
     };
     auto versions = [&] { return self::versions_list(fake)["versions"]; };
     auto labels = [&] {

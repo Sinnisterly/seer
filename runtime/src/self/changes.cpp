@@ -16,11 +16,13 @@
 #include "loathe/util.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <format>
 #include <map>
 #include <optional>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -29,6 +31,8 @@ namespace loathe::self {
 namespace fs = std::filesystem;
 
 namespace {
+
+std::atomic<unsigned> g_saves{ 0 };  // goes up when the saved lists move
 constexpr std::string_view kMagic = "SEERTYPES 1";
 constexpr size_t kKept = 5000;  // changes listed besides the user's own, which are all kept
 constexpr size_t kSent = 200;   // changes the dashboard gets
@@ -466,6 +470,7 @@ private:
             if (!ec && m_compare) m_old.in.open(m_lists[1], std::ios::binary);
         }
         if (m_out && !ec) fs::rename(m_part, m_lists[0], ec);
+        g_saves++;
         if (!m_out || ec) throw std::runtime_error("Could not save the type list to compare with next time. The disk may be full.");
     }
 
@@ -514,12 +519,13 @@ std::mutex& lists_mutex()
 ListInfo list_info(const fs::path& file)
 {
     // Checking a big list reads all of it, so the answer is kept until the file changes.
-    static std::map<fs::path, std::pair<std::pair<uintmax_t, fs::file_time_type>, ListInfo>> cache;
+    static std::map<fs::path, std::pair<std::tuple<uintmax_t, fs::file_time_type, unsigned>, ListInfo>> cache;
     static std::mutex mutex;
     std::error_code ec;
     const uintmax_t size = fs::file_size(file, ec);
     if (ec) return {};
-    const std::pair stamp{ size, fs::last_write_time(file, ec) };
+    // Two versions can have the same size and time.
+    const std::tuple stamp{ size, fs::last_write_time(file, ec), g_saves.load() };
     std::lock_guard lock(mutex);
     if (auto found = cache.find(file); found != cache.end() && found->second.first == stamp) return found->second.second;
     Saved saved;
