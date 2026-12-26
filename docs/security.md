@@ -15,6 +15,7 @@ The dashboard can read and write game memory and call functions, so the server i
 
 Known limits:
 
+- Seer warns when it sees the files of a well-known anti-cheat next to a game. It only checks the file names. It does not block, hide from or change an anti-cheat, and it cannot see every one.
 - Dashboard links contain a session key. Use the dashboard hotkey and keep links, screenshots and browser history private. Older logs may contain keys. Stop the game before sharing diagnostics and redact private details.
 - Local software with access to the game process may read the key.
 

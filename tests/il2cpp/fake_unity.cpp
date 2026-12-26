@@ -41,8 +41,14 @@ int main(int argc, char** argv)
         ShowWindow(wnd, SW_HIDE);
         ShowWindow(wnd, SW_SHOWNOACTIVATE);
     }
+    // With a UnityPlayer.dll next to it, that one looks the functions up, a little later.
+    HMODULE player = LoadLibraryW(L"UnityPlayer.dll");
     HMODULE ga = LoadLibraryW(L"GameAssembly.dll");
     if (!ga) return 2;
+    if (player) {
+        auto fill = (void (*)(HMODULE))GetProcAddress(player, "fake_player_fill");
+        std::thread([=] { Sleep(700); fill(ga); }).detach();
+    }
     auto setup = (void (*)())GetProcAddress(ga, "fake_setup");
     auto status = (void (*)(char*, int))GetProcAddress(ga, "fake_status");
     if (unattended) {

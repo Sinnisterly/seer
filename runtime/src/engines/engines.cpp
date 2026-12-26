@@ -26,6 +26,7 @@ void start()
         std::lock_guard lock(g_mutex);
         if (!g_engines.empty()) return;
     }
+    self::anticheat();  // the log line comes even if the dashboard is never opened
     const GameInfo* g = current_game();
     std::string kind = g ? util::lower(g->engine) : "native";
     if (kind == "detect" || kind.empty()) {

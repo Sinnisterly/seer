@@ -128,6 +128,13 @@ export function Home({ go, featCount, problems }: { go: Go; featCount: number; p
         </div>
       </div>
 
+      {g && g.anticheat?.length > 0 && (
+        <div className="banner-inline" role="note" style={{ marginBottom: 14 }}>
+          This game comes with {g.anticheat.join(" and ")}, which watches for cheating. Playing online with Seer can get your account banned.
+          It is your choice: Seer does not block anything and never touches the anti-cheat.
+        </div>
+      )}
+
       {g?.history && (
         <HistoryNote
           history={g.history} game={g.product || g.display} engine={g.engineName}

@@ -7,6 +7,7 @@
 #include "loathe/files.hpp"
 #include "loathe/game.hpp"
 #include "loathe/image.hpp"
+#include "loathe/log.hpp"
 #include "loathe/paths.hpp"
 #include "loathe/scan.hpp"
 #include "loathe/util.hpp"
@@ -223,6 +224,43 @@ bool engine_reported()
     return e && (e->id() == "native" || (e->ready() && !runtime_info().empty()));
 }
 
+// Anti-cheat files games ship with. Only their names are looked at; nothing is opened or changed.
+std::vector<std::string> anticheat_in(const fs::path& exe_folder)
+{
+    static constexpr std::pair<const wchar_t*, const char*> kKnown[] = {
+        { L"EasyAntiCheat", "Easy Anti-Cheat" }, { L"EasyAntiCheat_EOS_Setup.exe", "Easy Anti-Cheat" },
+        { L"start_protected_game.exe", "Easy Anti-Cheat" }, { L"BattlEye", "BattlEye" }, { L"EAAntiCheat.GameServiceLauncher.exe", "EA AntiCheat" },
+        { L"GameGuard", "nProtect GameGuard" }, { L"XignCode", "XIGNCODE3" }, { L"pbsvc.exe", "PunkBuster" } };
+    std::vector<std::string> out;
+    fs::path dir = exe_folder;
+    bool from_binaries = false;
+    for (int up = 0; up < 4; up++) {
+        for (auto& [file, name] : kKnown)
+            if (file_exists(dir / file) && std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
+        // Unreal and others keep the exe a few folders down: Game/Project/Binaries/Win64.
+        const std::string leaf = util::lower(util::narrow(dir.filename().wstring()));
+        const bool sub = leaf == "bin" || leaf == "binaries" || leaf == "win64" || leaf == "win32" || leaf == "x64" || leaf == "x86";
+        if (!sub && !from_binaries) break;
+        from_binaries = leaf == "binaries";
+        dir = dir.parent_path();
+    }
+    return out;
+}
+
+// Looked up once, and said once in the log. It warns and never blocks.
+const std::vector<std::string>& anticheat()
+{
+    static const std::vector<std::string> found = [] {
+        auto names = anticheat_in(exe_dir());
+        std::string list;
+        for (auto& n : names) list += (list.empty() ? "" : ", ") + n;
+        if (!names.empty())
+            log::warn("Runtime", "{} found next to the game. Playing online with Seer can get your account banned. Using it is your choice.", list);
+        return names;
+    }();
+    return found;
+}
+
 json game_info()
 {
     auto& m = detail::mod();
@@ -276,6 +314,7 @@ json game_info()
     }
     auto name_of = [](const auto& map, const std::string& k) { auto it = map.find(k); return it != map.end() ? it->second : k; };
     return {
+        { "anticheat", anticheat() },
         { "display", !product.empty() && m.detected ? product : g ? g->display : paths::exe_name() },
         { "id", g ? g->id : "" },
         { "listed", !m.detected },

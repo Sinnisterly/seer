@@ -59,6 +59,18 @@ foreach(missing from_type from_name)
     target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++)
   endif()
 endforeach()
+# Stand-ins for UnityPlayer.dll, for games whose GameAssembly exports are missing (64-bit only).
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  foreach(kind plain renamed no_getters)
+    set(target loathe_test_fake_player_${kind})
+    add_library(${target} SHARED ../il2cpp/fake_player.cpp)
+    set_target_properties(${target} PROPERTIES OUTPUT_NAME UnityPlayer
+      RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/out/fake_player_${kind}
+      ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/out/fake_player_${kind})
+    string(TOUPPER ${kind} define)
+    target_compile_definitions(${target} PRIVATE FAKE_PLAYER_${define})
+  endforeach()
+endif()
 if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_GENERATOR_PLATFORM MATCHES "ARM")
   target_sources(loathe_test_host PRIVATE fixture_x64.asm)
   target_compile_definitions(loathe_test_host PRIVATE SEER_MASM_FIXTURE)
@@ -110,6 +122,13 @@ if(WIN32 AND NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD AND LOATHE_ANY_G
         "$<TARGET_FILE:loathe_test_fake_ga_no_from_type>" "$<TARGET_FILE:loathe_test_fake_ga_no_from_name>"
         "${CMAKE_C_COMPILER}")
       set_tests_properties(seer.il2cpp_discover PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+      if(TARGET loathe_test_fake_player_plain)
+        add_test(NAME seer.il2cpp_exports COMMAND "${SEER_NODE}" "${PROJECT_SOURCE_DIR}/tests/il2cpp/exports.mjs"
+          "$<TARGET_FILE:loathe_test_fake_unity>" "$<TARGET_FILE:loathe_test_fake_ga>" "$<TARGET_FILE:seer>"
+          "$<TARGET_FILE:loathe_test_fake_player_plain>" "$<TARGET_FILE:loathe_test_fake_player_renamed>"
+          "$<TARGET_FILE:loathe_test_fake_player_no_getters>")
+        set_tests_properties(seer.il2cpp_exports PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+      endif()
     endif()
   endif()
 endif()
@@ -159,6 +178,10 @@ if(MSVC AND NOT CMAKE_CROSSCOMPILING)
   target_include_directories(seer_menu_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
   add_test(NAME seer.menu COMMAND seer_menu_test ${CMAKE_CURRENT_SOURCE_DIR}/menu_rows.json)
   add_test(NAME seer.menu_player COMMAND seer_menu_test - player)
+  add_executable(seer_anticheat_test anticheat.cpp)
+  target_link_libraries(seer_anticheat_test PRIVATE loathe_runtime)
+  target_include_directories(seer_anticheat_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
+  add_test(NAME seer.anticheat COMMAND seer_anticheat_test)
   add_executable(seer_world_test world.cpp)
   target_link_libraries(seer_world_test PRIVATE loathe_runtime)
   add_test(NAME seer.world COMMAND seer_world_test)

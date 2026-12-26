@@ -157,6 +157,7 @@ export interface GameInfo {
   graphics: string; graphicsName: string; graphicsConfirmed: boolean; arch: string;
   history?: GameHistory;
   trace_crash?: string[];   // functions that were being traced when the game last closed
+  anticheat: string[];      // anti-cheats shipped with the game, by name
 }
 export interface GameHistory {
   state: "waiting" | "new" | "same" | "changed";

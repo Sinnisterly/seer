@@ -335,6 +335,12 @@ void build()
     cls(core, "System", "FlagsAttribute", g_object);
     g_string = cls(core, "System", "String", g_object, 0x0E);
     g_int = cls(core, "System", "Int32", g_object, 0x08);
+    if (getenv("FAKE_CORE_FIELDS")) {  // what Seer learns the layout of a field from
+        Class* c = cls(core, "System", "Char", g_object, 0x03);
+        field(g_string, "m_stringLength", g_int, 4);
+        field(g_string, "m_firstChar", c, 2);
+        field(g_int, "m_value", g_int, 4);
+    }
     g_float = cls(core, "System", "Single", g_object, 0x0C);
     g_bool = cls(core, "System", "Boolean", g_object, 0x02);
     g_void = cls(core, "System", "Void", g_object, 0x01);

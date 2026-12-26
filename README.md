@@ -130,7 +130,7 @@ Any of these can be deleted or hand-edited. A missing file means defaults. A bro
 - The DLLs are not signed, so antivirus software may flag or remove them.
 - This beta is built and tested with Visual Studio only. The MinGW builds are untested.
 - A 64-bit DLL does not load in a 32-bit game, or the other way around. The game then fails to start with error 0xc000007b. Use the other DLL.
-- IL2CPP: obfuscated names stay obfuscated. If a game hides the `il2cpp_` functions, the Explorer stays off.
+- IL2CPP: obfuscated names stay obfuscated. If a game hides the `il2cpp_` functions, 64-bit games get other ways to find them; if none can be trusted, and in 32-bit games, the Explorer stays off.
 - GDScript games on Godot older than 4.1: Seer only reads values at offsets you enter, after you find the SceneTree address by hand.
 - When Seer cannot draw inside a game, its menu opens in a window on top, which needs windowed or borderless mode.
 
@@ -141,7 +141,7 @@ This table lists only the tests recorded in this repository.
 | Engine | Tested with | Real game |
 | --- | --- | --- |
 | Unity (Mono) | Valheim 1.0.32 | Valheim, Citizen Sleeper 2 |
-| Unity (IL2CPP) | a fake `GameAssembly.dll` test program | Vampire Survivors 1.17 |
+| Unity (IL2CPP) | a fake `GameAssembly.dll` test program | Vampire Survivors 1.17, Tale of Immortal |
 | Unreal 4 and 5 | a fake game with the layouts of UE4.18 to 5.8 | Dragon Quest XI (UE4), Pseudoregalia, Hellblade |
 | Unreal 3 | no recorded test | Not tested in a real game |
 | Godot GDScript 4.1+ | a small test project in Godot 4.1.4, 4.3, 4.8 and 32-bit 4.8 | Not tested in a real game |

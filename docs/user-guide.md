@@ -45,8 +45,12 @@ Godot loads `winmm.dll` or `dinput8.dll`, so rename the file to one of those. Go
 Seer reads the game's classes from the running game. The game has already decrypted them, so an encrypted `global-metadata.dat` does not get in the way. Some limits stay:
 
 - Names the developer obfuscated stay obfuscated.
-- A few games hide or rename the `il2cpp_` functions. Seer then says so in `seer.log` and the Explorer stays off. The native tools and the value scanner still work.
+- A few games hide or rename the `il2cpp_` functions. In 64-bit games Seer then gets them another way: from the list `UnityPlayer.dll` keeps for itself, or from the game's own data. `seer.log` says which way it used. If none of them can be trusted, the Explorer stays off and the log says what was missing. The native tools and the value scanner still work.
 - Games with anti-cheat may block or ban any injected DLL. Only use Seer in single player games.
+
+### Anti-cheat warning
+
+If Seer finds the files of a well-known anti-cheat next to the game (Easy Anti-Cheat, BattlEye, EA AntiCheat, nProtect GameGuard, XIGNCODE3 or PunkBuster), the Home page and `seer.log` say which one. Playing online with Seer can get your account banned. It is your choice: Seer does not block anything and never touches the anti-cheat. Not finding one does not mean a game has none. Some games may also check for mods themselves. Phasmophobia, for example, stops working a few seconds after it starts with Seer, and works without it. We think that is a check of its own, but have not proven it. Seer does not try to get around such checks.
 
 ## Start here
 

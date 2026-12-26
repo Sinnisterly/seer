@@ -28,6 +28,7 @@
 #include <bit>
 #include <windows.h>
 #include "core/internal.hpp"
+#include "engines/il2cpp_exports.hpp"
 #include "self/code.hpp"
 
 #include <algorithm>
@@ -180,26 +181,27 @@ class Il2cppEngine : public Engine
 public:
     explicit Il2cppEngine(HMODULE mod) : m_mod(mod)
     {
-#define L(name) m_api.name = reinterpret_cast<decltype(m_api.name)>(GetProcAddress(mod, "il2cpp_" #name));
-        L(domain_get) L(thread_attach) L(thread_current) L(thread_detach) L(domain_get_assemblies) L(assembly_get_image) L(image_get_name)
-        L(image_get_class_count) L(image_get_class) L(class_get_name) L(class_get_namespace) L(class_get_parent)
-        L(class_get_fields) L(class_get_methods) L(class_get_properties) L(class_from_name) L(class_get_type) L(class_from_type)
-        L(class_is_enum) L(class_enum_basetype) L(class_is_valuetype) L(class_value_size) L(class_get_flags) L(class_is_interface) L(class_has_attribute)
-        L(class_get_declaring_type) L(class_instance_size) L(class_get_interfaces) L(class_get_events) L(class_get_nested_types) L(class_get_element_class) L(class_array_element_size) L(class_is_assignable_from)
-        L(field_get_name) L(field_get_offset) L(field_get_type) L(field_get_flags) L(field_static_get_value)
-        L(field_static_set_value) L(property_get_name) L(property_get_get_method) L(property_get_set_method)
-        L(type_get_name) L(type_get_type) L(type_get_object) L(type_is_byref)
-        L(method_get_name) L(method_get_param_count) L(method_get_param) L(method_get_param_name) L(method_get_return_type)
-        L(method_get_flags) L(method_is_generic) L(runtime_invoke) L(object_get_class) L(object_unbox) L(string_new) L(object_new) L(gchandle_new_weakref) L(gchandle_get_target) L(gchandle_free)
-        L(array_length) L(gc_wbarrier_set_field) L(format_exception) L(free)
+#define R(name) { #name, reinterpret_cast<void**>(&m_api.name), true },
+#define L(name) { #name, reinterpret_cast<void**>(&m_api.name), false },
+        const std::vector<il2cpp::Function> functions = {
+        R(domain_get) R(thread_attach) R(domain_get_assemblies) R(assembly_get_image) R(image_get_name) R(image_get_class_count) R(image_get_class)
+        R(class_get_name) R(class_get_namespace) R(class_get_parent) R(class_get_fields) R(class_get_methods) R(field_get_name) R(field_get_offset)
+        R(field_get_type) R(field_get_flags) R(type_get_type) R(method_get_name) R(method_get_param_count) R(method_get_flags)
+        R(method_get_return_type) R(runtime_invoke) R(object_get_class) R(object_unbox)
+        L(thread_current) L(thread_detach) L(class_get_properties) L(class_from_name) L(class_get_type) L(class_from_type) L(class_is_enum)
+        L(class_enum_basetype) L(class_is_valuetype) L(class_value_size) L(class_get_flags) L(class_is_interface) L(class_has_attribute)
+        L(class_get_declaring_type) L(class_instance_size) L(class_get_interfaces) L(class_get_events) L(class_get_nested_types)
+        L(class_get_element_class) L(class_array_element_size) L(class_is_assignable_from) L(field_static_get_value) L(field_static_set_value)
+        L(property_get_name) L(property_get_get_method) L(property_get_set_method) L(type_get_name) L(type_get_object) L(type_is_byref)
+        L(method_get_param) L(method_get_param_name) L(method_is_generic) L(string_new) L(object_new) L(gchandle_new_weakref) L(gchandle_get_target)
+        L(gchandle_free) L(array_length) L(gc_wbarrier_set_field) L(format_exception) L(free)
+        };
+#undef R
 #undef L
-        m_ok = m_api.domain_get && m_api.thread_attach && m_api.domain_get_assemblies && m_api.assembly_get_image &&
-               m_api.image_get_name && m_api.image_get_class_count && m_api.image_get_class && m_api.class_get_name &&
-               m_api.class_get_namespace && m_api.class_get_parent && m_api.class_get_fields && m_api.class_get_methods &&
-               m_api.field_get_name && m_api.field_get_offset && m_api.field_get_type && m_api.field_get_flags &&
-               m_api.type_get_type && m_api.method_get_name && m_api.method_get_param_count && m_api.method_get_flags &&
-               m_api.method_get_return_type && m_api.runtime_invoke && m_api.object_get_class && m_api.object_unbox;
-        if (!m_ok) log::warn("Unity", "GameAssembly.dll is missing il2cpp exports (the game may hide or rename them), so the explorer stays off");
+        const std::string missing = il2cpp::find(mod, functions);
+        m_ok = missing.empty();
+        if (!m_ok) log::warn("Unity", "Could not find these il2cpp functions, so the explorer stays off: {}{}", missing,
+                             P == 8 ? "" : " (32-bit games are only read from the export table)");
         if (!m_ok) return;
         // A loaded module can precede the first Unity frame. Never probe a domain on the loader worker.
         const auto deadline = GetTickCount64() + 15000;

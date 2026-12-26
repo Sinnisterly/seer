@@ -15,13 +15,13 @@ type Args = Record<string, Json>;
 type Emit = (event: string, data: unknown) => void;
 
 // Which situation the mock pretends to be in. In a browser: ?history=new and ?menu=1.
-export interface MockOptions extends Step6Options { history?: GameHistory["state"]; mainMenu?: boolean; engine?: string; world?: "no"; crash?: boolean; changes?: DumpChanges["state"]; failed?: boolean }
+export interface MockOptions extends Step6Options { history?: GameHistory["state"]; mainMenu?: boolean; engine?: string; world?: "no"; crash?: boolean; anticheat?: boolean; changes?: DumpChanges["state"]; failed?: boolean }
 
 export function fromUrl(): MockOptions {
   const q = new URLSearchParams(globalThis.location?.search ?? "");
   return {
     history: (q.get("history") as GameHistory["state"] | null) ?? undefined, mainMenu: q.has("menu"),
-    engine: q.get("engine") ?? undefined, world: q.get("world") === "no" ? "no" : undefined, crash: q.has("crash"), list: q.get("list") ?? undefined, usedby: q.get("usedby") ?? undefined, versions: q.get("versions") ?? undefined, changes: (q.get("changes") as DumpChanges["state"] | null) ?? undefined, failed: q.has("failed"),
+    engine: q.get("engine") ?? undefined, world: q.get("world") === "no" ? "no" : undefined, crash: q.has("crash"), list: q.get("list") ?? undefined, usedby: q.get("usedby") ?? undefined, versions: q.get("versions") ?? undefined, changes: (q.get("changes") as DumpChanges["state"] | null) ?? undefined, failed: q.has("failed"), anticheat: q.has("anticheat"),
   };
 }
 
@@ -194,6 +194,7 @@ export class SelfFind {
       display: "Mock Game (all engines)", id: "mock", listed: true, universal: false, exe: "ExampleGame.exe", folder: "C:\\Games\\Mock",
       product: "Example Game", company: "Mock Studio", version: "1.4.2.0", build: "1.4.2.0 pe-6578A1F0",
       engine: this.engine, engineName: engineNames[this.engine], engineVersion: "2022.3.21f1", scripting: "Mono (C#)",
+      anticheat: (this.h.options ?? fromUrl()).anticheat ? ["Easy Anti-Cheat"] : [],
       graphics: "dx11", graphicsName: "DirectX 11", graphicsConfirmed: true, arch: "x64",
       history: {
         state: this.history, firstSeen: "2026-12-01T18:30:00Z", lastSeen: "2026-12-20T21:05:00Z", launches: this.history === "new" ? 1 : 6,

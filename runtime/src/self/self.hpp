@@ -21,6 +21,8 @@ bool rtti_types(const types::Sink& sink);  // C++ classes found through RTTI. Fa
 std::string detect_engine();
 std::string unreal_build_version();
 json game_info();                 // everything the Home page shows
+std::vector<std::string> anticheat_in(const std::filesystem::path& exe_folder);  // names of the anti-cheats shipped there
+const std::vector<std::string>& anticheat();  // the same for this game, logged once
 std::string graphics();           // dx11, dx12, vulkan, opengl, dx9 or ""
 void set_graphics(const std::string& api, bool confirmed);  // the overlay confirms what actually draws
 std::string version_string(const std::filesystem::path& file, const wchar_t* key);  // StringFileInfo value
