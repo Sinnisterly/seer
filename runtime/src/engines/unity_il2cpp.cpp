@@ -404,7 +404,14 @@ public:
                      { "sections", json::array({ section(id.rfind("asm:", 0) == 0 ? "Namespaces" : "Classes", rows) }) } };
         }
         if (void* k = cls_from_id(id)) return on_main([&] { return class_page(k); });
-        if (uintptr_t o = obj_from_id(id)) return on_main([&] { return object_page(o); });
+        if (uintptr_t o = obj_from_id(id)) return on_main([&] {
+            json page = object_page(o);
+            // A script may name one of the engine's own values. The page leaves those out as clutter.
+            if (const std::string name = a.value("member", ""); !name.empty())
+                if (void* get = find_method(class_of(o), "get_" + name, 0); get && !is_static(get))
+                    page["sections"].push_back(section("Asked for", json::array({ member(name, friendly(m_api.method_get_return_type(get)), prop_value({ .get = get }, o)) })));
+            return page;
+        });
         throw std::runtime_error("pick a class or object");
     }
 
@@ -484,6 +491,49 @@ public:
             }
         }
         return { { "classes", out } };
+    }
+
+    json script_chain(const json& a) override
+    {
+        Operation lock(*this);
+        need();
+        load_images();
+        const std::string id = a.value("id", "");
+        return on_main([&]() -> json {
+            void* k = cls_from_id(id);
+            if (uintptr_t o = obj_from_id(id)) k = class_of(o);
+            if (!k) return nullptr;
+            json out = json::array();
+            for (; k; k = m_api.class_get_parent(k)) out.push_back(full_name(k));
+            return out;
+        });
+    }
+
+    json script_find(const json& a) override
+    {
+        Operation lock(*this);
+        need();
+        load_images();
+        const std::string name = a.value("name", "");
+        const size_t limit = a.value("limit", size_t{ 1 });
+        return on_main([&]() -> json {
+            void* k = nullptr;
+            for (void* img : m_images) {
+                for (void* c : classes_of(img)) {
+                    if (full_name(c) == name) { k = c; break; }
+                    if (!k && class_label(c) == name) k = c;
+                }
+                if (k && full_name(k) == name) break;
+            }
+            if (!k) return nullptr;
+            json objects = json::array();
+            std::vector<uintptr_t> found;
+            if (is_a(k, unity_class("Object"))) found = instances(k, limit);
+            if (found.empty())
+                if (uintptr_t o = find_instance(k, true)) found.push_back(o);
+            for (uintptr_t o : found) objects.push_back({ { "id", obj_id(o) }, { "name", obj_title(o) } });
+            return json{ { "type", cls_id(k) }, { "objects", objects } };
+        });
     }
 
     json class_info(const json& a) override

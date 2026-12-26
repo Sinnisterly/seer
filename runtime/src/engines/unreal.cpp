@@ -433,6 +433,54 @@ public:
         return result;
     }
 
+    json script_chain(const json& a) override
+    {
+        std::lock_guard lock(m_mutex);
+        need_ready();
+        uintptr_t o = obj_from_id(a.value("id", ""));
+        if (!o || !registered_object(o)) return nullptr;
+        json out = json::array();
+        // A class object answers for the class it describes as well as for what it is.
+        for (uintptr_t from : { is_class(o) ? o : 0, class_of(o) }) {
+            Walk bases;
+            for (uintptr_t c = from; bases.visit(c); c = super_of(c)) out.push_back(name_of(c));
+        }
+        return out;
+    }
+
+    json script_find(const json& a) override
+    {
+        std::lock_guard lock(m_mutex);
+        need_ready();
+        const std::string name = a.value("name", "");
+        const size_t limit = a.value("limit", size_t{ 1 });
+        std::map<uintptr_t, bool> matches;
+        auto match = [&](uintptr_t c) {
+            auto [it, fresh] = matches.try_emplace(c, false);
+            Walk bases;
+            for (uintptr_t s = c; fresh && !it->second && bases.visit(s); s = super_of(s)) it->second = name_of(s) == name;
+            return it->second;
+        };
+        json objects = json::array();
+        std::set<uintptr_t> seen;
+        uintptr_t type = 0;
+        auto add = [&](uintptr_t o) {
+            if (objects.size() >= limit || !match(class_of(o)) || name_of(o).starts_with("Default__") || is_template(o) || !seen.insert(o).second) return;
+            type = type ? type : class_of(o);
+            objects.push_back({ { "id", obj_id(o) }, { "name", name_of(o) } });
+        };
+        for (auto o : local_objects()) add(o);  // the player's own first
+        for (auto o : all_objects()) {
+            if (objects.size() >= limit) break;
+            add(o);
+        }
+        if (objects.empty())
+            for (auto o : all_objects())
+                if (o && is_class(o) && name_of(o) == name) { type = o; break; }
+        if (!type) return nullptr;
+        return { { "type", obj_id(type) }, { "objects", objects } };
+    }
+
     json classes(const json& a) override
     {
         std::lock_guard lock(m_mutex);

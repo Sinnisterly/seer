@@ -14,7 +14,7 @@ In game, the top left shows "Ctrl+F8 opens the web dashboard - Ready". It says *
 
 ## Uninstalling
 
-Close the game. In the game's folder, delete the DLL you added, under whatever name you gave it. Then delete the files Seer wrote: `seer.ini`, `seer.log`, `seer.prev.log`, `mod_offsets.json`, any `mod_offsets(date_time).json`, `mod_features.json`, `mod_menu.json`, `seer_menu.json`, the `mod_menu_files` and `dump` folders, and any `.bak` or `.broken.*` copies of these. An exported menu DLL also writes `seer_player.json`. If you replaced a file that was already there, put your backup back.
+Close the game. In the game's folder, delete the DLL you added, under whatever name you gave it. Then delete the files Seer wrote: `seer.ini`, `seer.log`, `seer.prev.log`, `mod_offsets.json`, any `mod_offsets(date_time).json`, `mod_features.json`, `mod_menu.json`, `mod_scripts.json`, `seer_menu.json`, the `mod_menu_files` and `dump` folders, and any `.bak` or `.broken.*` copies of these. An exported menu DLL also writes `seer_player.json`. If you replaced a file that was already there, put your backup back.
 
 If the game's folder was not writable, those files are in `%AppData%\Seer\` instead. Seer also keeps one small record per game in `%AppData%\Seer\games\`. Press **Forget this game** on Start here to delete it, or delete the folder. .NET and Godot C# games also leave a copy of the C# bridge in `%TEMP%\Seer\`.
 
@@ -179,6 +179,60 @@ The other boxes under **More options**:
 
 Favorites, pins, profiles and spots are stored on the player's PC. They are not part of the menu you share. The star, pin, search and notices need Seer's own menu. The simpler menu drawn by the game's own UI does not have all of them.
 
+### Advanced: scripts
+
+A script is a short [Lua](https://www.lua.org) program for things the pieces cannot do. In Menu Builder, open **Advanced: scripts** and add an empty one or an example:
+
+| Example | What it does |
+| --- | --- |
+| Heal on a key | Press H to fill your health |
+| Repeating refill | Every 2 seconds, tops your gold up to 500 |
+| Text on the screen | Writes a line in the top left corner |
+| Menu button | Adds a button to the menu that gives 100 gold |
+
+The names in the examples are made up. Change them to the names in your game. Press **Run** to try a script and **Stop** to end it. The log shows errors with their line number. In the game, each script is a switch in the menu, with the controls it added under it.
+
+> A script from someone else can still change or damage the game and its saves, using the game's own functions. Only turn on scripts from people you trust, and read them first. Back up your saves.
+
+Scripts that arrive in a shared menu are off until you turn them on. An exported player DLL holds only the scripts you turned on, and they start on for the player.
+
+Everything a script can use from Seer:
+
+| Function | What it does |
+| --- | --- |
+| `seer.find("Class.value")` | Finds a class or one of its values by name. Returns nothing and the reason when it is not there |
+| `seer.find(object, "value")` | The same, on an object you already have |
+| `seer.all("Class", limit)` | A list of the live objects of a class, up to 500 |
+| `seer.get(value)` or `seer.get(object, "value")` | Reads a value |
+| `seer.set(value, new)` or `seer.set(object, "value", new)` | Changes a value |
+| `seer.call(function, ...)` or `seer.call(object, "function", ...)` | Calls a function and returns its result |
+| `seer.feature("name")` | One of your features, with `:on()`, `:off()` and `:set(number)` |
+| `seer.every(seconds, fn)` | Runs `fn` again and again, at least 0.05 seconds apart |
+| `seer.on_key("H", fn)` | Runs `fn` when the key is pressed, for example `"F5"` or `"Ctrl+H"` |
+| `seer.notify("text")` | Shows a notice and writes it to the log |
+| `seer.log(...)` | Writes to the script log. `print` does the same |
+| `seer.draw(fn)` | Calls `fn(d)` about 30 times a second to draw on screen. `d.width` and `d.height` are the screen size |
+| `d:text(x, y, text, color)` | Writes text. A color looks like `"#3ddc84"` and is white when left out |
+| `d:box(x, y, width, height, color)` | Draws a box |
+| `d:line(x1, y1, x2, y2, color)` | Draws a line |
+| `d:circle(x, y, radius, color)` | Draws a circle |
+| `seer.world.camera()` | The camera's `pos`, `forward`, `up` and `fov`, or nothing |
+| `seer.world.player()` | Where the player is (`x`, `y`, `z`) and the `map`, or nothing |
+| `seer.world.project(x, y, z)` | Where that point is on screen, or nothing when it cannot be seen |
+| `seer.menu.button("title", fn)` | Adds a button |
+| `seer.menu.toggle("title", fn)` | Adds a switch. `fn` gets true or false |
+| `seer.menu.slider("title", min, max, start, fn)` | Adds a slider. `fn` gets the number |
+
+Limits:
+
+- Each run (the first run, a timer, a key or a draw) stops after 2 seconds.
+- A script can use 32 MB of memory and be 200 KB long.
+- At most 8 scripts run at once.
+- A script can have 50 timers, 50 keys, 50 draw functions and 50 controls, and draw 500 shapes.
+- A script that fails or takes too long is turned off.
+- Stopping a script puts back the features it switched. Values it changed with `seer.set` stay changed.
+
+Blocked: a script gets only Lua's basic, text, table, math, UTF-8 and coroutine functions. It cannot load other code. Seer also refuses the parts of a game it knows can reach files, the internet, other programs or any function by its name, such as .NET file and network classes, engine console commands and Unreal save slot functions. A game is large and that list may miss something.
 
 ### Change how it looks
 

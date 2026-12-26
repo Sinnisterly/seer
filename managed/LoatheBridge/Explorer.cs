@@ -200,7 +200,7 @@ namespace Loathe.Bridge
 
         public static object Inspect(Dictionary<string, object> a)
         {
-            string id = J.Str(a, "id");
+            string id = J.Str(a, "id"), only = a.ContainsKey("member") ? J.Str(a, "member") : null;
             var st = TypeOf(id);
             if (st != null) return Statics(st);
             if (id.StartsWith("scene:")) return Scene(id);
@@ -221,7 +221,7 @@ namespace Loathe.Bridge
                     kids.Add(r);
                 }
                 sections.Add(Section("Node", info));
-                sections.Add(Section("Fields", Members(o, o.GetType(), false, id, path)));
+                sections.Add(Section("Fields", Members(o, o.GetType(), false, id, path, only)));
                 sections.Add(Section("Methods", Methods(o.GetType(), false)));
                 sections.Add(Section("Children", kids));
                 return J.Obj("title", GodotApi.Name(o) + " (" + o.GetType().Name + ")", "type", o.GetType().FullName, "instance", path, "address", id, "sections", sections);
@@ -253,7 +253,7 @@ namespace Loathe.Bridge
                 sections.Add(Section("Components", comps));
                 return J.Obj("title", Unity.Name(o), "type", "GameObject", "address", id, "sections", sections);
             }
-            sections.Add(Section("Fields", Members(o, o.GetType(), false, id, path)));
+            sections.Add(Section("Fields", Members(o, o.GetType(), false, id, path, only)));
             sections.Add(Section("Methods", Methods(o.GetType(), false)));
             var en = o as IEnumerable;
             if (en != null && !(o is string))
@@ -431,15 +431,17 @@ namespace Loathe.Bridge
                 row["link"] = row["link"] + "|" + path;
         }
 
-        static List<object> Members(object o, Type type, bool statics, string owner, string path = null)
+        // only: this one value, the engine's own included. The page leaves those out as clutter.
+        static List<object> Members(object o, Type type, bool statics, string owner, string path = null, string only = null)
         {
             var rows = new List<object>();
             var seen = new HashSet<string>();
             var prefix = statics ? "static:" + type.FullName + "::" : path == null ? null : path + ".";
-            for (var t = type; t != null && (statics ? t == type : !StopAt(t) || t == type); t = t.BaseType)
+            for (var t = type; t != null && (only != null ? t != typeof(object) : statics ? t == type : !StopAt(t) || t == type); t = t.BaseType)
             {
                 foreach (var f in t.GetFields(Unity.All))
                 {
+                    if (only != null && f.Name != only) continue;
                     if (f.IsStatic != statics || f.Name.Contains("<") || Hidden(f) || !seen.Add(f.Name)) continue;
                     object v;
                     try { v = f.GetValue(o); } catch (Exception e) { v = "(error: " + e.Message + ")"; }
@@ -450,6 +452,7 @@ namespace Loathe.Bridge
                 }
                 foreach (var p in t.GetProperties(Unity.All))
                 {
+                    if (only != null && p.Name != only) continue;
                     var get = p.GetGetMethod(true);
                     if (get == null || get.IsStatic != statics || p.GetIndexParameters().Length > 0 || SkipProps.Contains(p.Name) || Hidden(p) || !seen.Add(p.Name)) continue;
                     object v;
@@ -562,6 +565,74 @@ namespace Loathe.Bridge
                 return res;
             }
             throw new ArgumentException("no method " + name + " with " + args.Count + " parameters");
+        }
+
+        // The class and every base class, so the runtime can refuse what scripts must not touch.
+        public static object ScriptChain(Dictionary<string, object> a)
+        {
+            string id = J.Str(a, "id");
+            var type = TypeOf(id);
+            if (type == null) type = Resolve(id).GetType();
+            var chain = new List<object>();
+            for (; type != null; type = type.BaseType) chain.Add(type.FullName ?? type.Name);
+            return chain;
+        }
+
+        static readonly Dictionary<string, Type> ScriptTypes = new Dictionary<string, Type>();
+        static int scriptAssemblies;
+
+        // A full name, or a short one. Of several types with that short name, one that can be in the
+        // scene comes first, then the game's own, then one that is not inside another type.
+        static Type ScriptType(string name)
+        {
+            var asms = AppDomain.CurrentDomain.GetAssemblies();
+            lock (ScriptTypes)
+            {
+                Type found;
+                if (scriptAssemblies != asms.Length || ScriptTypes.Count > 1000) ScriptTypes.Clear();
+                scriptAssemblies = asms.Length;
+                if (ScriptTypes.TryGetValue(name, out found)) return found;
+                int best = -1;
+                foreach (var asm in asms)
+                {
+                    Type[] types;
+                    try { types = asm.GetTypes(); }
+                    catch (ReflectionTypeLoadException e) { types = e.Types; }
+                    catch { continue; }
+                    foreach (var t in types)
+                    {
+                        if (t == null || t.Name != name && t.FullName != name) continue;
+                        int score = t.FullName == name ? 8 : (Unity.Findable(t) ? 4 : 0) + (Discover.IsGameAssembly(asm) ? 2 : 0) + (t.IsNested ? 0 : 1);
+                        if (score > best) { best = score; found = t; }
+                    }
+                }
+                return ScriptTypes[name] = found;
+            }
+        }
+
+        public static object ScriptFind(Dictionary<string, object> a)
+        {
+            string name = J.Str(a, "name");
+            int limit = (int)J.Num(a, "limit", 1);
+            var found = ScriptType(name);
+            if (found == null) return null;
+            var objects = new List<object>();
+            var live = new List<object>();
+            if (Unity.UObject != null && Unity.UObject.IsAssignableFrom(found) || Unity.IsGodotNodeType(found))
+                foreach (var o in Unity.FindAll(found) ?? new object[0]) live.Add(o);
+            if (live.Count == 0)
+            {
+                object one = null;
+                try { one = Refs.Instance(found, new Dictionary<string, object>()); }
+                catch { }
+                if (one != null) live.Add(one);
+            }
+            foreach (var o in live)
+            {
+                if (objects.Count >= limit) break;
+                objects.Add(J.Obj("id", Id(o), "name", Unity.IsUnityObject(o) || GodotApi.IsObject(o) ? Unity.Name(o) : found.Name));
+            }
+            return J.Obj("type", "t:" + found.AssemblyQualifiedName, "objects", objects);
         }
 
         public static object Classes(Dictionary<string, object> a)

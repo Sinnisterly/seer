@@ -513,6 +513,7 @@ namespace Loathe.Bridge
             {
                 if (Button(label)) Act("op", "trigger", "id", id);
             }
+            else if (J.Bool(it, "bare")) Label(label);  // a script's slider: only its value
             else
             {
                 bool on = true.Equals(State.Shown(key + ":on", J.Bool(it, "enabled"), Environment.TickCount));

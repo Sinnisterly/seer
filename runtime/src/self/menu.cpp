@@ -19,6 +19,7 @@
 #include "loathe/log.hpp"
 #include "loathe/menu.hpp"
 #include "loathe/paths.hpp"
+#include "loathe/script.hpp"
 #include "loathe/settings.hpp"
 #include "loathe/util.hpp"
 #include "loathe/world.hpp"
@@ -138,7 +139,7 @@ json clean(const json& in, std::vector<std::string>* problems)
                 const std::string type = str(it, "type", at).value_or("");
                 const bool piece = type == "grid" || type == "spots" || type == "esp" || type == "radar" || type == "aim";
                 if (!piece && type != "feature" && type != "text" && type != "header" && type != "separator" && type != "all-features" &&
-                    type != "section" && type != "subtab" && type != "reset") {
+                    type != "section" && type != "subtab" && type != "reset" && type != "script") {
                     bad(at + "skipped, unknown type");
                     continue;
                 }
@@ -155,6 +156,11 @@ json clean(const json& in, std::vector<std::string>* problems)
                     else bad(at + "style " + *v + " is not known");
                 }
                 if (auto v = str(it, "help", at)) item["help"] = util::cut(*v, 200);
+                // Scripts (self/script.cpp). Renderers skip the item: it is drawn from script::latest_rows().
+                if (type == "script" && !script::clean_item(it, item)) {
+                    bad(at + "skipped, a script needs an id and at most 200 KB of text");
+                    continue;
+                }
                 if (type == "section" && it.contains("folded")) {
                     if (it["folded"].is_boolean()) item["folded"] = it["folded"];
                     else bad(at + "folded is not true or false");

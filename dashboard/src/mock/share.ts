@@ -1,4 +1,5 @@
 // The mock's side of sharing menus: share.get, menu.open.check, menu.open and its undo.
+import { packScripts } from "../lib/scripts";
 import type { FeatureDef, MenuItem, MenuTab, OpenCheck, OpenResult } from "../protocol";
 import { usedFiles } from "../lib/menuFiles";
 import { DEFAULT_LOOK, fillLook } from "../lib/menuLooks";
@@ -101,6 +102,7 @@ export class ShareMock {
         };
       }),
       pages: pages.map((p) => p.name),
+      scripts: packScripts(menu),
       room: (this.h.layout().tabs as MenuTab[]).length + pages.length <= 12,
       hasLook: !!menu.look && stable(fillLook(menu.look)) !== stable(DEFAULT_LOOK),
       problems: [],

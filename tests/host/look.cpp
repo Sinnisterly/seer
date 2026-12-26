@@ -439,6 +439,16 @@ void pieces(const json& base)
     todo = { "piece:spots" };
     shot(render(light, 640, 900, 1), "menu-light.png");
 
+    // A script's switch, button, toggle and slider are rows like the rest.
+    json script = whole;
+    json sw = row("script:s:a", "Auto loot", false), tg = row("script:s:c", "Loot gold too", false), sl = slider("script:s:d", "Loot distance");
+    tg["enabled"] = false;
+    sl["bare"] = true;
+    script["tabs"] = json::array({ { { "name", "Script" }, { "items", json::array({ sw, button("script:s:b", "Loot everything now"), tg, sl }) } } });
+    s = render(script, 640, 500, 1, ImVec2(0, 0));
+    CHECK(!spots_of.count("script:s:a:star"));
+    CHECK(spots_of.count("script:s:c") && !spots_of.count("script:s:d") && spots_of.count("script:s:d:value"));  // a slider has no switch
+    shot(s, "menu-script.png");
 }
 }
 

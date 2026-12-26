@@ -1,6 +1,8 @@
 // ESP, radar and the aim circle, drawn behind the menu from the newest world sample.
 #pragma once
 #include "loathe/world.hpp"
+#include "imgui.h"
+#include "loathe/script.hpp"
 #include "skin.hpp"
 
 #include <cmath>

@@ -429,6 +429,11 @@ namespace Loathe.Bridge
                 main = Button(line, "", () => GodotMenu.Act("op", "trigger", "id", id));
                 parts.Add(m => Text(main, MenuRows.Label(m)));
             }
+            else if (J.Bool(now, "bare"))  // a script's slider: only its value
+            {
+                main = GodotMenu.Add(line, "Label", "");
+                parts.Add(m => Text(main, MenuRows.Label(m)));
+            }
             else
             {
                 object check = null;

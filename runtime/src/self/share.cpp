@@ -12,6 +12,7 @@
 #include "loathe/log.hpp"
 #include "loathe/menu.hpp"
 #include "loathe/paths.hpp"
+#include "loathe/script.hpp"
 #include "loathe/settings.hpp"
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
@@ -485,7 +486,7 @@ json share_check(const json& args)
         json pages = json::array();
         for (auto& t : r.layout["tabs"]) pages.push_back(t["name"]);
         const json& from = child(r.layout, "from");
-        return json{ { "title", r.layout["title"] }, { "by", text(r.layout, "by") }, { "note", text(r.layout, "note") },
+        json out{ { "title", r.layout["title"] }, { "by", text(r.layout, "by") }, { "note", text(r.layout, "note") },
                      { "from", from.is_array() ? from : json::array() }, { "made", util::cut(text(pack, "made"), 40) }, { "seer", util::cut(text(pack, "seer"), 40) },
                      { "game", { { "display", util::cut(text(game, "display"), 80) }, { "build", util::cut(text(game, "build"), 80) } } },
                      { "sameGame", r.same_game }, { "sameBuild", r.same_game && text(game, "build") == detail::game_build() },
@@ -494,6 +495,9 @@ json share_check(const json& args)
                      { "room", r.mine["tabs"].size() + r.layout["tabs"].size() <= kMaxPages },
                      { "hasLook", r.layout["look"] != base["look"] || r.layout["accent"] != base["accent"] || r.layout["width"] != base["width"] },
                      { "problems", r.problems } };
+        // Shown in full before the player adds the menu. They arrive turned off.
+        if (json scripts = script::in_layout(r.layout); !scripts.empty()) out["scripts"] = std::move(scripts);
+        return out;
     });
 }
 

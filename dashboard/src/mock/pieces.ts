@@ -1,5 +1,5 @@
 // Mock answers for the menu pieces (world, lists, the player's own choices).
-import type { EspGroup, Json, ListRow, ListSource, ResolvedItem, WorldStatus } from "../protocol";
+import type { EspGroup, Json, ListRow, ListSource, ResolvedItem, ScriptCheck, ScriptLog, WorldStatus } from "../protocol";
 
 type Args = Record<string, unknown>;
 
@@ -18,6 +18,9 @@ export class MockPieces {
   private spots: { name: string; map: string }[] = [];
   private back = false;
   private notices: { text: string; kind: "info" | "good" | "bad" }[] = [];
+  private lines: ScriptLog["lines"] = [];
+  private running = new Set<string>();
+  private seq = 0;
 
   constructor(private unsupported = false) {}
 
@@ -31,6 +34,13 @@ export class MockPieces {
       case "world.preview": return this.preview((a.groups ?? []) as EspGroup[]);
       case "list.rows": return this.rows(a);
       case "list.icon": return { png: PNGS[String(a.value).length % PNGS.length] };
+      case "script.check": return this.check(String(a.text ?? ""));
+      case "script.run": return this.run(String(a.id ?? "script"), String(a.text ?? ""));
+      case "script.stop": {
+        if (this.running.delete(String(a.id))) this.say(String(a.id), "Stopped.");
+        return {};
+      }
+      case "script.log": return { lines: this.lines.filter((l) => l.seq > Number(a.since ?? 0)), running: [...this.running], next: this.seq };
       default: return undefined;
     }
   }
@@ -106,4 +116,29 @@ export class MockPieces {
     return { rows: found.slice(skip, skip + limit), total: found.length, note: "" };
   }
 
+  private say(id: string, text: string) {
+    this.lines = [...this.lines, { seq: ++this.seq, id, level: "info" as const, text }].slice(-200);
+  }
+
+  // Not Lua: it only notices unmatched brackets, enough to try the error line.
+  private check(text: string): ScriptCheck {
+    const bare = text.replace(/--.*|"(?:\\.|[^"\\\n])*"/g, "");
+    const open: number[] = [];
+    let line = 1;
+    for (const c of bare) {
+      if (c === "\n") line++;
+      else if (c === "(") open.push(line);
+      else if (c === ")" && open.pop() === undefined) return { ok: false, line, error: "there is a ) with no ( before it" };
+    }
+    return open.length ? { ok: false, line: open[0], error: "this ( is never closed" } : { ok: true };
+  }
+
+  private run(id: string, text: string) {
+    const c = this.check(text);
+    if (!c.ok) throw new Error(`Line ${c.line}: ${c.error}`);
+    this.running.add(id);
+    this.say(id, "Started.");
+    for (const m of text.matchAll(/(?:log|notify)\("([^"\n]*)"/g)) this.say(id, m[1]);
+    return { id };
+  }
 }

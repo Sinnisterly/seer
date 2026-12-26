@@ -8,6 +8,8 @@
 #include "loathe/hook.hpp"
 #include "loathe/log.hpp"
 #include "loathe/paths.hpp"
+#include "loathe/menu.hpp"
+#include "loathe/script.hpp"
 #include "loathe/settings.hpp"
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
@@ -71,6 +73,8 @@ DWORD WINAPI worker(LPVOID)
         targets::resolve_all();
         features::load();
         features::start();
+        script::on_notify([](const std::string& text) { menu::notify(text); });
+        script::start();
         if (g) run_ready(g->id);
         if (s.dashboard && !player()) dashboard::start();
         self::set_runtime_state("running");
@@ -170,6 +174,7 @@ void detach(bool process_exit)
     if (!process_exit) {
         self::menu_stop();
         self::types_stop();
+        script::shutdown();  // first: it turns features back off and uses the engines
         features::stop();
         hooks::remove_all();
         engines::stop();

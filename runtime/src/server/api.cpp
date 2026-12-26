@@ -11,6 +11,7 @@
 #include "loathe/memory.hpp"
 #include "loathe/menu.hpp"
 #include "loathe/paths.hpp"
+#include "loathe/script.hpp"
 #include "loathe/scan.hpp"
 #include "loathe/settings.hpp"
 #include "loathe/symbols.hpp"
@@ -465,6 +466,10 @@ std::map<std::string, Handler>& table()
         };
 
         // ---- in-game menu ----
+        h["script.run"] = [](const json& a) { return script::run(arg_str(a, "text"), a.value("id", "")); };
+        h["script.stop"] = [](const json& a) { script::stop(arg_str(a, "id")); return json::object(); };
+        h["script.check"] = [](const json& a) { return script::check(a.value("text", "")); };
+        h["script.log"] = [](const json& a) { return script::log_since(a.value("since", uint64_t{ 0 })); };
         h["menu.get"] = [](const json&) { return json{ { "layout", menu::layout() }, { "status", menu::status() }, { "hint", menu::hint() }, { "undo", self::share_undo_info() } }; };
         h["share.get"] = [](const json& a) { return self::share_get(a); };
         h["menu.open.check"] = [](const json& a) { return self::share_check(a); };

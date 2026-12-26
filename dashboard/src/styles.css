@@ -770,3 +770,15 @@ textarea.piece-typed { height: auto; padding: 6px 10px; resize: vertical; }
 .add-entry[aria-disabled="true"] { opacity: 0.5; cursor: help; }
 .more-options > summary { cursor: pointer; }
 .more-options[open] > summary { margin-bottom: 8px; }
+/* Scripts. */
+.script-part { grid-column: 1 / -1; margin-top: 10px; }
+.script-part > summary { cursor: pointer; font-weight: 600; margin-bottom: 8px; }
+.script-editor { display: flex; margin-top: 8px; border: 1px solid var(--line-2); border-radius: var(--radius-sm); background: var(--panel-2); font: 12.5px/19px ui-monospace, Consolas, monospace; }
+.script-nums { flex: none; width: 5ch; padding: 6px 8px 6px 0; text-align: right; color: var(--muted); overflow: hidden; box-sizing: border-box; user-select: none; }
+.script-nums .bad { background: var(--pending); color: var(--panel); font-weight: 700; }
+.script-text { box-sizing: border-box; overflow: auto; flex: 1; min-width: 0; border: 0; padding: 6px 8px; background: transparent; color: var(--text); font: inherit; resize: none; white-space: pre; tab-size: 2; }
+.script-log { max-height: 140px; overflow: auto; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); font: 12px/1.5 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.script-log .bad { color: var(--pending); }
+.share-scripts figure { margin: 8px 0 0; }
+.share-scripts figcaption { font-weight: 600; }
+.share-scripts pre { margin: 4px 0 0; max-height: 220px; overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel-2); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }

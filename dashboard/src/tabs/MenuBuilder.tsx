@@ -5,7 +5,8 @@ import type { FeatureDef, FeatureView, Hint, MenuItem, MenuItemType, MenuLayout,
 import { indented, dragItem, moveItem, resolve, stylesFor } from "../lib/menu";
 import { MenuPreview } from "./MenuPreview";
 import { PieceDialog } from "./PieceDialog";
-import { isPiece, newPiece, pieceKinds, withPlayerState, worldBlock, type PieceType } from "../lib/pieces";
+import { Scripts } from "./Scripts";
+import { isPiece, newPiece, shortId, pieceKinds, withPlayerState, worldBlock, type PieceType } from "../lib/pieces";
 import { MenuLookEditor, Upload, useSavedFiles, type SavedFiles } from "./MenuLookEditor";
 import { usedFiles, useMenuFiles } from "../lib/menuFiles";
 import { MENU_ICONS, svgPath } from "../lib/menuIcons";
@@ -457,6 +458,8 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
                 <IconPicker value={current.icon ?? ""} saved={saved} onChange={(icon) => editTabs((ts) => ts.map((x, i) => (i === ct ? { ...x, icon } : x)))} />
                 <ol className="item-list" ref={listRef} aria-label={`Items in ${current.name}`}>
                   {current.items.map((it, i) => {
+                    // Scripts have their own part under Advanced.
+                    if (it.type === "script") return null;
                     const set = (patch: Partial<MenuItem>) => setItems((items) => items.map((x) => (x.k === it.k ? { ...x, ...patch } : x)));
                     return (
                       <BuilderRow key={it.k} it={it} indent={indents[i]} open={openRow === it.k} onToggle={() => setOpenRow(openRow === it.k ? null : it.k)}
@@ -475,6 +478,10 @@ export function MenuBuilder({ goFeatures }: { goFeatures: () => void }) {
                 {feats.length === 0 && <p className="faint" style={{ marginBottom: 0 }}>You have no features yet. <button className="link" onClick={goFeatures}>Make one first</button>.</p>}
               </>
             )}
+            <Scripts scripts={tabs.flatMap((x) => x.items).filter((x) => x.type === "script")}
+              onAdd={(title, text) => setItems((items) => [...items, { k: seq++, type: "script", id: shortId("script"), title, text }])}
+              onChange={(k, patch) => editTabs((ts) => ts.map((x) => ({ ...x, items: x.items.map((i) => (i.k === k ? { ...i, ...patch } : i)) })))}
+              onRemove={(k) => editTabs((ts) => ts.map((x) => ({ ...x, items: x.items.filter((i) => i.k !== k) })))} />
             <p role="status" className="sr-only">{announce}</p>
           </div>
         </section>

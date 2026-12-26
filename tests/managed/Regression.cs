@@ -997,8 +997,29 @@ class Regression
         Expect(World("world.picture", "{\"source\":" + holder + ",\"value\":" + value + "}").TryGetProperty("note", out _), "a gone object has a note");
     }
 
+    class ScriptTwin { }
+
+    // A script that asks for "ScriptTwin" gets the real class, not one hidden inside another.
+    static void CheckScriptFind()
+    {
+        var found = Explorer.ScriptFind(J.Obj("name", "ScriptTwin", "limit", 1L)) as System.Collections.Generic.Dictionary<string, object>;
+        Expect(found != null && J.Str(found, "type").StartsWith("t:ScriptTwin,"), "a script found " + (found == null ? "nothing" : J.Str(found, "type")));
+    }
+
+    // The page leaves the engine's own values out. A script that names one gets it, but never a plain .NET one.
+    static void CheckScriptValue()
+    {
+        var thing = new FakeThing();
+        string Page(string member) => JsonSerializer.Serialize(Explorer.Inspect(J.Obj("id", Explorer.Id(thing), "member", member)));
+        Expect(!JsonSerializer.Serialize(Explorer.Inspect(J.Obj("id", Explorer.Id(thing)))).Contains("\"gameObject\""), "the page shows no engine values");
+        Expect(Page("gameObject").Contains("\"gameObject\"") && !Page("gameObject").Contains("\"hp\""), "a script gets the engine value it names, and only that");
+        Expect(Page("hp").Contains("\"hp\""), "a script gets the game's own value");
+    }
+
     static void Main()
     {
+        CheckScriptFind();
+        CheckScriptValue();
         Entry.Handle("{\"op\":\"set\",\"args\":{\"id\":\"t:" + typeof(Regression).AssemblyQualifiedName + "\",\"member\":\"Big\",\"value\":18446744073709551615}}");
         if (Big != ulong.MaxValue) throw new Exception("A large unsigned value arrived as " + Big);
         var culture = System.Globalization.CultureInfo.CurrentCulture;
@@ -1235,3 +1256,5 @@ public class UsedCaller
 
 // The same full name as a type of .NET itself, as a game may have.
 namespace System.Net { public class Cookie { } }
+
+class ScriptTwin { }

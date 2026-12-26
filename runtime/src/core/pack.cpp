@@ -10,6 +10,7 @@
 #include "loathe/log.hpp"
 #include "loathe/menu.hpp"
 #include "loathe/paths.hpp"
+#include "loathe/script.hpp"
 #include "loathe/scan.hpp"
 #include "loathe/targets.hpp"
 #include "loathe/util.hpp"
@@ -168,6 +169,7 @@ std::string build_export(std::string& why)
 
     json layout = menu::layout();
     layout["enabled"] = true;
+    script::keep_on(layout);  // only scripts this player turned on go to other players
     // Features start off for the player. Their own choices are kept in seer_player.json.
     json feats = json::array();
     for (auto f2 : portable_features()) {

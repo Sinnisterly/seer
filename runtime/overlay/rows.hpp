@@ -960,10 +960,11 @@ private:
         off_ = available ? 1.f : .55f;
         ImGui::BeginDisabled(!available);
 
-        const float switch_w = std::round(fs_ * (action ? 4.f : 2.3f)), switch_h = std::round(fs_ * 1.3f);
+        const bool bare = it.value("bare", false);  // neither switch nor button: only its value
+        const float switch_w = bare ? 0 : std::round(fs_ * (action ? 4.f : 2.3f)), switch_h = std::round(fs_ * 1.3f);
         const float cap_h = std::round(key_size_ + 6 * s);
         const float key_w = key.empty() ? 0 : key_cap_width(key, cap_h);
-        const float ends = switch_w + gap + (key_w > 0 ? key_w + gap : 0);
+        const float ends = (bare ? 0 : switch_w + gap) + (key_w > 0 ? key_w + gap : 0);
         // A narrow row gives the value's control a full line of its own.
         const bool beside = kind != "none" && inner >= fs_ * 23;
         float value_w = 0;
@@ -976,17 +977,20 @@ private:
         const float mid = y + py + line / 2;
         const float main_h = action ? control : switch_h;
         const ImRect main(right - switch_w, std::round(mid - main_h / 2), right, std::round(mid - main_h / 2) + main_h);
-        if (action) {
+        if (bare) {
+        } else if (action) {
             if (button("##run", main, "Run", false)) ask_or(it.value("ask", false), id, { { "op", "trigger" }, { "id", id } });
         } else {
             const bool on = it.value("enabled", false);
             if (hit("##on", main)) ask_or(!on && it.value("ask", false), id, { { "op", "enabled" }, { "id", id }, { "on", !on } });
             toggle(main, on);
         }
-        mark(id);
-        tooltip(it.value("tip", ""));
+        if (!bare) {
+            mark(id);
+            tooltip(it.value("tip", ""));
+        }
 
-        float edge = main.Min.x - gap;
+        float edge = bare ? right : main.Min.x - gap;
         if (beside) {
             value(it, id, ImRect(edge - value_w, std::round(mid - control / 2), edge, std::round(mid - control / 2) + control));
             edge -= value_w + gap;
@@ -1027,10 +1031,10 @@ private:
         }
         const float height = std::max(std::round(fs_ * 2.1f), cy + py - y);
 
-        // Star and pin work even for a row that cannot be used.
+        // Star and pin work even for a row that cannot be used. A script's controls have neither.
         float room = name_w;
         bool show = false;
-        {
+        if (!id.starts_with("script:")) {
             const bool fav = it.value("favorite", false), pin = it.value("pinned", false);
             const ImRect at(edge - mark_w * 2, std::round(mid - mark_w / 2), edge - mark_w, std::round(mid - mark_w / 2) + mark_w);
             const ImRect next(at.Max.x, at.Min.y, at.Max.x + mark_w, at.Max.y);

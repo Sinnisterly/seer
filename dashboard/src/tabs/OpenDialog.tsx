@@ -2,6 +2,7 @@
 // only change anything after the player says so.
 import { useEffect, useRef, useState } from "react";
 import type { FeatureView, MenuLayout, MenuPack, OpenCheck, OpenMode, OpenResult } from "../protocol";
+import { packScripts } from "../lib/scripts";
 import { count, fromBase64, kindWords, openedIds, packFileNames, plainBuild, planFiles, readPack, readyText, reviewState } from "../lib/menuShare";
 import { sendFile } from "../lib/menuFiles";
 import { useStore } from "../lib/store";
@@ -90,6 +91,7 @@ export function OpenDialog({ file, dirty, tabs, onSave, onOpened, onClose }: Pro
   }
 
   const c = review?.check;
+  const scripts = review && !state!.onlyLook ? c!.scripts ?? packScripts(review.pack.menu) : [];
   const files = review ? packFileNames(review.pack, !!c?.hasLook, !state?.onlyLook) : [];
   const usable = c?.features.filter((f) => !f.problem) ?? [];
   const confirmText = mode === "look" ? "Use its look" : mode === "replace" ? "Replace my menu" : "Add to my menu";
@@ -154,6 +156,18 @@ export function OpenDialog({ file, dirty, tabs, onSave, onOpened, onClose }: Pro
           )}
           {c.problems.map((p, i) => <div key={i} className="banner-inline risk theirs" role="note"><Icon name="alert" size={15} /> <span>{p}</span></div>)}
 
+          {scripts.length > 0 && (
+            <section className="share-scripts" aria-label="Scripts in this menu">
+              <h3>{count(scripts.length, "script")}</h3>
+              <p className="banner-inline risk" role="note"><Icon name="alert" size={15} /> <span>A script can call the game's functions. Seer blocks file, internet and program access, but it cannot promise a script is harmless. Read each one first. Scripts arrive turned off.</span></p>
+              {scripts.map((x, i) => (
+                <figure key={i}>
+                  <figcaption className="theirs">{x.title}</figcaption>
+                  <pre className="theirs" tabIndex={0}>{x.text}</pre>
+                </figure>
+              ))}
+            </section>
+          )}
           {!state!.onlyLook && (
             <>
               <h3>{count(c.features.length, "feature")}{usable.length < c.features.length && `, ${c.features.length - usable.length} cannot be opened`}</h3>

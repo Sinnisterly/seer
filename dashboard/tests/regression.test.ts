@@ -18,6 +18,8 @@ import { ParamFields } from "../src/tabs/CallDialog";
 import { ChoicesEditor, choiceRows, featureParams } from "../src/tabs/dialogs";
 import type { Member } from "../src/protocol";
 import { fromBase64, kindWords, MAX_PACK, menuFileName, openedIds, packFileNames, plainBuild, planFiles, readPack, readyText, reviewState } from "../src/lib/menuShare";
+import { EXAMPLES, indentAt, packScripts } from "../src/lib/scripts";
+import type { ScriptCheck, ScriptLog } from "../src/protocol";
 import { newPiece, pieceProblem, typedRows, worldBlock } from "../src/lib/pieces";
 import { featureExtras } from "../src/tabs/dialogs";
 import type { ResolvedMenu, RowsReply, WorldFrame, WorldStatus } from "../src/protocol";
@@ -1012,6 +1014,30 @@ test("the preview draws the pieces, search, stars, the pinned panel and messages
   assert.ok(opened({ ...grid, rows: Array.from({ length: 13 }, (_, n) => ({ name: `Item ${n}`, value: n })) }).includes('placeholder="Search"'));
   assert.ok(opened(spots).includes("Save this spot") && opened(spots).includes("Go to Camp") && opened(spots).includes('aria-label="Remove Camp"') && !opened(spots).includes("Go back"));
   assert.ok(opened(aim).includes("Range") && opened(aim).includes("MouseRight") && opened(aim).includes("Not available: no camera."));
+});
+
+test("scripts: Tab indents, examples check out, shared scripts are read safely", () => {
+  assert.deepEqual(indentAt("ab", 1, 1), { text: "a  b", caret: 3 });
+  assert.deepEqual(packScripts({ tabs: [{ items: [{ type: "script", title: "A", text: "x" }, { type: "script", text: 5 }, null] }, 7] }), [{ title: "A", text: "x" }, { title: "Script", text: "" }]);
+  assert.deepEqual(packScripts("junk"), []);
+  const { call, stop } = pieceMock();
+  try {
+    for (const x of EXAMPLES) assert.equal(call<ScriptCheck>("script.check", { text: x.text }).ok, true, x.title);
+    assert.deepEqual(call<ScriptCheck>("script.check", { text: "a = 1\nprint((2)" }), { ok: false, line: 2, error: "this ( is never closed" });
+    call("script.run", { id: "s1", text: 'seer.log("hello")' });
+    let log = call<ScriptLog>("script.log", { since: 0 });
+    assert.deepEqual([log.running, log.lines.map((l) => l.text)], [["s1"], ["Started.", "hello"]]);
+    call("script.stop", { id: "s1" });
+    log = call<ScriptLog>("script.log", { since: log.next });
+    assert.deepEqual([log.running, log.lines.map((l) => l.text)], [[], ["Stopped."]]);
+    const script = { type: "script", id: "s1", title: "Mine", text: "return 1" };
+    call("menu.set", { layout: { tabs: [{ name: "A", items: [script] }] } });
+    const { pack } = call<{ pack: MenuPack }>("share.get", { kind: "file" });
+    assert.deepEqual(call<OpenCheck>("menu.open.check", { pack }).scripts, [{ title: "Mine", text: "return 1" }]);
+    assert.equal(call<{ menu: ResolvedMenu }>("menu.resolved").menu.tabs[0].items.length, 0);
+  } finally {
+    stop();
+  }
 });
 
 test("a builder row is one line until opened, and can be dragged like the arrows move it", () => {

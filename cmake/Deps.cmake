@@ -57,6 +57,30 @@ else()
   endif()
 endif()
 
+# Lua, for scripts in menus. Built as C++ so that a Lua error unwinds C++ objects properly, and
+# without its file, process, loader and debug libraries, so that code is not in the DLL at all.
+FetchContent_Declare(lua
+  URL https://www.lua.org/ftp/lua-5.4.9.tar.gz
+  URL_HASH SHA256=2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6  # as published on lua.org/ftp
+  )
+FetchContent_GetProperties(lua)
+if(NOT lua_POPULATED)
+  FetchContent_Populate(lua)
+endif()
+set(_lua lapi lauxlib lbaselib lcode lcorolib lctype ldebug ldo ldump lfunc lgc llex lmathlib lmem lobject lopcodes
+  lparser lstate lstring lstrlib ltable ltablib ltm lundump lutf8lib lvm lzio)
+list(TRANSFORM _lua PREPEND ${lua_SOURCE_DIR}/src/)
+list(TRANSFORM _lua APPEND .c)
+set_source_files_properties(${_lua} PROPERTIES LANGUAGE CXX)
+add_library(loathe_lua STATIC ${_lua})
+target_include_directories(loathe_lua PUBLIC ${lua_SOURCE_DIR}/src)
+set_target_properties(loathe_lua PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+  target_compile_options(loathe_lua PRIVATE /w /EHsc)
+else()
+  target_compile_options(loathe_lua PRIVATE -w)
+endif()
+
 # Header files only, for the Vulkan overlay. vulkan-1.dll comes with the graphics driver.
 FetchContent_Declare(vulkan_headers
   GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git

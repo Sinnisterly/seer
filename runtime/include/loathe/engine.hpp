@@ -98,6 +98,11 @@ public:
     virtual json rows(const json& /*args*/) { return nullptr; }
     // {source, value} -> {png: base64} at most 128x128, or {note}.
     virtual json picture(const json& /*args*/) { return nullptr; }
+    // For scripts. {id as inspect() takes it} -> [the class's full name, then every base class].
+    // Null when unknown, and then scripts may not touch it.
+    virtual json script_chain(const json& /*args*/) { return nullptr; }
+    // {name, limit} -> {type: id of the class page or "", objects:[{id,name}]}. Null when there is no such class.
+    virtual json script_find(const json& /*args*/) { return nullptr; }
 };
 
 namespace engines {

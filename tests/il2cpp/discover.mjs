@@ -184,8 +184,14 @@ await session(assembly, async ({request, refused, classPage, dump}) => {
   assert.equal(loadout.many.choices, undefined, "65 names do not fit a dropdown");
   const player = await inspect("Player");
   assert.deepEqual(player.find(m => m.name === "team").choices, teams);
-  const live = await request("explorer.inspect", {engine: "unity", id: player.find(m => m.link?.startsWith("obj:")).link});
+  const liveId = player.find(m => m.link?.startsWith("obj:")).link;
+  const live = await request("explorer.inspect", {engine: "unity", id: liveId});
   assert.deepEqual(live.sections.flatMap(s => s.members).find(m => m.name === "team").choices, teams);
+
+  // The page leaves the engine's own values out. A script that names one gets it.
+  const named = async (extra) => (await request("explorer.inspect", {engine: "unity", id: liveId, ...extra})).sections.flatMap(s => s.members).find(m => m.name === "name");
+  assert.equal(await named({}), undefined);
+  assert.equal((await named({member: "name"}))?.type, "String");
 
   // Which code uses a member, from the calls in the compiled code.
   const relay = (await request("explorer.classes", {engine: "unity", filter: "Relay"})).classes.find(c => c.name === "Relay" && c.assembly === "Assembly-CSharp.dll");

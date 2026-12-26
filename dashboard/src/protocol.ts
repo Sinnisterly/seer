@@ -197,7 +197,7 @@ export interface ScanStatus { busy: boolean; progress: number; count: number; ro
 export interface ScanRow { address: string; value: number | string; previous: number | string; live: boolean; static: boolean; module: string }
 export interface ScanResults { total: number; offset: number; rows: ScanRow[]; type: ScanType }
 
-export type MenuItemType = "feature" | "text" | "header" | "separator" | "all-features" | "section" | "subtab" | "reset" | "grid" | "spots" | "esp" | "radar" | "aim";
+export type MenuItemType = "feature" | "text" | "header" | "separator" | "all-features" | "section" | "subtab" | "reset" | "grid" | "spots" | "esp" | "radar" | "aim" | "script";
 export interface MenuItem {
   type: MenuItemType; id?: string; text?: string; style?: string; help?: string; folded?: boolean;
   // Menu pieces (items, teleport, ESP, radar, aim assist).
@@ -222,6 +222,8 @@ export interface WorldFrame {
   camera?: { ok: boolean }; has_player?: boolean; player?: number[]; units_per_meter?: number; note?: string;
   things: { key: number | string; group: number; pos: number[]; health?: number; health_max?: number; name: string }[];
 }
+export interface ScriptCheck { ok: boolean; line?: number; error?: string }
+export interface ScriptLog { lines: { seq: number; id?: string; level?: "info" | "error"; text: string; line?: number }[]; running?: string[]; next?: number }
 export type MenuControl = "none" | "slider" | "stepper" | "number" | "dropdown";
 export interface MenuInput { name: string; kind: DiscoverParam["kind"]; value: Json; choices?: Choice[] }
 /** How the menu looks. The runtime fills in and checks every key (clean_look in look.cpp). */
@@ -282,7 +284,7 @@ export interface OpenFeature { name: string; group: string; kind: string; valueT
 export interface OpenCheck {
   title: string; by: string; note: string; from: { title: string; by: string }[]; made: string; seer: string;
   game: { display: string; build: string }; sameGame: boolean; sameBuild: boolean; thisGame: string; thisBuild: string;
-  features: OpenFeature[]; pages: string[]; room: boolean; hasLook: boolean; problems: string[];
+  features: OpenFeature[]; pages: string[]; scripts?: { title: string; text: string }[]; room: boolean; hasLook: boolean; problems: string[];
 }
 export type OpenMode = "add" | "replace" | "look";
 export interface OpenResult {

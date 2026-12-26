@@ -7,6 +7,7 @@ A modding SDK that builds into one proxy DLL (`version.dll` by default). The uni
 - **Seer, a local web dashboard.** Finds the game's engine, version and graphics API by itself. Discover lists likely cheats by name, Find a value scans memory for a number you can see, and the Explorer browses and searches the whole game and shows what uses each value or function. Save what works as features.
 - **An in-game menu builder.** Lay out your features, preview them, and send the menu to the game. Pick a layout and a theme, then change the colors, background, font, icons and logo. Seer draws it on DirectX 9, 11 and 12, Vulkan and OpenGL. In other games the menu opens in a window on top.
 - **Ready-made menu pieces.** Items, Teleport, ESP, radar and aim assist for single player games, plus search, favorites, pins, profiles and notices in every menu. Which pieces work depends on the engine.
+- **Lua scripts** for menus, with a limited set of functions.
 - **Menus you can share.** Export a DLL for players, or a menu file that other menu makers can open in Seer and build on.
 - **Dumpers.** Unity Mono, .NET and Godot C# as readable code. IL2CPP adds `il2cpp.h`, signatures and text for IDA and Ghidra. Unreal gets a C++ SDK with callable functions, global offsets, function addresses and a `.usmap` file. There are Godot scripts too, and a native scan for any game: modules, exports, C++ classes, strings and a starter file of offsets. After a game update, Seer shows what changed. Everything goes in a `dump` folder next to the DLL.
 - **In-game status text.** The top left of the game shows the dashboard key and whether it is ready. Ctrl+F7 hides it.
@@ -92,6 +93,7 @@ For 32-bit games, use `win32` in place of `win64`. MinGW then needs its i686 com
 | `mod_menu.json` | The in-game menu layout from the Menu Builder |
 | `mod_menu_files/` | Pictures and fonts you added to the menu |
 | `seer_menu.json` | Where you moved the menu in the game, and its size |
+| `mod_scripts.json` | Which scripts you turned on or off |
 | `dump/` | Output of the Dumper page. Safe to delete |
 
 Any of these can be deleted or hand-edited. A missing file means defaults. A broken file is moved to `*.broken.<date>.*`, a clean one is written from what still loaded, and the last good copy stays as `.bak`.

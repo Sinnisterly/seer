@@ -45,6 +45,8 @@ export function resolve(items: MenuItem[], feats: FeatureView[], defs: FeatureDe
       const f = feats.find((x) => x.id === it.id);
       if (f) add(f, it);
       else out.push({ type: "feature", id: it.id, text: it.text || it.id || "(pick a feature)", available: false, reason: unavailable(it.id ? "this feature was deleted" : "pick a feature") });
+    } else if (it.type === "script") {
+      return;   // a script shows only what it adds while it runs
     } else if (it.type === "grid") {
       const f = feats.find((x) => x.id === it.feature);
       const why = !f ? (it.feature ? "this feature was deleted" : "pick a feature") : f.available === false ? f.reason ?? "" : null;

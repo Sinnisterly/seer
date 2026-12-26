@@ -4,6 +4,7 @@
 #include "loathe/features.hpp"
 #include "loathe/log.hpp"
 #include "loathe/menu.hpp"
+#include "loathe/script.hpp"
 #include "loathe/util.hpp"
 #include "loathe/world.hpp"
 #include "self/look.hpp"
@@ -415,6 +416,11 @@ bool act_simple(const std::string& op, const std::string& id, const json& a)
         }
         return true;
     }
+    if (id.starts_with("script:")) {
+        const char* key = op == "enabled" ? "on" : "value";
+        if (op == "enabled" || op == "value" || op == "trigger") script::act(id.substr(7), a.contains(key) ? a[key] : json());
+        return true;
+    }
     if (op != "trigger") return id.starts_with("spot:") || id.starts_with("profile:");
     if (id == "spot:add") save_spot(json::object());
     else if (id == "spot:back") act_piece({ { "op", "spot.back" } });
@@ -535,8 +541,38 @@ bool clean_piece(const json& in, const std::string& type, json& item, const Bad&
     return true;
 }
 
+// A script in the menu becomes its switch and the controls it made, drawn like any feature.
+void resolve_scripts(json& drawn)
+{
+    const auto made = script::latest_rows();
+    for (json& tab : drawn["tabs"]) {
+        json items = json::array();
+        for (json& it : tab["items"]) {
+            if (it.value("type", "") != "script") {
+                items.push_back(std::move(it));
+                continue;
+            }
+            for (const json& r : *made) {
+                const std::string id = r.value("id", ""), kind = r.value("kind", "");
+                if (id.substr(id.find(':') + 1) != it.value("id", "")) continue;
+                json row = simple_row("script:" + id, r.value("title", ""));
+                if (kind != "button") row["isAction"] = row["button"] = false;
+                if (kind == "script" || kind == "toggle") row["enabled"] = r.value("on", false);
+                if (kind == "slider") {
+                    const double low = r.value("min", 0.0), high = r.value("max", 1.0);
+                    row["hasValue"] = true, row["control"] = "slider", row["bare"] = true;
+                    row["value"] = r.value("value", low), row["min"] = low, row["max"] = high, row["step"] = high - low > 10 ? 1.0 : (high - low) / 100;
+                }
+                items.push_back(std::move(row));
+            }
+        }
+        tab["items"] = std::move(items);
+    }
+}
+
 void resolve_pieces(json& drawn, bool sample)
 {
+    if (drawn.contains("tabs")) resolve_scripts(drawn);
     const json c = features::choices();
     const json favorites = list_in(c, "favorites"), pinned = list_in(c, "pinned");
     const auto views = features::snapshot();
@@ -642,6 +678,7 @@ bool act_piece(const json& a)
 {
     const std::string op = text_in(a, "op", 32), id = text_in(a, "id", 64);
     const bool on = a.contains("on") && a["on"] == true;
+    if (id.find(':') != std::string::npos && (op == "trigger" || op == "value" || op == "enabled") && act_simple(op, id, a)) return true;
     if (op == "favorite" || op == "pin") {
         const char* key = op == "pin" ? "pinned" : "favorites";
         edit_choices([&](json& c) {

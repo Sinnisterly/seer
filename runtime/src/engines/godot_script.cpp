@@ -243,6 +243,57 @@ public:
         }, 8000);
     }
 
+    json script_chain(const json& a) override
+    {
+        const std::string id = a.value("id", "");
+        return on_main([&]() -> json {
+            json out = json::array();
+            std::string native;
+            if (id.rfind("gs:", 0) == 0 || id.rfind("gc:", 0) == 0) {
+                const json page = class_page(id);
+                out.push_back(page.value("name", ""));
+                for (auto& b : page["base"]) out.push_back(b);
+                native = out.back().get<std::string>();
+            } else {
+                Var v = resolve(id);
+                if (v.type() != godot::Object) return json::array({ godot::type_name(v.type()) });
+                if (!v) return nullptr;
+                for (Var s = script_of(v); s; s = s.call("get_base_script")) {
+                    const std::string path = s.call("get_path").str();
+                    out.push_back(script_name(s, path));
+                    out.push_back(path);
+                }
+                native = v.call("get_class").str();
+                out.push_back(native);
+            }
+            Var db = Var::singleton("ClassDB");
+            for (std::string b = native; out.size() < 100;) {
+                b = db.call("get_parent_class", { Var::of(b, godot::StringName) }).str();
+                if (b.empty()) break;
+                out.push_back(b);
+            }
+            return out;
+        });
+    }
+
+    // Live nodes by script class name, engine class or node name (which covers autoloads).
+    json script_find(const json& a) override
+    {
+        const std::string name = a.value("name", "");
+        const size_t limit = a.value("limit", size_t{ 1 });
+        return on_main([&]() -> json {
+            json objects = json::array();
+            each_node([&](const Var& n) {
+                Var s = script_of(n);
+                if ((s && script_name(s, s.call("get_path").str()) == name) || n.call("get_class").str() == name || n.call("get_name").str() == name)
+                    objects.push_back({ { "id", to_id(n) }, { "name", n.call("get_name").str() } });
+                return objects.size() < limit;
+            });
+            if (objects.empty()) return nullptr;
+            return json{ { "type", "" }, { "objects", objects } };
+        });
+    }
+
     json classes(const json& a) override
     {
         std::string f = util::lower(a.value("filter", ""));

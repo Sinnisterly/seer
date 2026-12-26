@@ -166,8 +166,13 @@ if(MSVC AND NOT CMAKE_CROSSCOMPILING)
   target_link_libraries(seer_share_test PRIVATE loathe_runtime)
   target_include_directories(seer_share_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
   add_test(NAME seer.share COMMAND seer_share_test)
-  # All three write next to the program.
-  set_tests_properties(seer.menu seer.menu_player seer.share PROPERTIES RESOURCE_LOCK seer_menu)
+  add_executable(seer_script_test script.cpp)
+  target_link_libraries(seer_script_test PRIVATE loathe_runtime)
+  target_include_directories(seer_script_test PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src)
+  add_test(NAME seer.script COMMAND seer_script_test)
+  add_test(NAME seer.script_player COMMAND seer_script_test player)
+  # They all write next to the program.
+  set_tests_properties(seer.menu seer.menu_player seer.share seer.script seer.script_player PROPERTIES RESOURCE_LOCK seer_menu)
 endif()
 
 if(MSVC AND NOT CMAKE_CROSSCOMPILING)
@@ -205,7 +210,8 @@ if(NOT CMAKE_CROSSCOMPILING AND LOATHE_WITH_DASHBOARD)
     --build-generator ${CMAKE_GENERATOR} ${_plat} --build-config $<CONFIG> --build-noclean
     --build-options -DSEER_DIR=${PROJECT_SOURCE_DIR} -DCMAKE_BUILD_TYPE=$<CONFIG>
       -DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=${nlohmann_json_SOURCE_DIR} -DFETCHCONTENT_SOURCE_DIR_ZYDIS=${zydis_SOURCE_DIR}
-      -DFETCHCONTENT_SOURCE_DIR_MINHOOK=${minhook_SOURCE_DIR} -DFETCHCONTENT_SOURCE_DIR_IMGUI=${imgui_SOURCE_DIR})
+      -DFETCHCONTENT_SOURCE_DIR_MINHOOK=${minhook_SOURCE_DIR} -DFETCHCONTENT_SOURCE_DIR_IMGUI=${imgui_SOURCE_DIR}
+      -DFETCHCONTENT_SOURCE_DIR_LUA=${lua_SOURCE_DIR})
   set_tests_properties(seer.consumer PROPERTIES TIMEOUT 600)
 endif()
 

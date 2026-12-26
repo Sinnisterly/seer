@@ -10,7 +10,7 @@ target_compile_features(loathe_runtime PUBLIC cxx_std_${CMAKE_CXX_STANDARD})
 target_include_directories(loathe_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(loathe_runtime PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS
   LOATHE_SDK_VERSION_STR="${LOATHE_SDK_VERSION}")
-target_link_libraries(loathe_runtime PUBLIC nlohmann_json::nlohmann_json Zydis ws2_32 shlwapi shell32 ole32 psapi bcrypt)
+target_link_libraries(loathe_runtime PUBLIC nlohmann_json::nlohmann_json Zydis loathe_lua ws2_32 shlwapi shell32 ole32 psapi bcrypt)
 set_target_properties(loathe_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(LOATHE_HOOK_BACKEND STREQUAL "safetyhook")

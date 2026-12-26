@@ -477,6 +477,7 @@ inline void Rows::hud(const json& m, bool menu_open, ULONGLONG now)
     p.accent = col(accent_);
     p.probe = probe;
     draw_world(p, m, screen);
+    script::paint_shapes(ImGui::GetBackgroundDrawList());
 
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     const float pad = std::round(8 * s_), edge = std::round(16 * s_), line = std::round(fs_ * 1.5f), width = std::round(fs_ * 15);
